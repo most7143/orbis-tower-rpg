@@ -148,7 +148,7 @@
    - 묶음 B: 무릉도원 하늘 숲(`25001xxxx`, 14종), 루디브리엄 시계탑 최하층·히든(`2200600xx`·`2200700xx`, 19종), 엘나스 폐광(`2110415xx~`, 4종)·미나르숲(2종). 몬스터·배경 템플릿이 다 있어 데이터만 넣으면 된다. 원본 레벨이 낮아 "회상" 성격.
    - 묶음 C: 여우고개·청운골·리스토니아·툴렌시티·라라 지역·에리모스(43종). MSW 팩 → MonsterTable 새 행(stand·attack1·hit1·die1·move, Damage·Die 소리)이 필요. 배경은 메이커 목록(에리모스는 합성).
 2. 112~120층 몬스터가 크다(원본 크기). 필요하면 몬스터 쪽 크기 배율로 줄인다(전투 코드 담당과 상의).
-3. 새 층 바닥 타일은 탑 기본 풀밭이다.
+3. ~~새 층 바닥 타일은 탑 기본 풀밭이다.~~ → §9에서 98~120층 원본 바닥 그림으로 교체(2026-11-25).
 4. 12구역부터 구역 누적 보상 기준(10·20·30별)은 기존과 같다(이제 10층이 다 차 있어 채울 수 있음).
 
 ## 8. 바꾼 파일
@@ -160,7 +160,7 @@
 | `RootDesk/MyDesk/Tower/FloorBackdrop.mlua` (+ `.codeblock`) | 새 컴포넌트: `sprite:` 배경을 카메라 화면에 덮어 표시 |
 | `RootDesk/MyDesk/Tower/TowerRunManager.mlua` | `ApplyFloorLook`에서 `sprite:`면 템플릿 교체를 건너뜀(4줄). 같은 파일의 스킬 V2 변경은 스킬 담당 작업 |
 | `RootDesk/MyDesk/Game/ScreenFadeLogic.mlua` | `LookReady`에서 `sprite:` 배경은 미리 불러오기만 확인(3줄) |
-| `map/OrbisTower.map` | `FloorBackdrop` 엔티티 1개 추가 |
+| `map/OrbisTower.map` | `FloorBackdrop`·`FloorGround` 엔티티 추가 |
 | `map/FloorLookTest.map`, `RootDesk/MyDesk/Models/Terrain/FloorFoothold.model` | 시험 전용 |
 | `Docs/FloorPlan_Draft.csv`, `Docs/Boss/field_boss_map.csv` | 98~120층 반영 |
 | `output/floor_bg/` | 배경·파노라마 PNG 46장, `manifest.json`, `monsters_manifest.json`, `tools/`(색인·합성·몬스터 업로드 스크립트) |
@@ -171,3 +171,23 @@
 
 - 배경(일반 back): `python3 output/floor_bg/tools/render_back.py <원본맵ID>` / 스파인 back: `render_spine_approx.py <원본맵ID>` → 메이커 `upload_sprite "<png>" -subcategory background -json` → `FloorTable.BgRUID = sprite:<RUID>`, `PanoRUID`(1296x293 띠).
 - 몬스터: `mob_batch.py <묶음이름> <원본ID...>` → `upload_sprites mobup/sprites_<묶음>.json -json` → `grab.py` 로 결과 추출 → `mob_clips.py <묶음>` → `upload_animationclips mobup/clips_<묶음>.json -json` → MonsterTable 행.
+
+
+## 9. 층 바닥 그림 (2026-11-25 추가)
+
+**왜 따로 하나:** 탑 바닥은 `TileMap` 타일셋으로 바꾸는데, 메이커가 가져올 수 있는 원본 맵은 4100040xx대(아르크스)까지라 98~120층 지역(오디움~기어드락)은 타일셋 RUID가 없다. MSW 검색에도 타일셋은 없고 낱장 그림만 있다. 게다가 이 지역 원본 맵은 바닥을 타일이 아니라 오브젝트(일반 그림 또는 스파인)로 그린다.
+
+**방식:** 원본 바닥을 가로로 긴 한 장 스프라이트로 만들어 올리고, 탑 바닥 줄에 깐다.
+- 데이터: `FloorTable.TileSetRUID = sprite:<RUID>` (배경 `BgRUID = sprite:`와 같은 규칙).
+- 클라이언트 `FloorGround`(탑 맵 엔티티, `MapLayer0` OrderInLayer 1): `FloorTileSet`이 `sprite:`면 그 그림을 `GroundY`(−0.04)에 놓고 가로는 카메라 가운데를 따라간다. 이때 탑 맵 `TileMap`은 `SetVisible(false)` — 그림만 숨겨지고 발판은 그대로다(실행 확인). 아니면 숨기고 TileMap을 되살린다.
+- 스프라이트 피벗 = 걷는 면 줄(업로드할 때 지정).
+- `BattleHUDLogic`: `sprite:`면 타일셋 교체를 하지 않고 기본 타일셋 유지. `ScreenFadeLogic.LookReady`: `sprite:` 바닥은 미리 불러오기만 확인.
+
+**그림 만들기** (`output/floor_bg/tools/render_ground.py`, `build_grounds.py`, `spine_util.py`):
+- 일반 그림 맵(98~111): 주 지면(가로 발판 합이 가장 긴 y, 그중 가장 길게 이어진 구간 가운데) 둘레 2400x320을 원본 배치대로 합성. 걷는 면 = 위 80px. 지면 위에 선 기둥·문 제외, 107·108은 모든 오브젝트 포함, 110은 지면 아래 떨어진 장식 제외.
+- 스파인 맵(112~120): 아틀라스의 큰 바닥 영역을 이어 붙임(뼈대 변환 없음). 114·115는 113과, 119는 118과 같은 그림.
+- RUID·피벗 목록: `output/floor_ground/grounds.json`. 미리보기 `output/preview/floor_ground_118.png`, 실행 확인 `output/verification/floor_ground_118.jpg`, `floor_ground_all.jpg`(98·107·112·117).
+
+**바꾼 파일:** `RootDesk/MyDesk/Tower/FloorGround.mlua`(+`.codeblock`, 새 컴포넌트), `BattleHUDLogic.mlua`(1줄), `ScreenFadeLogic.mlua`(3줄), `FloorTable.csv`(98~120 `TileSetRUID`), `map/OrbisTower.map`(`FloorGround` 엔티티).
+
+**남은 것:** 102~105층(도원경)·98층은 원본 발판이 얇은 공중 발판이라 바닥 아래가 비어 배경이 보인다(원본과 같음). 113~115층은 같은 그림이다.

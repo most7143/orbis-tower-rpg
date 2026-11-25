@@ -1,0 +1,62 @@
+@Component
+script FloorGround extends Component
+
+	-- 층 확장 바닥(2026-11-25): 메이커 타일셋이 없는 원본 맵(기어드락 등)은 원본 오브젝트 발판 그림을
+	-- 가로로 이어 붙인 한 장 스프라이트로 올려, 이 엔티티가 탑 바닥 줄에 깐다.
+	-- 서버 TowerRunManager.FloorTileSet 이 "sprite:<RUID>" 이면 표시하고 탑 맵 TileMap 그림은 숨긴다(발판은 그대로).
+	-- 아니면 숨기고 TileMap 그림을 되살린다. 스프라이트 피벗 = 걷는 면 줄(업로드 시 지정).
+
+	-- 탑 바닥 걷는 면 높이 (구성원이 서는 y)
+	property number GroundY = -0.04
+	-- 시험용: 비어 있지 않으면 탑 관리자 없이도 이 RUID를 표시
+	property string TestRUID = ""
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 처음에는 숨긴다 (층 값이 오면 표시).
+		self._T.shown = ""
+		self.Entity:SetVisible(false, false, false)
+		log("[VRF] FloorGround begin")
+	end
+
+	@ExecSpace("ClientOnly")
+	method string WantedRUID()
+		-- 지금 깔아야 할 바닥 그림 RUID ("" = 숨김).
+		if self.TestRUID ~= "" then return self.TestRUID end
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) then return "" end
+		local mgr = map:GetComponent("script.TowerRunManager")
+		if mgr == nil then return "" end
+		local ts = mgr.FloorTileSet or ""
+		if string.sub(ts, 1, 7) == "sprite:" then return string.sub(ts, 8) end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 원하는 바닥으로 바꾸고 TileMap 그림 표시를 맞춘다. 가로는 카메라 화면 가운데를 따라간다.
+		local ruid = self:WantedRUID()
+		local map = self.Entity.CurrentMap
+		if ruid ~= self._T.shown then
+			self._T.shown = ruid
+			if ruid == "" then
+				self.Entity:SetVisible(false, false, false)
+			else
+				self.Entity.SpriteRendererComponent.SpriteRUID = ruid
+				self.Entity:SetVisible(true, false, false)
+			end
+			if isvalid(map) then
+				local tm = map:GetChildByName("TileMap")
+				if isvalid(tm) then tm:SetVisible(ruid == "", false, false) end
+			end
+			log("[VRF] FloorGround show=" .. (ruid == "" and "-" or ruid))
+		end
+		if ruid == "" then return end
+		local w = _UILogic.ScreenWidth
+		if w <= 0 then return end
+		local a = _UILogic:ScreenToWorldPosition(Vector2(0, 0))
+		local b = _UILogic:ScreenToWorldPosition(Vector2(w, 0))
+		local tr = self.Entity.TransformComponent
+		tr.Position = Vector3((a.x + b.x) * 0.5, self.GroundY, tr.Position.z)
+	end
+end
