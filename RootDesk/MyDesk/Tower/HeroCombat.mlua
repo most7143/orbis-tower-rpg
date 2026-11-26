@@ -104,6 +104,9 @@ script HeroCombat extends Component
 	property string V2RiftFx = "0fd0109325b34c28bf41f6d13bac720e"
 	property string V2RiftHitFx = "6e1dc88ad07c4893938a6c4e5d72e54e"
 	property number V2RiftDelay = 0.48
+	-- 전투 개편 B (원본 노드 빠짐없이): 콤보 데스폴트 special/0~3 (쓴 콤보 수 단계별 공간 균열, 맞은 몬스터 몸 가운데), 콤보 인스팅트 effect (공간의 상처 발동 때 캐릭터)
+	property string V2DeathfaultSpecialRUIDs = "77462e69be8b48ee96180b6436a4f548|eea2edf1949a44459ae5aa0a8ab144ac|c70231d7d93440479e77cee4f7bf0a6d|f23ddda26900431498e42c883d8f7635"
+	property string V2InstinctFx = "9614059b678a48eea2b6ee34a6e81a5b"
 	-- 콤보 데스폴트: 시전 그림 2번째(공간 가르기, 9aac6392)만 크게. 타격 6회는 그 그림이 하얗게 터지는 순간(1.86초)부터 0.12초 간격
 	property string DeathfaultCastRUID = "fa4309d8353440ca8abe6f6992fb7106"
 	property string DeathfaultSlashRUID = "9aac6392c97e4b7f96899d3b02de1cf9"
@@ -178,7 +181,8 @@ script HeroCombat extends Component
 	-- 소드 오브 버닝 소울: skill/40001.img/skill/400011001 summon
 	property string SwordSummonedRUID = "cb8d8eb3c0a342179c73d606951b4331"
 	property string SwordStandRUID = "9180909395934b4ab2dfb47f87864813"
-	property string SwordAttackRUID = "9f615337b9ee463e9e7fbc40c92dc18a"
+	-- 전투 개편 B: 원본 최신 summon/attack1 (A단계 업로드, 예전 팩 9f615337 대신)
+	property string SwordAttackRUID = "559c09b3b2ed40f4a4a6c82d927e88f7"
 	property string SwordAttack2RUID = "8ee3ce25e9b94331bc0cc9c0c7a5e6dc"
 	property string SwordHitRUID = "d750662cf8424955928240748813605e"
 	property string SwordHit2RUID = "39e7e74a75a54c01af5337b0e50b7b37"
@@ -482,7 +486,10 @@ script HeroCombat extends Component
 					targets = math.max(1, math.floor(tonumber(at:GetCell(i, "Targets")) or 1)),
 					-- 스킬 V2: 서버 기준 첫 타 시각·타수·타 간격(ms), 시전 연출 시간표 Id
 					hitMs = tonumber(at:GetCell(i, "HitMs")) or 0, hitCount = math.floor(tonumber(at:GetCell(i, "HitCount")) or 0),
-					hitGapMs = tonumber(at:GetCell(i, "HitGapMs")) or 0, fxId = at:GetCell(i, "FxId") or "" }
+					hitGapMs = tonumber(at:GetCell(i, "HitGapMs")) or 0, fxId = at:GetCell(i, "FxId") or "",
+					-- 전투 개편 B: 원본 사거리 → 칸(1~3, 0 = 피해 구역 끝까지), 적중 이펙트 흔들기 px(randomHitOrigin)·무작위 회전(randomHitAngle)
+					rangeCells = math.floor(tonumber(at:GetCell(i, "RangeCells")) or 0), hitJitter = tonumber(at:GetCell(i, "HitJitterPx")) or 0,
+					hitAngle = (tonumber(at:GetCell(i, "HitAngle")) or 0) == 1 }
 			end
 		end
 		local js = _DataService:GetTable("JobSkillTable")
@@ -1304,7 +1311,8 @@ script HeroCombat extends Component
 			hitDmg = {}, hitCrit = {}, after = {},
 			fx = p.fx or "", fxScale = p.fxScale or 1, policy = p.policy or "per_hit", hitSound = p.hitSound or "", useSound = p.useSound or "",
 			gap = (p.hitGap or 0.12) / (1 + speed / 100), hitY = p.hitY or 0.45, mobFx = p.mobFx or "", targets = p.targets or 1,
-			actionFrames = self:ScaleFrames(p.actionFrames or "", speed), actionTime = (p.actionTime or 0.8) / (1 + speed / 100), casterFx = self:TagScale(p.casterFx or "", p.fxScale or 1) }
+			actionFrames = self:ScaleFrames(p.actionFrames or "", speed), actionTime = (p.actionTime or 0.8) / (1 + speed / 100), casterFx = self:TagScale(p.casterFx or "", p.fxScale or 1),
+			rangeCells = p.rangeCells or 0, hitJitter = p.hitJitter or 0, hitAngle = p.hitAngle == true }
 		-- 스킬 V2: 타격 시각·간격은 원본 데이터에서 뽑은 ms (공격 속도 배율을 연출·동작·타격에 똑같이 곱한다)
 		local rate = 1 + speed / 100
 		if (p.hitMs or 0) > 0 then
@@ -1341,6 +1349,14 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method number ShotSpd()
+		-- 전투 개편 B: 발사체 속도 = 공용 값 TowerRunManager.BallSpeed (없으면 ShotSpeed)
+		local mgr = self._T.mgr
+		if mgr ~= nil and (mgr.BallSpeed or 0) > 0 then return mgr.BallSpeed end
+		return self.ShotSpeed
+	end
+
+	@ExecSpace("ServerOnly")
 	method string ShotRUID(string id)
 		-- 이 스킬의 발사체 그림 (발사체 스킬이 아니면 "").
 		for pair in string.gmatch(self.ShotRUIDs, "[^;]+") do
@@ -1370,10 +1386,9 @@ script HeroCombat extends Component
 		if not isvalid(player) then return end
 		local p = player.TransformComponent.WorldPosition
 		local start = Vector3(p.x + self.ShotOrigin.x, p.y + self.ShotOrigin.y, p.z)
-		local aim = Vector3(start.x + 1, start.y, start.z)
-		if isvalid(target) then aim = self:HitPos(target, 0, 0) end
-		local dx = aim.x - start.x
-		local dy = aim.y - start.y
+		-- 검기는 수평 일직선으로 날아간다 (몬스터 몸 높이를 겨누지 않음)
+		local dx = 1
+		local dy = 0
 		local len = math.sqrt(dx * dx + dy * dy)
 		if len < 0.001 then
 			dx = 1
@@ -1383,9 +1398,9 @@ script HeroCombat extends Component
 		local dir = Vector3(dx / len, dy / len, 0)
 		self._T.shotSeq = (self._T.shotSeq or 0) + 1
 		local sid = self._T.shotSeq
-		table.insert(self._T.shotList, { sid = sid, r = r, x = start.x, dir = dir, moved = 0, pierce = self:ShotType(r.id) == "pierce", hitSet = {} })
+		table.insert(self._T.shotList, { sid = sid, r = r, x = start.x, sx = start.x, dir = dir, moved = 0, pierce = self:ShotType(r.id) == "pierce", hitSet = {} })
 		if isvalid(player.PlayerComponent) then
-			self:ShowShot(sid, r.shotRuid, start, dir, self.ShotSpeed, self.ShotRange, r.shotScale or r.fxScale or 1, player.PlayerComponent.UserId)
+			self:ShowShot(sid, r.shotRuid, start, dir, self:ShotSpd(), self.ShotRange, r.shotScale or r.fxScale or 1, player.PlayerComponent.UserId)
 		end
 		log("[VRF] hero shot launch " .. tostring(r.id) .. " sid=" .. tostring(sid) .. " dist=" .. string.format("%.2f", len))
 	end
@@ -1400,21 +1415,56 @@ script HeroCombat extends Component
 		local mon = nil
 		if mgr ~= nil then mon = mgr:HeroMonster() end
 		local alive = self:Alive(mon)
-		local step = self.ShotSpeed * delta
+		local step = self:ShotSpd() * delta
 		for i = #list, 1, -1 do
 			local s = list[i]
 			local prevX = s.x
 			s.x = s.x + s.dir.x * step
 			s.moved = s.moved + step
 			local hit = false
-			if alive and not s.hitSet[mon] then
+			-- 3칸 안에 들어오지 않은 몬스터는 맞히지 않는다 (화면 밖 몬스터 무적)
+			-- 전투 개편 B: 스킬 사거리 칸(RangeCells) 밖 몬스터도 맞히지 않는다
+			local inCell = alive and ((s.r.rangeCells or 0) <= 0 or mgr:CellAt(mon.TransformComponent.WorldPosition.x) <= s.r.rangeCells)
+			if alive and inCell and not s.hitSet[mon] and mgr:InHitZone(mon) then
 				-- 2026-11-24 수정: 이번 프레임에 발사체가 실제로 지나간 구간이 몬스터 몸(±ShotReach)과 겹칠 때만 타격.
 				-- 예전 판정(s.x >= mx - reach)은 발사체가 이미 지나간 자리로 새로 나온 맨 앞 몬스터도 즉시 맞혀
 				-- 관통 검기 한 발이 처치 → 다음 몬스터 승격 → 즉시 타격을 사거리 끝까지 반복해 웨이브가 한꺼번에 죽었다.
-				local mx = mon.TransformComponent.WorldPosition.x
+				-- 전투 개편 B: 몬스터 원본 몸 범위(lt/rb) 좌우 끝과 겹칠 때 (몸 값이 없으면 중심 ±ShotReach)
 				local lo = math.min(prevX, s.x)
 				local hi = math.max(prevX, s.x)
-				hit = hi >= mx - self.ShotReach and lo <= mx + self.ShotReach
+				local bx = Vector2(mon.TransformComponent.WorldPosition.x - self.ShotReach, mon.TransformComponent.WorldPosition.x + self.ShotReach)
+				if mgr:MonBody(mon) ~= nil then bx = mgr:MonBodyX(mon) end
+				-- 전투 개편 B2: 적중 지점 = max(몸 왼쪽 끝, 출발점 + 0.12초 비행 거리) — 캐릭터 뒤까지 퍼진 큰 몬스터도 날아간 뒤 맞는다
+				local hitX = math.max(bx.x, math.min((s.sx or prevX) + 0.6, bx.y - 0.05))
+				hit = hi >= hitX and lo <= math.max(bx.y, hitX)
+			end
+			-- 관통 발사체: 맨 앞이 아닌 줄 선 몬스터(사거리 칸·피해 구역 안)는 몸에 닿는 순간 그 몬스터만 맞는다
+			if s.pierce and not hit and mgr ~= nil then
+				local lo = math.min(prevX, s.x)
+				local hi = math.max(prevX, s.x)
+				local cells = s.r.rangeCells or 0
+				if cells <= 0 then cells = 3 end
+				for _, q in ipairs(mgr:SplashTargetsIn(20, cells)) do
+					if (s.left or 1) <= 0 then break end
+					if isvalid(q) and q ~= mon and not s.hitSet[q] then
+						local qb = mgr:MonBodyX(q)
+						local qx = math.max(qb.x, math.min((s.sx or prevX) + 0.6, qb.y - 0.05))
+						if hi >= qx and lo <= math.max(qb.y, qx) then
+							s.hitSet[q] = true
+							s.hits = (s.hits or 0) + 1
+							if s.left == nil then s.left = math.max(1, s.r.targets or 1) end
+							s.left = s.left - 1
+							self:ShotHitQueued(s.r, q)
+							log("[VRF] hero shot hit queued " .. tostring(s.r.id) .. " sid=" .. tostring(s.sid) .. " cell=" .. tostring(mgr:CellAt(q.TransformComponent.WorldPosition.x)) .. " x=" .. string.format("%.2f", s.x))
+						end
+					end
+				end
+				if (s.left or 1) <= 0 then
+					table.remove(list, i)
+					self:EndShotFor(s.sid)
+					log("[VRF] hero shot spent sid=" .. tostring(s.sid) .. " hits=" .. tostring(s.hits))
+					continue
+				end
 			end
 			if hit then
 				s.hitSet[mon] = true
@@ -1433,6 +1483,16 @@ script HeroCombat extends Component
 					r.splashHit = nil
 					r.targets = s.left
 				end
+				-- 전투 개편 B (실측 C: 1칸에 닿는 순간 2·3칸도 같이 맞던 문제): 관통 발사체는 범위 피해를 한꺼번에 넣지 않고,
+				-- 뒤 칸 몬스터는 발사체가 그 몸(lt/rb)에 닿을 때 따로 맞힌다 (아래 ShotHitQueued)
+				if s.pierce then
+					if r == s.r then
+						r = {}
+						for k, v in pairs(s.r) do r[k] = v end
+					end
+					-- 대상 수(targets)는 재발동이 그대로 쓰도록 두고, 이번 적중의 범위 피해만 끈다
+					r.noSplash = true
+				end
 				if not s.pierce then
 					table.remove(list, i)
 					self:EndShotFor(s.sid)
@@ -1450,6 +1510,34 @@ script HeroCombat extends Component
 				table.remove(list, i)
 				log("[VRF] hero shot end sid=" .. tostring(s.sid) .. " hits=" .. tostring(s.hits or 0))
 			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShotHitQueued(table r, Entity e)
+		-- 관통 발사체가 줄 선 몬스터 몸에 닿음: 그 몬스터에게만 같은 타수(간격 r.gap)로 적중 그림·피해.
+		local mgr = self._T.mgr
+		if mgr == nil then return end
+		local n = #r.hitDmg
+		for h = 1, n do
+			local hit = h
+			local fn = function()
+				if not isvalid(e) then return end
+				local mc = e:GetComponent("script.TowerMonster")
+				if mc == nil or mc.IsDead then return end
+				if r.fx ~= "" and (r.policy == "per_hit" or hit == 1) then
+					local list = {}
+					for ruid in string.gmatch(r.fx, "[^|]+") do table.insert(list, ruid) end
+					if #list > 0 then
+						local j = (r.hitJitter or 0) / 100
+						_EffectService:PlayEffect(list[(hit - 1) % #list + 1], e, self:HitPos(e, (_UtilLogic:RandomDouble() * 2 - 1) * j, (_UtilLogic:RandomDouble() * 2 - 1) * j), self:HitRot(r), Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
+					end
+				end
+				local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
+				mgr:ApplySplashDamage(e, r.hitDmg[hit] or 0, r.hitCrit[hit] == true, (hit - 1) * self.HitNumGap)
+				mgr:ClearHitSrc(prevSrc)
+			end
+			if h == 1 then fn() else _TimerService:SetTimerOnce(fn, (h - 1) * (r.gap or 0.06)) end
 		end
 	end
 
@@ -1749,6 +1837,8 @@ script HeroCombat extends Component
 			-- 무적: 첫 타부터 마지막 타가 끝날 때까지
 			r.invuln = hits * r.gap + 0.5
 			r.consumed = used
+			-- 전투 개편 B: special/0~3 단계 그림용 (쓴 콤보 수)
+			r.comboSpent = n
 		elseif id == "H14" then
 			local bonus = 0
 			if self:Has(id, 1) then bonus = bonus + 60 end
@@ -1939,7 +2029,7 @@ script HeroCombat extends Component
 		local mgr = self._T.mgr
 		if mgr == nil or not isvalid(target) then return end
 		local fresh = mgr:AddVuln(target, "scar", self._T.scarPct or 6, self.V2ScarSec)
-		if fresh then _EffectService:PlayEffectAttached(self.V2ScarMobFx, target, Vector3(0, self._T.monTop or 1, 0), 0, Vector3(1, 1, 1), false) end
+		if fresh then _EffectService:PlayEffectAttached(self.V2ScarMobFx, target, Vector3(self:HeadX(target), self:HeadY(target), 0), 0, Vector3(1, 1, 1), false) end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1987,6 +2077,7 @@ script HeroCombat extends Component
 		r2.fx = hitFx
 		r2.recast = nil
 		r2.carryFxHit = nil
+		r2.noSplash = nil
 		local live = target
 		if not self:Alive(live) then live = mgr:HeroMonster() end
 		if (r2.shotRuid or "") ~= "" then
@@ -2064,10 +2155,38 @@ script HeroCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method Vector3 HitPos(Entity target, number ox, number oy)
-		-- 몬스터 몸 가운데 기준 위치 (스폰 때 잰 높이, 강화 몬스터는 크기 반영).
+		-- 몬스터 몸 가운데 기준 위치. 전투 개편 B: 원본 몸 범위(lt/rb) 가운데 (MonsterBodyTable), 없으면 스폰 때 잰 높이.
+		local mgr = self._T.mgr
+		if mgr ~= nil and mgr:MonBody(target) ~= nil then
+			local c = mgr:MonHitPos(target, 0)
+			return Vector3(c.x + ox, c.y + oy, c.z)
+		end
 		local wp = target.TransformComponent.WorldPosition
 		local sc = target.TransformComponent.Scale.y
 		return Vector3(wp.x + ox, wp.y + self._T.monMid * sc + oy, wp.z)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HitRot(table r)
+		-- 원본 hit.randomHitAngle = 1 이면 적중 이펙트를 무작위 각도로 돌린다.
+		if r ~= nil and r.hitAngle == true then return _UtilLogic:RandomDouble() * 360 end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HeadX(Entity target)
+		-- 전투 개편 B2: 몬스터 머리 가로 위치(붙이는 그림 로컬 x), 없으면 0.
+		local mgr = self._T.mgr
+		if mgr ~= nil and isvalid(target) then return mgr:MonHeadX(target) end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HeadY(Entity target)
+		-- 몬스터 머리 높이(붙이는 그림 로컬 y): 원본 head (MonsterBodyTable), 없으면 잰 높이.
+		local mgr = self._T.mgr
+		if mgr ~= nil and isvalid(target) then return mgr:MonHeadY(target, self._T.monTop or 1.0) end
+		return self._T.monTop or 1.0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2110,6 +2229,19 @@ script HeroCombat extends Component
 		-- 스킬 V2: 공간의 상처 (콤보 인스팅트 패시브) — 첫 타 위치에 고정, 타격은 r.after (상처 생성 + 480ms)
 		if r.v2Rift and self:Alive(target) then
 			_EffectService:PlayEffect(self.V2RiftFx, target, self:HitPos(target, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
+			if isvalid(self.Entity) and self.V2InstinctFx ~= "" then
+				_EffectService:PlayEffectAttached(self.V2InstinctFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+			end
+		end
+		-- 전투 개편 B: 콤보 데스폴트 special/0~3 — 쓴 콤보 수(0~1·2~3·4~5·6+) 단계 그림을 첫 타 때 맞은 몬스터 몸 가운데에
+		if r.id == "H13" and r.comboSpent ~= nil and self:Alive(target) then
+			local sp = {}
+			for ruid in string.gmatch(self.V2DeathfaultSpecialRUIDs, "[^|]+") do table.insert(sp, ruid) end
+			if #sp > 0 then
+				local k = math.min(#sp, math.floor(math.max(0, r.comboSpent) / 2) + 1)
+				_EffectService:PlayEffect(sp[k], target, self:HitPos(target, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
+				log("[VRF] v2 deathfault special k=" .. tostring(k) .. " combo=" .. tostring(r.comboSpent))
+			end
 		end
 		for _, a in ipairs(r.after) do
 			local info = a
@@ -2206,15 +2338,20 @@ script HeroCombat extends Component
 				if (r.fxJitter or 0) > 0 then
 					ox = (_UtilLogic:RandomDouble() * 2 - 1) * r.fxJitter
 					oy = (_UtilLogic:RandomDouble() * 2 - 1) * r.fxJitter
+				elseif (r.hitJitter or 0) > 0 then
+					-- 전투 개편 B: 원본 randomHitOrigin(px)만큼 흔든다
+					local j = r.hitJitter / 100
+					ox = (_UtilLogic:RandomDouble() * 2 - 1) * j
+					oy = (_UtilLogic:RandomDouble() * 2 - 1) * j
 				elseif r.policy == "per_hit" and h > 1 then
 					ox = ((h - 1) % 3 - 1) * 0.1
 					oy = (math.floor((h - 1) / 3) % 2) * 0.1
 				end
-				_EffectService:PlayEffect(ruid, target, self:HitPos(target, ox, oy), 0, Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
+				_EffectService:PlayEffect(ruid, target, self:HitPos(target, ox, oy), self:HitRot(r), Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
 			end
 		end
 		if h == 1 and r.mobFx ~= "" and r.id ~= "H04" and r.id ~= "H06" and r.id ~= "H03" then
-			_EffectService:PlayEffectAttached(r.mobFx, target, Vector3(0, self._T.monTop, 0), 0, Vector3(1, 1, 1), false)
+			_EffectService:PlayEffectAttached(r.mobFx, target, Vector3(self:HeadX(target), self:HeadY(target), 0), 0, Vector3(1, 1, 1), false)
 		end
 		if r.policy == "per_hit" or h == 1 then self:PlaySound(r.hitSound) end
 		local dmg = r.hitDmg[h] or 0
@@ -2228,7 +2365,7 @@ script HeroCombat extends Component
 		if pc ~= nil then pc:ShowProcDamageAt(target, frontDmg, crit, (h - 1) * self.HitNumGap) end
 		-- 범위 스킬: 맨 앞 뒤로 줄 선 몬스터도 (최대 타격 수 - 1)마리까지 같은 피해 (앞 몬스터가 이 타격에 쓰러져도 맞음)
 		local splash = {}
-		if (r.targets or 1) > 1 then splash = mgr:SplashTargets(r.targets - 1) end
+		if (r.targets or 1) > 1 and r.noSplash ~= true then splash = mgr:SplashTargetsIn(r.targets - 1, r.rangeCells or 0) end
 		if h == 1 then r.splashHit = splash end
 		mgr:ApplyRolledDamage(frontDmg)
 		if crit then mgr:OnPlayerCrit() end
@@ -2240,7 +2377,8 @@ script HeroCombat extends Component
 				local list = {}
 				for ruid in string.gmatch(r.fx, "[^|]+") do table.insert(list, ruid) end
 				local ruid = list[(h - 1) % #list + 1]
-				_EffectService:PlayEffect(ruid, e, self:HitPos(e, 0, 0), 0, Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
+				local j = (r.hitJitter or 0) / 100
+				_EffectService:PlayEffect(ruid, e, self:HitPos(e, (_UtilLogic:RandomDouble() * 2 - 1) * j, (_UtilLogic:RandomDouble() * 2 - 1) * j), self:HitRot(r), Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
 			end
 			mgr:ApplySplashDamage(e, dmg, crit, (h - 1) * self.HitNumGap)
 		end
@@ -2841,8 +2979,8 @@ script HeroCombat extends Component
 			total = total + ic.w
 			if i > 1 then total = total + self.IconGap end
 		end
-		local x = -total / 2
-		local top = self._T.monTop or 1.0
+		local x = -total / 2 + self:HeadX(e)
+		local top = self:HeadY(e)
 		for _, ic in ipairs(icons) do
 			table.insert(s.serials, _EffectService:PlayEffectAttached(ic.ruid, e, Vector3(x + ic.w / 2, top + ic.y, 0), 0, Vector3(ic.sc, ic.sc, 1), true))
 			x = x + ic.w + self.IconGap
@@ -2986,13 +3124,13 @@ script HeroCombat extends Component
 			total = total + self._T.icons[key].w
 			if i > 1 then total = total + self.IconGap end
 		end
-		local x = -total / 2
+		local x = -total / 2 + self:HeadX(target)
 		for _, key in ipairs(keys) do
 			local ic = self._T.icons[key]
 			local cx = x + ic.w / 2
 			local sc = 1
 			if key == "bleed" then sc = self.BleedIconScale end
-			self._T.serials["icon_" .. key] = _EffectService:PlayEffectAttached(ic.ruid, target, Vector3(cx, self._T.monTop + ic.y, 0), 0, Vector3(sc, sc, 1), true)
+			self._T.serials["icon_" .. key] = _EffectService:PlayEffectAttached(ic.ruid, target, Vector3(cx, self:HeadY(target) + ic.y, 0), 0, Vector3(sc, sc, 1), true)
 			x = x + ic.w + self.IconGap
 		end
 		log("[VRF] icons layout n=" .. tostring(#keys) .. " " .. table.concat(keys, ","))

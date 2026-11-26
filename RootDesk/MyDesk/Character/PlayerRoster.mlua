@@ -2,6 +2,7 @@
 script PlayerRoster extends Component
 
 	-- 캐릭터(직업) 계정 데이터: 해금·레벨·차수·각성, 경험의 서·전직 카드·다이아. (저장 키 OrbisRosterV1)
+	-- 경험의 서는 1종(BookS)으로 통합: 예전 저장·보상의 중·대는 권당 경험치 비율로 환산해 BookS에 더한다. BookM·BookL은 항상 0. 레벨업은 1레벨씩만.
 	-- 편성 원본은 1~5단계 동안 PlayerEngrave(MainJob/CompJob/Comp2Job)이며 여기서는 값을 바꾸고 SaveSkills()만 부른다.
 	property string RosterKey = "OrbisRosterV1"
 	property string LobbyMapName = "Lobby"
@@ -418,6 +419,14 @@ script PlayerRoster extends Component
 		return lv
 	end
 
+	method integer BookUnits(integer s, integer m, integer l)
+		-- 경험의 서 1종 통합: 중·대를 권당 경험치 비율(500/100=5, 2000/100=20)로 환산한 권수.
+		local expS = math.max(1, math.floor(self:Cfg("BookExpS", 100)))
+		local rm = math.max(1, math.floor(self:Cfg("BookExpM", 500)) // expS)
+		local rl = math.max(1, math.floor(self:Cfg("BookExpL", 2000)) // expS)
+		return math.max(0, s) + math.max(0, m) * rm + math.max(0, l) * rl
+	end
+
 	method table PlanBooksFor(integer level, integer exp, integer tier, integer haveS, integer haveM, integer haveL, integer targetLevel)
 		-- 목표 레벨까지 필요한 책 계산 (대→중→소로 넘치지 않게 채우고, 남으면 가장 작은 책 1권 추가).
 		local cap = self:CapLevel(tier)
@@ -448,6 +457,15 @@ script PlayerRoster extends Component
 		res.gain = math.floor(newTotal - cur)
 		res.newLevel = self:LevelFromTotal(newTotal, cap)
 		return res
+	end
+
+	method integer BooksForNextLevel(integer level, integer exp, integer tier)
+		-- 다음 레벨까지 필요한 경험의 서 권수 (관문 레벨이면 0).
+		if level >= self:CapLevel(tier) then return 0 end
+		local expS = math.max(1, math.floor(self:Cfg("BookExpS", 100)))
+		local r = self:TotalExp(level + 1) - (self:TotalExp(level) + exp)
+		if r <= 0 then return 0 end
+		return math.floor((r + expS - 1) // expS)
 	end
 
 	method table PlanBooks(string jobId, integer targetLevel)
@@ -545,9 +563,9 @@ script PlayerRoster extends Component
 			self._T.cards[j.id] = j.startCards
 		end
 		self.Diamonds = math.floor(self:Cfg("StartDiamonds", 0))
-		self.BookS = math.floor(self:Cfg("StartBookS", 0))
-		self.BookM = math.floor(self:Cfg("StartBookM", 0))
-		self.BookL = math.floor(self:Cfg("StartBookL", 0))
+		self.BookS = self:BookUnits(math.floor(self:Cfg("StartBookS", 0)), math.floor(self:Cfg("StartBookM", 0)), math.floor(self:Cfg("StartBookL", 0)))
+		self.BookM = 0
+		self.BookL = 0
 		self.CommonCards = math.floor(self:Cfg("StartCommonCards", 0))
 		self.ExchangePoints = 0
 		self.AwakenBooks = 0
@@ -587,9 +605,12 @@ script PlayerRoster extends Component
 		end
 		self.Diamonds = self:ToInt(kv["dia"])
 		local book = self:Split(kv["book"] or "", ",")
-		self.BookS = self:ToInt(book[1])
-		self.BookM = self:ToInt(book[2])
-		self.BookL = self:ToInt(book[3])
+		local oldM = self:ToInt(book[2])
+		local oldL = self:ToInt(book[3])
+		self.BookS = self:BookUnits(self:ToInt(book[1]), oldM, oldL)
+		self.BookM = 0
+		self.BookL = 0
+		if oldM + oldL > 0 then log("[VRF] roster books merged m=" .. tostring(oldM) .. " l=" .. tostring(oldL) .. " -> total=" .. tostring(self.BookS)) end
 		self.CommonCards = self:ToInt(kv["cc"])
 		self.ExchangePoints = self:ToInt(kv["pt"])
 		local awk = self:Split(kv["awk"] or "", ",")
@@ -812,6 +833,10 @@ script PlayerRoster extends Component
 		if err ~= "" then return self:Reply(err, "level:" .. jobId) end
 		local c = self._T.chars[jobId]
 		if targetLevel <= c.level then return self:Reply("err_level", "level:" .. jobId) end
+		-- 레벨업은 1레벨씩만, 필요한 경험의 서가 모자라면 아무것도 쓰지 않는다
+		targetLevel = c.level + 1
+		local need = self:BooksForNextLevel(c.level, c.exp, c.tier)
+		if need <= 0 or self.BookS < need then return self:Reply("err_books", "level:" .. jobId) end
 		local plan = self:PlanBooksFor(c.level, c.exp, c.tier, self.BookS, self.BookM, self.BookL, targetLevel)
 		if plan.s + plan.m + plan.l == 0 then return self:Reply("err_books", "level:" .. jobId) end
 		local before = c.level
@@ -917,9 +942,7 @@ script PlayerRoster extends Component
 	method void GiveBooks(integer s, integer m, integer l)
 		-- 경험의 서 지급 (음수 무시).
 		if not self.RosterLoaded then return end
-		self.BookS = self.BookS + math.max(0, s)
-		self.BookM = self.BookM + math.max(0, m)
-		self.BookL = self.BookL + math.max(0, l)
+		self.BookS = self.BookS + self:BookUnits(s, m, l)
 		self:SaveRoster()
 		log("[VRF] roster books + " .. tostring(s) .. "," .. tostring(m) .. "," .. tostring(l))
 	end
@@ -1353,10 +1376,10 @@ script PlayerRoster extends Component
 				self.BookS = self.BookS + 1
 				table.insert(tokens, t)
 			elseif t == "M" then
-				self.BookM = self.BookM + 1
+				self.BookS = self.BookS + self:BookUnits(0, 1, 0)
 				table.insert(tokens, t)
 			elseif t == "L" then
-				self.BookL = self.BookL + 1
+				self.BookS = self.BookS + self:BookUnits(0, 0, 1)
 				table.insert(tokens, t)
 			elseif t == "C" then
 				self.CommonCards = self.CommonCards + 1

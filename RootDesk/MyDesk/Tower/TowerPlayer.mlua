@@ -18,6 +18,10 @@ script TowerPlayer extends AttackComponent
 	-- 든 무기의 동작 계열: O 한손(swingO) / T 두손(swingT) / P 창·폴암(swingP). 무기마다 그림이 있는 동작이 달라 스킬 프레임을 이 계열로 바꿔 재생한다
 	@Sync
 	property string WeaponFamily = "O"
+	-- 기본 공격을 활 쏘기 동작으로 하는 직업 (쉼표 구분)과 그 동작 프레임·시간
+	property string ShootJobs = "Bowmaster"
+	property string ShootFrames = "shoot1:0:-150|shoot1:1:-150|shoot1:2:300"
+	property number ShootTime = 0.6
 	-- 스킬 동작 재생 순번 (클라이언트 전용: 상태 머신 복구 타이머가 다음 동작을 끊지 않게)
 	@HideFromInspector
 	property integer ActionSeq = 0
@@ -26,6 +30,10 @@ script TowerPlayer extends AttackComponent
 	property string OwnerUserId = ""
 	-- 원거리 기본 공격 발사체: 모델 Id, 직업별 그림(직업:RUID:초당 회전), 출발 위치(캐릭터 기준)
 	property string ProjectileModelId = "towerprojectile"
+	-- 전투 개편 B: 스킬 발사체 출발 위치 (캐릭터 발밑 기준, 앞쪽 +x·위 +y, 월드 단위)
+	property Vector2 BallOrigin = Vector2(-0.05, 0.38)
+	-- 전투 개편 B3: 첫 적중까지 최소 비행 거리(월드 단위) — 1칸이 가까워도 날아가는 게 보이고, 큰 몬스터는 몸 앞면 근처에서 맞게
+	property number BallMinDist = 0.6
 	-- 직업:그림:회전(도/초):크기:원점보정X:원점보정Y (보정은 월드 단위, 그림 원점이 가운데가 아닐 때 눈에 보이는 중심을 발사 위치에 맞춘다)
 	-- 표창 그림은 원점이 모서리(-3,-3)라 그림이 위·앞으로 치우쳐 그려진다 → 아래·뒤로 보정
 	property string ProjectileLooks = "NightLord:598f25c8b05f4542a36f0ba339191246:0:1:-0.17:-0.17,Bishop:d393500fd23f4537a2dd1f65089fc4a1:0:0.5:0:0"
@@ -36,6 +44,11 @@ script TowerPlayer extends AttackComponent
 	property number PartnerDelay = 0.09
 	property Vector3 PartnerOffset = Vector3(-0.22, 0.05, 0)
 	property number PartnerFxAlpha = 0.6
+	-- C7: 자동 발동 스킬(보호막·기도·변신) 동작. 공격·스킬 동작이 진행 중이면 끝난 뒤 재생하고, AutoMotionWait초 안에 빈틈이 없으면 건너뛴다
+	property number AutoMotionGrace = 0.1
+	property number AutoMotionWait = 1.5
+	-- 동작 프레임 없이 재생되는 기본 공격 동작의 길이(초, 빈틈 계산용)
+	property number BasicMotionTime = 0.5
 	-- 원본 4111002 special/<몸 동작> 클립 (MSW 원본 팩 skill/411.img/skill/4111002)
 	property string PartnerClips = "alert:07002b4e493048e9a5f857b02e3ba51c,dead:55b24d5e74074e638770aa5266190028,shoot1:f72d242125aa40f09bce04b9881b1423,shoot2:05969cc0bb60409ebb4c1b4ef059eb0a,shootF:1760108d7e904933a91168b568f91a9d,stabO1:8736f22509854a2a873a12da0bdea57a,stabO2:087ddd3b2038432d8477a9ce1d2a4977,stabOF:087d665af45a4c7994fe652eb0ad16a1,stabT1:df7c1492de864fea852ce8f4aa45de58,stabT2:2fdbfcd7056d45fb80009e1f79d3f404,stabTF:86a6af2b709245e7a6da1ec30ce67ff3,stand1:f4aba8c33f204125a231595006d84b4a,swingO1:edfb3dd0204f49e1a5dfac95520439b8,swingO2:07531c9679d44f7992d7c66871b5f551,swingO3:fc164d4b226e4a22bab992992cdfdd4c,swingOF:1e8698fd912644f28458031b25a62827,swingP1:115a328173d840c2ab3757c6816eae78,swingP2:e2d1a0a592ec485c8af9cf82e8bdf9ca,swingPF:8d3c203a44b4486aae2b19133ca794ab,swingT1:04fec532f4f74ffb9741ebafe2526201,swingT2:af61463a604f437bb9e5c782992622fb,swingT3:15a76a6ee450459a97fe44e3ad9283d0,swingTF:9212c14c063e4d4ca27dc1cb1dfc5edf,walk1:74c3a6b4f33e481ebdd241d1cd92370e"
 
@@ -98,6 +111,22 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("ServerOnly")
+	method boolean IsShooterJob()
+		-- 이 캐릭터(플레이어·동료)의 편성 직업이 활 계열(ShootJobs)인지.
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) then return false end
+		local mgr = map:GetComponent("script.TowerRunManager")
+		if mgr == nil then return false end
+		local h = mgr:HeroOf(self.Entity)
+		if h == nil then return false end
+		local job = h.JobId or ""
+		for j in string.gmatch(self.ShootJobs, "[^,]+") do
+			if j == job then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
 	method void QueueHit(Entity target, boolean miss, integer damage, number critRate, number critDmg, string actionFrames, number actionTime, string casterFx)
 		-- 타격을 대기열에 두고 클라이언트에 공격 모션을 지시한다 (연속 공격처럼 여러 타격이 동시에 대기할 수 있음).
 		if self._T.pending == nil then self._T.pending = {} end
@@ -112,6 +141,11 @@ script TowerPlayer extends AttackComponent
 		self._T.pending[self.HitSeq] = { seq = self.HitSeq, target = target, miss = miss, damage = damage, critRate = critRate, critDmg = critDmg, t = _UtilLogic.ElapsedSeconds, timer = timeout }
 		local controller = self.Entity.PlayerControllerComponent
 		if isvalid(controller) then controller.LookDirectionX = 1 end
+		-- 궁수 계열 기본 공격: 아바타 기본 ATTACK(휘두르기) 대신 활 쏘기(shoot1) 프레임으로 재생
+		if (actionFrames == nil or actionFrames == "") and self:IsShooterJob() then
+			actionFrames = self.ShootFrames
+			actionTime = self.ShootTime
+		end
 		if not isvalid(self.Entity.PlayerComponent) and (actionFrames == nil or actionFrames == "") then self:MemberAttackState() end
 		self:PlayAttackMotion(self.HitSeq, actionFrames, actionTime, casterFx, self._T.castSounds or "", v2.fxId or "", serverHit, v2.rate or 1, self:Uid())
 		self._T.castSounds = ""
@@ -140,8 +174,8 @@ script TowerPlayer extends AttackComponent
 		if isvalid(sc) then sc:ChangeState("MOVE") end
 		-- 상태 머신 MOVE만으로는 제자리 위치 이동이라 조작 컴포넌트가 서기 동작으로 되돌린다: 몸통 동작을 직접 걷기로 (구성원과 같은 방식)
 		self.ActionSeq = self.ActionSeq + 1
-		self:SetBodySelector(true)
-		self:SendBodyAction(MapleAvatarBodyActionState.Walk, true)
+		-- 조작 컴포넌트가 입력이 없으면 서기로 되돌리므로, 스킬 동작처럼 선택기를 끄고 걷기 동작을 직접 반복 재생한다
+		self:ShowLoopAction("walk1", 0, 3)
 		local last = _UtilLogic.ElapsedSeconds
 		local startAt = last
 		self._T.walkTimer = _TimerService:SetTimerRepeat(function()
@@ -153,12 +187,12 @@ script TowerPlayer extends AttackComponent
 				_TimerService:ClearTimer(self._T.walkTimer)
 				self._T.walkTimer = nil
 				if isvalid(sc) then sc:ChangeState("IDLE") end
+				self:SetBodySelector(true)
 				self:SendBodyAction(MapleAvatarBodyActionState.Stand, true)
 				return
 			end
 			movement:SetWorldPosition(Vector2(math.min(targetX, wp.x + speed * dt), wp.y))
 			if isvalid(sc) and sc.CurrentStateName ~= "MOVE" then sc:ChangeState("MOVE") end
-			self:SendBodyAction(MapleAvatarBodyActionState.Walk, false)
 		end, 1 / 60)
 		log("[VRF] client walk to " .. string.format("%.2f", targetX))
 	end
@@ -233,6 +267,180 @@ script TowerPlayer extends AttackComponent
 		if p.skillOnly then look = nil end
 		if look ~= nil and self:LaunchProjectile(p, look) then return end
 		self:ResolveHit(p)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LaunchBall(Component owner, Component mgr, table r, integer h)
+		-- 전투 개편 B2: 스킬 발사체 1개 (h번째 타). 서버는 판정만(위치 계산), 그림은 클라이언트가 출발점·속도로 매 프레임 움직인다(ShowBall).
+		-- 출발 = 캐릭터 손 위치(BallOrigin), 첫 적중까지 최소 BallMinDist 거리 비행. 스킬 칸 끝을 지나면 사라진다.
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) or mgr == nil then return end
+		local wp = self.Entity.TransformComponent.WorldPosition
+		local face = 1
+		if self.Entity.TransformComponent.Scale.x < 0 then face = -1 end
+		local org = self.BallOrigin
+		if r.ballFrom ~= nil then org = r.ballFrom end
+		local sx = wp.x + org.x * face
+		local sy = wp.y + org.y
+		-- 전투 개편 B4: 비행 높이 = 맨 앞 몬스터 몸(lt/rb) 세로 가운데 (작은 몬스터 머리 위로 지나가지 않게). 캐릭터 발밑+0.12 ~ 손 높이 사이로 자른다
+		if r.ballFrom == nil then
+			local front = mgr:HeroMonster()
+			local b = isvalid(front) and mgr:MonBody(front) or nil
+			if b ~= nil then
+				local fy = front.TransformComponent.WorldPosition.y - (b.lt.y + b.rb.y) / 200 * math.abs(front.TransformComponent.Scale.y)
+				sy = math.max(wp.y + 0.12, math.min(sy, fy))
+			end
+		end
+		local speed = 12
+		if (mgr.BallSpeed or 0) > 0 then speed = mgr.BallSpeed end
+		local cells = r.rangeCells or 0
+		if cells <= 0 then cells = 3 end
+		-- 자기 칸 끝(스킬 칸 바깥 반 칸)과 피해 구역 끝 중 가까운 곳까지
+		local endX = math.min(mgr:CellX(math.min(3, cells)) + (mgr.CellWidth or 1) * 0.5, mgr:HitZoneX())
+		self._T.ballSeq = (self._T.ballSeq or 0) + 1
+		local sid = self._T.ballSeq
+		if self._T.balls == nil then self._T.balls = {} end
+		table.insert(self._T.balls, { sid = sid, owner = owner, mgr = mgr, r = r, h = h, x = sx, sx = sx, y = sy, dir = face, speed = speed, t = 0,
+			left = math.max(1, r.targets or 1), cells = cells, endX = endX, hitSet = {} })
+		self:ShowBall(sid, r.ballClip or "", Vector3(sx, sy, wp.z), face, speed, math.max(0.3, math.abs(endX - sx) + 0.2), r.fxScale or 1)
+		self._T.ballLog = (self._T.ballLog or 0) + 1
+		if self._T.ballLog <= 20 then log("[VRF] ball launch " .. tostring(r.id) .. " h=" .. tostring(h) .. " clip=" .. string.sub(r.ballClip or "", 1, 8) .. " x=" .. string.format("%.2f", sx) .. " y=" .. string.format("%.2f", sy) .. " end=" .. string.format("%.2f", endX)) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickBalls(number delta)
+		-- 전투 개편 B2: 발사체 판정. 몬스터마다 적중 지점 = max(몸 왼쪽 끝, 출발점 + 속도 × 최소 비행 시간) — 캐릭터 뒤까지 퍼진 큰 몬스터도 날아간 뒤 맞는다.
+		local list = self._T.balls
+		if list == nil or #list == 0 then return end
+		for i = #list, 1, -1 do
+			local b = list[i]
+			local mgr = b.mgr
+			local prevX = b.x
+			b.t = b.t + delta
+			b.x = b.x + b.dir * b.speed * delta
+			local done = mgr == nil or mgr.RunState ~= "FIGHT"
+			if not done then
+				-- 전투 개편 B3: 최소 비행은 시간이 아니라 거리(BallMinDist) — 큰 몬스터에서 2칸 자리까지 날아가 맞던 문제
+				local minX = b.sx + b.dir * self.BallMinDist
+				local front = mgr:HeroMonster()
+				local cands = {}
+				if isvalid(front) then table.insert(cands, front) end
+				for _, q in ipairs(mgr:SplashTargetsIn(20, b.cells)) do table.insert(cands, q) end
+				for _, m in ipairs(cands) do
+					if b.left <= 0 then break end
+					if isvalid(m) and not b.hitSet[m] and mgr:InHitZone(m) and mgr:CellAt(m.TransformComponent.WorldPosition.x) <= b.cells then
+						local bx = mgr:MonBodyX(m)
+						-- 늦어도 몸 오른쪽 끝 조금 앞에서는 맞는다 (가까운 작은 몬스터를 지나치지 않게)
+						local hitX = math.max(bx.x, math.min(minX, bx.y - 0.05))
+						if b.dir < 0 then hitX = math.min(bx.y, math.max(minX, bx.x + 0.05)) end
+						if (b.dir > 0 and b.x >= hitX) or (b.dir < 0 and b.x <= hitX) then
+							b.hitSet[m] = true
+							b.left = b.left - 1
+							b.owner:BallHit(b.r, b.h, m, m == front)
+							-- 원본 shootobj c1 (닿는 순간 그림)
+							if (b.r.ballHitFx or "") ~= "" then _EffectService:PlayEffect(b.r.ballHitFx, self.Entity, Vector3(b.x, b.y or 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = b.dir > 0 }) end
+							self._T.ballHitLog = (self._T.ballHitLog or 0) + 1
+							if self._T.ballHitLog <= 30 then log("[VRF] ball hit " .. tostring(b.r.id) .. " h=" .. tostring(b.h) .. " cell=" .. tostring(mgr:CellAt(m.TransformComponent.WorldPosition.x)) .. " x=" .. string.format("%.2f", b.x) .. " t=" .. string.format("%.2f", b.t)) end
+						end
+					end
+				end
+				if b.left <= 0 or (b.dir > 0 and b.x > b.endX) or (b.dir < 0 and b.x < b.endX) or b.t > 3 then done = true end
+			end
+			if done then
+				if b.left <= 0 then self:EndBall(b.sid) end
+				-- 원본 shootobj e1 (발사체가 사라질 때 그림)
+				if (b.r.ballEndFx or "") ~= "" then
+					local en = _EffectService:PlayEffect(b.r.ballEndFx, self.Entity, Vector3(b.x, b.y or 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = b.dir > 0 })
+					self._T.ballEndLog = (self._T.ballEndLog or 0) + 1
+					if self._T.ballEndLog <= 20 then log("[VRF] ball end fx " .. tostring(b.r.id) .. " clip=" .. string.sub(b.r.ballEndFx, 1, 8) .. " x=" .. string.format("%.2f", b.x) .. " y=" .. string.format("%.2f", b.y or 0) .. " left=" .. tostring(b.left) .. " serial=" .. tostring(en)) end
+				end
+				table.remove(list, i)
+			end
+		end
+	end
+
+	@ExecSpace("Multicast")
+	method void ShowBall(integer sid, string clip, Vector3 start, integer dir, number speed, number dist, number scale)
+		-- 클라이언트: 발사체 그림 하나를 출발점에 꺼내(풀) 매 프레임 속도만큼 수평으로 옮긴다. dist만큼 가면 숨긴다.
+		local lp = _UserService.LocalPlayer
+		if not isvalid(lp) or not isvalid(lp.CurrentMap) or clip == "" then return end
+		if self._T.ballPool == nil then self._T.ballPool = {} end
+		local e = nil
+		while #self._T.ballPool > 0 and e == nil do
+			local c = table.remove(self._T.ballPool)
+			if isvalid(c) then e = c end
+		end
+		if e == nil then
+			e = _SpawnService:SpawnByModelId("heroshot", "BallVis", start, lp.CurrentMap)
+			if not isvalid(e) then return end
+		end
+		e.TransformComponent.WorldPosition = start
+		e.TransformComponent.ZRotation = 0
+		local sc = scale or 1
+		if sc <= 0 then sc = 1 end
+		e.TransformComponent.Scale = Vector3(sc, sc, 1)
+		local sr = e.SpriteRendererComponent
+		if isvalid(sr) then
+			if sr.SpriteRUID ~= clip then sr.SpriteRUID = clip end
+			-- 메이플 발사체 그림은 왼쪽을 본다: 오른쪽으로 날면 뒤집는다
+			sr.FlipX = dir > 0
+		end
+		e.Visible = true
+		if self._T.ballVis == nil then self._T.ballVis = {} end
+		table.insert(self._T.ballVis, { sid = sid, e = e, dir = dir, speed = speed, dist = dist, moved = 0 })
+		if self._T.ballTimer == nil then
+			self._T.ballLast = _UtilLogic.ElapsedSeconds
+			self._T.ballTimer = _TimerService:SetTimerRepeat(function() self:UpdateBallVis() end, 1 / 60)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBallVis()
+		-- 클라이언트: 실제 지난 시간만큼 발사체 그림을 옮긴다. 다 없어지면 타이머를 끈다.
+		local now = _UtilLogic.ElapsedSeconds
+		local dt = math.max(0, math.min(0.1, now - (self._T.ballLast or now)))
+		self._T.ballLast = now
+		local list = self._T.ballVis or {}
+		for i = #list, 1, -1 do
+			local v = list[i]
+			if not isvalid(v.e) then
+				table.remove(list, i)
+			else
+				local step = v.speed * dt
+				v.moved = v.moved + step
+				if v.moved >= v.dist then
+					self:HideBallVis(v)
+					table.remove(list, i)
+				else
+					v.e.TransformComponent:Translate(v.dir * step, 0)
+				end
+			end
+		end
+		if #list == 0 and self._T.ballTimer ~= nil then
+			_TimerService:ClearTimer(self._T.ballTimer)
+			self._T.ballTimer = nil
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HideBallVis(table v)
+		-- 클라이언트: 발사체 그림을 숨겨 풀에 돌려놓는다.
+		if not isvalid(v.e) then return end
+		v.e.Visible = false
+		if self._T.ballPool == nil then self._T.ballPool = {} end
+		table.insert(self._T.ballPool, v.e)
+	end
+
+	@ExecSpace("Multicast")
+	method void EndBall(integer sid)
+		-- 클라이언트: 대상 수를 다 맞힌 발사체 그림을 바로 숨긴다.
+		local list = self._T.ballVis or {}
+		for i = #list, 1, -1 do
+			if list[i].sid == sid then
+				self:HideBallVis(list[i])
+				table.remove(list, i)
+			end
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -404,6 +612,7 @@ script TowerPlayer extends AttackComponent
 	@ExecSpace("ServerOnly")
 	method void OnUpdate(number delta)
 		-- 클라이언트 신호가 오지 않으면(렉·창 비활성 등) 시간이 지난 뒤 서버가 직접 적용해 전투가 멈추지 않게 한다.
+		self:TickBalls(delta)
 		if self._T.pending == nil then return end
 		local expired = {}
 		for seq, p in pairs(self._T.pending) do
@@ -490,6 +699,10 @@ script TowerPlayer extends AttackComponent
 			local y = tonumber(oy) or 0
 			_EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(x * self.Entity.TransformComponent.Scale.x, y, 0), 0, Vector3(s, s, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
 		end
+		-- C7: 지금 동작이 끝나는 시각 (자동 발동 동작이 이 동작을 끊지 않게)
+		local motionDur = self.BasicMotionTime
+		if actionFrames ~= nil and actionFrames ~= "" then motionDur = math.max(0.1, actionTime or 0) end
+		self._T.motionEnd = _UtilLogic.ElapsedSeconds + motionDur
 		if actionFrames ~= nil and actionFrames ~= "" then
 			self:PlayAction(actionFrames, actionTime)
 		elseif not isvalid(self.Entity.PlayerComponent) then
@@ -585,7 +798,7 @@ script TowerPlayer extends AttackComponent
 			dy = dy + (shift.dy or 0)
 			opts.Alpha = shift.alpha or 1
 			if isvalid(ar) then opts.OrderInLayer = ar.OrderInLayer - 1 end
-			if ev.kind == "shake" then return end
+			if ev.kind == "shake" or ev.kind == "screen" then return end
 		end
 		if face < 0 then dx = -dx end
 		if ev.kind == "dash" then
@@ -595,7 +808,40 @@ script TowerPlayer extends AttackComponent
 		end
 		if ev.kind == "shake" then
 			local cam = _CameraService:GetCurrentCameraComponent()
-			if isvalid(cam) then cam:ShakeCamera(ev.scale, math.max(0.1, ev.dur)) end
+			if isvalid(cam) then
+				cam:ShakeCamera(ev.scale, math.max(0.1, ev.dur))
+				-- 전투 개편 C5: 실제로 화면이 흔들리는지 화면 가운데의 월드 좌표 변화(최대 이동)로 잰다
+				local sw = _UILogic.ScreenWidth
+				local sh = _UILogic.ScreenHeight
+				local c0 = _UILogic:ScreenToWorldPosition(Vector2(sw / 2, sh / 2))
+				local st = { maxD = 0, n = 0 }
+				local tid = 0
+				tid = _TimerService:SetTimerRepeat(function()
+					local c = _UILogic:ScreenToWorldPosition(Vector2(sw / 2, sh / 2))
+					local d = math.sqrt((c.x - c0.x) ^ 2 + (c.y - c0.y) ^ 2)
+					if d > st.maxD then st.maxD = d end
+					st.n = st.n + 1
+					if st.n * 0.02 >= math.max(0.1, ev.dur) + 0.1 then
+						_TimerService:ClearTimer(tid)
+						log("[VRF] shake measured maxMove=" .. string.format("%.3f", st.maxD) .. " samples=" .. tostring(st.n))
+					end
+				end, 0.02)
+			end
+			log("[VRF] shake scale=" .. string.format("%.3f", ev.scale) .. " dur=" .. string.format("%.2f", math.max(0.1, ev.dur)) .. " cam=" .. tostring(isvalid(cam)))
+		elseif ev.kind == "screen" then
+			-- 전투 개편 B: 원본 screen 노드 = 화면 전체 연출 → 카메라 중앙에 고정, 다른 이펙트보다 위 층
+			-- Scale = 기본 화면 폭(12.8) 기준 배율, 확대·축소(ZoomRatio)로 보이는 폭이 달라지면 그만큼 곱한다
+			local sw = _UILogic.ScreenWidth
+			local sh = _UILogic.ScreenHeight
+			local cp = _UILogic:ScreenToWorldPosition(Vector2(sw / 2, sh / 2))
+			local wl = _UILogic:ScreenToWorldPosition(Vector2(0, sh / 2))
+			local wr = _UILogic:ScreenToWorldPosition(Vector2(sw, sh / 2))
+			local zf = math.abs(wr.x - wl.x) / 12.8
+			if zf < 0.2 or zf > 5 then zf = 1 end
+			local ssc = Vector3(ev.scale * zf, ev.scale * zf, 1)
+			if isvalid(ar) then opts.OrderInLayer = ar.OrderInLayer + 10 end
+			_EffectService:PlayEffect(ev.clip, self.Entity, Vector3(cp.x + dx, cp.y + dy, self.Entity.TransformComponent.WorldPosition.z), 0, ssc, false, opts)
+			log("[VRF] fx screen clip=" .. string.sub(ev.clip, 1, 8) .. " at=" .. string.format("%.2f,%.2f", cp.x, cp.y) .. " zf=" .. string.format("%.2f", zf))
 		elseif ev.kind == "castFix" then
 			local wp = self.Entity.TransformComponent.WorldPosition
 			_EffectService:PlayEffect(ev.clip, self.Entity, Vector3(wp.x + dx, wp.y + dy, wp.z), 0, sc, false, opts)
@@ -659,6 +905,32 @@ script TowerPlayer extends AttackComponent
 		return t / 1000
 	end
 
+	@ExecSpace("Client")
+	method void PlayAutoMotion(string skillId, string frames, number duration)
+		-- C7: 자동 발동 스킬(홀리 매직쉘·프레이·라이트닝 폼) 동작을 한 번 재생한다. 일반 시전과 같은 PlayAction 경로.
+		-- 같은 순간 도착하는 공격 동작을 먼저 받도록 AutoMotionGrace초 기다리고, 공격·스킬 동작이 진행 중이면 그 동작이 끝난 뒤 재생한다.
+		-- 동작 재생만 한다 (타격 요청·판정 타이머는 건드리지 않음). AutoMotionWait초 안에 빈틈이 없으면 건너뛴다.
+		if frames == nil or frames == "" then return end
+		local start = _UtilLogic.ElapsedSeconds
+		local try = nil
+		try = function()
+			local now = _UtilLogic.ElapsedSeconds
+			local busy = (self._T.motionEnd or 0) - now
+			if busy > 0.02 then
+				if now - start + busy > self.AutoMotionWait then
+					log("[VRF] auto motion skip skill=" .. skillId .. " busy=" .. string.format("%.2f", busy))
+					return
+				end
+				_TimerService:SetTimerOnce(try, busy + 0.02)
+				return
+			end
+			self._T.motionEnd = now + math.max(0.1, duration)
+			self:PlayAction(frames, duration)
+			log("[VRF] auto motion play skill=" .. skillId .. " frames=" .. frames .. " dur=" .. tostring(duration) .. " waited=" .. string.format("%.2f", now - start))
+		end
+		_TimerService:SetTimerOnce(try, self.AutoMotionGrace)
+	end
+
 	@ExecSpace("ClientOnly")
 	method void PlayAction(string frames, number duration)
 		-- 스킬 동작 재생. MSW 아바타에는 스킬 전용 액션이 없어, 메이플 XML의 프레임 순서("액션:프레임:ms|...")대로 기본 동작 프레임을 이어서 보여 준다.
@@ -703,6 +975,19 @@ script TowerPlayer extends AttackComponent
 		-- stabO1·stabO2는 프레임이 2장뿐
 		if (name == "stabO1" or name == "stabO2") and frame > 1 then frame = 1 end
 		body:SendEvent(ActionStateChangedEvent(name, name, 1, SpriteAnimClipPlayType.Loop, frame, frame))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowLoopAction(string action, integer first, integer last)
+		-- 기본 동작을 선택기 없이 반복 재생 (조작 캐릭터 걷기용: 조작 컴포넌트가 서기로 덮지 못하게).
+		local renderer = self.Entity.AvatarRendererComponent
+		if not isvalid(renderer) then return end
+		local body = renderer:GetBodyEntity()
+		if not isvalid(body) then return end
+		self:SetBodySelector(true)
+		self:SetBodySelector(false)
+		body:SendEvent(ActionStateChangedEvent(action, action, 1, SpriteAnimClipPlayType.Loop, first, last))
+		log("[VRF] loop action " .. action)
 	end
 
 	@ExecSpace("ClientOnly")

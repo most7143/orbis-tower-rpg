@@ -1,0 +1,1354 @@
+@Component
+script SkillLabManager extends Component
+
+	-- 스킬 실측 맵(SkillLab) 매니저. 캐릭터 1명(동료 없음) + 몬스터 칸 1·2·3에 1마리씩 고정(움직이지 않음, 체력 무한).
+	-- 실제 전투 컴포넌트(HeroCombat·BishopCombat·JobCombat)를 그대로 쓰고, 이 컴포넌트가 TowerRunManager 대신 전투 정보를 넘겨준다.
+	-- 칸 규칙은 TowerRunManager와 같다: 1칸 = MonsterPos.x, 칸 간격 CellWidth, HitZoneCells칸 바깥 반 칸까지만 피해.
+	-- 메이커 스크립트(server_main)에서 부르는 함수: Cast(직업, 스킬) / SetMonster(칸, 몬스터 표 id) / SetMonsters("id,id,id") / Report()
+	property string MonsterModelId = "towerstarpixie"
+	property string MarkModelId = "comboorb"
+	property string MarkRUID = "e64a2ce6121a4dbf9d377aa8204cf00c"
+	property Vector3 PlayerPos = Vector3(-1.0, 0.2, 0)
+	property Vector3 MonsterPos = Vector3(-0.4, -0.04, 0)
+	property number CellWidth = 1.0
+	property number HitZoneCells = 3
+	property number SplashReach = 2.4
+	-- 처음 세울 몬스터 (몬스터 표 id, 칸 1·2·3). 39 = 스톤 마스크 (몸 75×75px, 보통 크기)
+	property string StartMonsters = "39,39,39"
+	property string LobbyMapName = "Lobby"
+	property Vector3 LobbyPos = Vector3(0, 0.2, 0)
+	-- 히어로가 드는 양손검 (로스터 외형이 없을 때)
+	property string HeroWeaponRUID = "43ad7bfeb9184252b24e6d60f76c17e5"
+	-- 발사체 위치 기록 간격(초)
+	property number ShotLogGap = 0.1
+
+	-- TowerRunManager와 이름을 맞춘 전투 정보 (전투 컴포넌트가 읽는다)
+	property string RunState = "FIGHT"
+	property string StageKind = "normal"
+	property boolean MonsterElite = false
+	property integer Floor = 1
+	property number MonsterMaxHp = 1000000
+	property number MonsterHp = 1000000
+	property number PlayerAtk = 100
+	property number PlayerMaxHp = 10000
+	property number PlayerHp = 6000
+	property number PlayerAttackTimer = 0
+	property number UltGaugeMax = 100
+	property number UltGaugeBasic = 4
+	property number UltGaugeSkill = 6
+	-- 발사체 속도 (TowerRunManager.BallSpeed와 같게)
+	property number BallSpeed = 12
+	@HideFromInspector
+	property table SkillLv = {}
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 표 읽기. 플레이어가 들어오면 OnUpdate에서 자리 잡기.
+		self._T.player = nil
+		self._T.mons = {}
+		self._T.marks = {}
+		self._T.boxes = {}
+		self._T.timers = {}
+		self._T.stat = {}
+		self._T.combat = nil
+		self._T.shotLogT = 0
+		self._T.ids = {}
+		for id in string.gmatch(self.StartMonsters, "[^,]+") do table.insert(self._T.ids, id) end
+		self:LoadTables()
+		log("[VRF] SkillLab begin looks=" .. tostring(self._T.lookCount) .. " body=" .. tostring(self._T.bodyCount) .. " slots=" .. tostring(self._T.slotCount))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnEndPlay()
+		-- 타이머·몬스터·표시 정리.
+		self:ClearTimers()
+		self:ClearAll()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadTables()
+		-- 몬스터 외형(MonsterTable), 몸 범위(MonsterBodyTable, 데이터셋이 있을 때만), 칸 스킬 표(CharSkillSlotTable).
+		self._T.looks = {}
+		self._T.lookCount = 0
+		local ms = _DataService:GetTable("MonsterTable")
+		if ms ~= nil then
+			for i = 1, ms:GetRowCount() do
+				local stand = ms:GetCell(i, "StandRUID") or ""
+				if stand ~= "" then
+					self._T.looks[ms:GetCell(i, "id")] = { id = ms:GetCell(i, "id"), name = ms:GetCell(i, "Name") or "", stand = stand, attack = ms:GetCell(i, "AttackRUID") or "",
+						hit = ms:GetCell(i, "HitRUID") or "", die = ms:GetCell(i, "DieRUID") or "", hitSound = ms:GetCell(i, "HitSoundRUID") or "",
+						dieSound = ms:GetCell(i, "DieSoundRUID") or "", scale = math.max(0.1, tonumber(ms:GetCell(i, "Scale") or "") or 1) }
+					self._T.lookCount = self._T.lookCount + 1
+				end
+			end
+		end
+		self._T.body = {}
+		self._T.bodyCount = 0
+		local bt = _DataService:GetTable("MonsterBodyTable")
+		if bt ~= nil then
+			for i = 1, bt:GetRowCount() do
+				self._T.body[bt:GetCell(i, "MonsterId")] = { lt = bt:GetCell(i, "BodyLt") or "", rb = bt:GetCell(i, "BodyRb") or "", head = bt:GetCell(i, "BodyHead") or "" }
+				self._T.bodyCount = self._T.bodyCount + 1
+			end
+		end
+		-- 칸 스킬: tune[직업.칸.차수] = 칸 수치, slotOf[직업.스킬] = { 칸, 가장 높은 차수 }
+		self._T.tune = {}
+		self._T.slotOf = {}
+		self._T.slotCount = 0
+		local ss = _DataService:GetTable("CharSkillSlotTable")
+		if ss ~= nil then
+			for i = 1, ss:GetRowCount() do
+				local job = ss:GetCell(i, "JobId") or ""
+				local slot = ss:GetCell(i, "SlotKey") or ""
+				local tier = math.floor(tonumber(ss:GetCell(i, "Tier")) or 1)
+				local id = ss:GetCell(i, "SkillId") or ""
+				self._T.tune[job .. "." .. slot .. "." .. tostring(tier)] = { id = id, pctMul = tonumber(ss:GetCell(i, "PctMul")) or 1,
+					cdSec = tonumber(ss:GetCell(i, "CdSec")) or 0, mana = tonumber(ss:GetCell(i, "Mana")) or -1, triggerAs = ss:GetCell(i, "TriggerAs") or "" }
+				local key = job .. "." .. id
+				local cur = self._T.slotOf[key]
+				if cur == nil or tier > cur.tier then self._T.slotOf[key] = { slot = slot, tier = tier } end
+				self._T.slotCount = self._T.slotCount + 1
+			end
+		end
+	end
+
+	-- ========== 자리 잡기 ==========
+
+	@ExecSpace("ServerOnly")
+	method Entity FindPlayer()
+		-- 이 맵의 첫 플레이어.
+		local users = _UserService:GetUsersByMapComponent(self.Entity.MapComponent)
+		if users == nil then return nil end
+		for _, user in ipairs(users) do
+			if isvalid(user) then return user end
+		end
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetupPlayer(Entity player)
+		-- 캐릭터 고정(이동·점프 막기), 칸 표시, 몬스터 3마리.
+		self._T.player = player
+		if isvalid(player.MovementComponent) then
+			player.MovementComponent.InputSpeed = 0
+			player.MovementComponent.JumpForce = 0
+		end
+		if isvalid(player.PlayerControllerComponent) then player.PlayerControllerComponent.LookDirectionX = 1 end
+		player.PlayerComponent:SetWorldPosition(self.PlayerPos)
+		local cm = player.CostumeManagerComponent
+		if isvalid(cm) then
+			self._T.origOne = cm:GetEquip(MapleAvatarItemCategory.OneHandedWeapon)
+			self._T.origTwo = cm:GetEquip(MapleAvatarItemCategory.TwoHandedWeapon)
+		end
+		-- 몬스터 상태 표시(자상·기절 등)를 들고 있는 히어로 전투는 항상 준비해 둔다
+		local hc = player:GetComponent("script.HeroCombat")
+		if hc ~= nil then
+			hc:ClearState()
+			hc._T.mgr = self
+		end
+		self:DrawMarks()
+		self:SpawnAll()
+		log("[VRF] SkillLab player setup user=" .. tostring(player.PlayerComponent.UserId))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number CellX(integer cell)
+		-- 몬스터 칸 기준 위치 (TowerRunManager.CellX와 같음).
+		return self.MonsterPos.x + self.CellWidth * (math.max(1, cell) - 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer CellAt(number x)
+		-- 위치 x가 몇 칸인지 (3칸보다 멀면 4).
+		local c = math.ceil((x - (self.MonsterPos.x + self.CellWidth * 0.5)) / self.CellWidth) + 1
+		return math.max(1, math.min(4, c))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HitZoneX()
+		-- 피해 받는 구역 오른쪽 끝.
+		return self.MonsterPos.x + self.CellWidth * (self.HitZoneCells - 0.5)
+	end
+
+	@ExecSpace("ServerOnly")
+	method Entity Mark(string name, number x, number y, number w, number h, Color c, integer order)
+		-- 얇은 단색 막대 하나 (흰색 16px 그림을 크기·색으로 맞춘다).
+		local e = _SpawnService:SpawnByModelId(self.MarkModelId, name, Vector3(x, y, 0), self.Entity)
+		if not isvalid(e) then
+			log_error("[VRF] SkillLab mark spawn failed " .. name)
+			return nil
+		end
+		e.TransformComponent.Scale = Vector3(w / 0.16, h / 0.16, 1)
+		local sr = e.SpriteRendererComponent
+		if isvalid(sr) then
+			sr.SpriteRUID = self.MarkRUID
+			sr.Color = c
+			sr.OrderInLayer = order
+		end
+		return e
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DrawMarks()
+		-- 바닥 한 줄 + 칸 눈금(파랑) + 칸 경계(회색) + 피해 구역 끝(빨강) + 캐릭터 자리(초록).
+		for _, e in ipairs(self._T.marks) do
+			if isvalid(e) then e:Destroy() end
+		end
+		self._T.marks = {}
+		local y = self.MonsterPos.y
+		local function add(e) if e ~= nil then table.insert(self._T.marks, e) end end
+		add(self:Mark("LabGround", 0.5, y - 0.01, 14, 0.02, Color(0.25, 0.27, 0.3, 1), 1))
+		for c = 1, 3 do add(self:Mark("LabCell" .. tostring(c), self:CellX(c), y - 0.07, 0.03, 0.12, Color(0.15, 0.45, 0.95, 1), 2)) end
+		for c = 1, 3 do add(self:Mark("LabEdge" .. tostring(c), self:CellX(c) - self.CellWidth * 0.5, y - 0.05, 0.015, 0.08, Color(0.45, 0.47, 0.5, 1), 2)) end
+		add(self:Mark("LabZoneEnd", self:HitZoneX(), y - 0.07, 0.03, 0.12, Color(0.9, 0.2, 0.2, 1), 2))
+		add(self:Mark("LabPlayer", self.PlayerPos.x, y - 0.07, 0.03, 0.12, Color(0.2, 0.75, 0.3, 1), 2))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpawnAll()
+		-- 칸 1·2·3 몬스터를 모두 다시 만든다.
+		for c = 1, 3 do self:SpawnCell(c) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpawnCell(integer cell)
+		-- 그 칸 몬스터를 지정 외형으로 (움직이지 않음). 1칸 = 맨 앞(전투 대상), 2·3칸 = 줄 선 몬스터(범위 대상).
+		local old = self._T.mons[cell]
+		if isvalid(old) then old:Destroy() end
+		self._T.mons[cell] = nil
+		local id = self._T.ids[cell] or self._T.ids[1] or "1"
+		local look = self._T.looks[id]
+		if look == nil then
+			log_warning("[VRF] SkillLab no monster id=" .. tostring(id))
+			return
+		end
+		local m = _SpawnService:SpawnByModelId(self.MonsterModelId, "LabMonster" .. tostring(cell), Vector3(self:CellX(cell), self.MonsterPos.y, self.MonsterPos.z), self.Entity)
+		if not isvalid(m) then
+			log_error("[VRF] SkillLab monster spawn failed cell=" .. tostring(cell))
+			return
+		end
+		if look.scale ~= 1 then m.TransformComponent.Scale = Vector3(look.scale, look.scale, 1) end
+		-- B4: 앞 칸일수록 앞에 그림 (탑과 같은 규칙: 맨 앞 2, 대기열 1·0)
+		if isvalid(m.SpriteRendererComponent) then m.SpriteRendererComponent.OrderInLayer = 3 - cell end
+		local mc = m:GetComponent("script.TowerMonster")
+		if mc ~= nil then
+			mc:ApplyLook(look.stand, look.attack, look.hit, look.die, look.hitSound, look.dieSound)
+			mc.IsQueued = cell > 1
+			mc.MaxHp = self.MonsterMaxHp
+			mc.Hp = self.MonsterMaxHp
+		end
+		self._T.mons[cell] = m
+		if cell == 1 then
+			self.MonsterHp = self.MonsterMaxHp
+			-- 몸 높이 측정 (이펙트·상태 아이콘 기준)
+			for _, h in ipairs(self:AllCombats()) do h:OnMonsterSpawn(self, m, look.stand) end
+		end
+		self:DrawBody(cell, id)
+		log("[VRF] SkillLab monster cell=" .. tostring(cell) .. " id=" .. id .. " " .. look.name .. " x=" .. string.format("%.2f", self:CellX(cell)) .. " scale=" .. tostring(look.scale))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DrawBody(integer cell, string id)
+		-- 몬스터 몸 범위(lt/rb) 얇은 테두리 + 머리(head) 점. MonsterBodyTable 데이터셋이 없으면 그리지 않는다.
+		for _, e in ipairs(self._T.boxes[cell] or {}) do
+			if isvalid(e) then e:Destroy() end
+		end
+		self._T.boxes[cell] = {}
+		local b = self._T.body[id]
+		if b == nil then return end
+		local function pt(s)
+			local x, y = string.match(s or "", "^%s*(-?[%d%.]+)%s*|%s*(-?[%d%.]+)")
+			if x == nil then return nil end
+			return { x = tonumber(x), y = tonumber(y) }
+		end
+		local lt = pt(b.lt)
+		local rb = pt(b.rb)
+		if lt == nil or rb == nil then return end
+		local look = self._T.looks[id]
+		local sc = look ~= nil and look.scale or 1
+		local cx = self:CellX(cell)
+		local by = self.MonsterPos.y
+		-- 원본 px, y 아래 + → 월드 = px/100 × 크기, y 부호 반전 (왼쪽 보기 기본이라 x는 그대로)
+		local x1 = cx + lt.x / 100 * sc
+		local x2 = cx + rb.x / 100 * sc
+		local y1 = by - rb.y / 100 * sc
+		local y2 = by - lt.y / 100 * sc
+		local c = Color(1, 0.6, 0.1, 0.9)
+		local list = self._T.boxes[cell]
+		local t = 0.012
+		local function add(e) if e ~= nil then table.insert(list, e) end end
+		add(self:Mark("LabBodyT" .. tostring(cell), (x1 + x2) / 2, y2, x2 - x1, t, c, 900))
+		add(self:Mark("LabBodyB" .. tostring(cell), (x1 + x2) / 2, y1, x2 - x1, t, c, 900))
+		add(self:Mark("LabBodyL" .. tostring(cell), x1, (y1 + y2) / 2, t, y2 - y1, c, 900))
+		add(self:Mark("LabBodyR" .. tostring(cell), x2, (y1 + y2) / 2, t, y2 - y1, c, 900))
+		local hd = pt(b.head)
+		if hd ~= nil then add(self:Mark("LabHead" .. tostring(cell), cx + hd.x / 100 * sc, by - hd.y / 100 * sc, 0.05, 0.05, Color(1, 0.1, 0.6, 1), 901)) end
+		self._T.boxes[cell] = list
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClearAll()
+		-- 몬스터·표시 모두 제거.
+		for c = 1, 3 do
+			if isvalid(self._T.mons[c]) then self._T.mons[c]:Destroy() end
+			for _, e in ipairs(self._T.boxes[c] or {}) do
+				if isvalid(e) then e:Destroy() end
+			end
+		end
+		for _, e in ipairs(self._T.marks or {}) do
+			if isvalid(e) then e:Destroy() end
+		end
+		self._T.mons = {}
+		self._T.boxes = {}
+		self._T.marks = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClearTimers()
+		-- 예약된 타이머 취소.
+		for _, id in ipairs(self._T.timers or {}) do _TimerService:ClearTimer(id) end
+		self._T.timers = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Later(any fn, number delay)
+		-- 취소할 수 있는 1회 타이머.
+		table.insert(self._T.timers, _TimerService:SetTimerOnce(fn, math.max(0.01, delay)))
+	end
+
+	-- ========== 메이커에서 부르는 함수 ==========
+
+	@ExecSpace("ServerOnly")
+	method void SetMonster(integer cell, string monsterId)
+		-- 한 칸의 몬스터 종류를 몬스터 표 id로 바꾼다.
+		if cell < 1 or cell > 3 then return end
+		self._T.ids[cell] = monsterId
+		self:SpawnCell(cell)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetMonsters(string ids)
+		-- "id1,id2,id3" 로 세 칸을 한 번에 (하나만 주면 세 칸 모두 같은 몬스터).
+		local list = {}
+		for id in string.gmatch(ids, "[^,]+") do table.insert(list, id) end
+		if #list == 0 then return end
+		for c = 1, 3 do self._T.ids[c] = list[c] or list[#list] end
+		self:SpawnAll()
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component CombatOf(string jobId)
+		-- 직업의 전투 컴포넌트 (나이트로드·보우마스터·바이퍼는 JobCombat의 JobId를 바꾼다).
+		local player = self._T.player
+		if not isvalid(player) then return nil end
+		if jobId == "Hero" then return player:GetComponent("script.HeroCombat") end
+		if jobId == "Bishop" then return player:GetComponent("script.BishopCombat") end
+		local j = player:GetComponent("script.JobCombat")
+		if j ~= nil and j.JobId ~= jobId then j.JobId = jobId end
+		return j
+	end
+
+	@ExecSpace("ServerOnly")
+	method table AllCombats()
+		-- 지금 시전 중인 전투 컴포넌트 + (히어로가 아니면) 상태 담당 히어로.
+		local list = {}
+		if self._T.combat ~= nil then table.insert(list, self._T.combat) end
+		local sh = self:StatusHero()
+		if sh ~= nil and sh ~= self._T.combat then table.insert(list, sh) end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Dress(string jobId)
+		-- 그 직업 외형(로스터 차수 외형)을 입힌다. 로스터가 없으면 히어로만 양손검.
+		local player = self._T.player
+		if not isvalid(player) then return end
+		local roster = player:GetComponent("script.PlayerRoster")
+		if roster ~= nil and roster.RosterLoaded then
+			roster:ApplyOutfitForJob(player, jobId)
+			return
+		end
+		local cm = player.CostumeManagerComponent
+		local tp = player:GetComponent("script.TowerPlayer")
+		if not isvalid(cm) then return end
+		if jobId == "Hero" then
+			cm:SetEquip(MapleAvatarItemCategory.OneHandedWeapon, "")
+			cm:SetEquip(MapleAvatarItemCategory.TwoHandedWeapon, self.HeroWeaponRUID)
+			if tp ~= nil then tp.WeaponFamily = "T" end
+		else
+			cm:SetEquip(MapleAvatarItemCategory.TwoHandedWeapon, self._T.origTwo or "")
+			cm:SetEquip(MapleAvatarItemCategory.OneHandedWeapon, self._T.origOne or "")
+			if tp ~= nil then tp.WeaponFamily = "O" end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Cast(string jobId, string skillId)
+		-- 스킬 하나 시전: 직업 전환 → 그 스킬만 장착(표의 칸·가장 높은 차수) → 마나 가득·쿨 무시 → 실제 전투와 같은 동작·타격 시각으로 적용.
+		local player = self._T.player
+		if not isvalid(player) or not isvalid(self._T.mons[1]) then
+			log_warning("[VRF] SkillLab cast skipped: no player/monster")
+			return
+		end
+		local combat = self:CombatOf(jobId)
+		if combat == nil then
+			log_warning("[VRF] SkillLab no combat for " .. jobId)
+			return
+		end
+		self:ClearTimers()
+		local prev = self._T.combat
+		if prev ~= nil and prev ~= combat then
+			prev.Active = false
+			if prev ~= self:StatusHero() then prev:ClearState() end
+		end
+		self._T.combat = combat
+		self._T.castJob = jobId
+		self._T.castSkill = skillId
+		local so = self._T.slotOf[jobId .. "." .. skillId] or { slot = "Main", tier = 5 }
+		-- B3: Equip 모드(여러 스킬 동시 장착·버프 유지)면 다시 장착하지 않는다
+		local keep = self._T.equipJob == jobId
+		if not keep then
+			self._T.equipJob = nil
+			self:Dress(jobId)
+			self._T.runData = { tier = so.tier, level = 200, tierName = "", slots = { [so.slot] = skillId } }
+			combat:BeginRun(self)
+		end
+		-- 맨 앞 몬스터 몸 높이를 이 전투 컴포넌트도 알게
+		local front = self._T.mons[1]
+		local look = self._T.looks[self._T.ids[1] or ""]
+		combat:OnMonsterSpawn(self, front, look ~= nil and look.stand or "")
+		local id = ""
+		if keep then
+			-- Equip 모드: 장착 목록에서 이 스킬(또는 별칭) 찾기
+			for _, e in ipairs(combat._T.equip or {}) do
+				if e == skillId or (combat._T.baseOf or {})[skillId] == e then id = e end
+			end
+			if id == "" then id = skillId end
+		else
+			for _, e in ipairs(combat._T.equip or {}) do
+				if not (combat._T.hidden or {})[e] then
+					id = e
+					break
+				end
+			end
+		end
+		local sk = (combat._T.skills or {})[id]
+		if sk == nil then
+			log_warning("[VRF] SkillLab skill not equipped job=" .. jobId .. " id=" .. skillId .. " equip=" .. table.concat(combat._T.equip or {}, ","))
+			return
+		end
+		combat.Mana = combat.ManaMax
+		combat._T.cd = {}
+		if combat._T.till ~= nil then combat._T.till[id] = 0 end
+		self.PlayerHp = self.PlayerMaxHp * 0.6
+		self.MonsterHp = self.MonsterMaxHp
+		self._T.stat = {}
+		self._T.shotSeen = {}
+		self._T.sum = { fxIn = 0, fxOut = 0, fxNo = 0, first = {} }
+		self._T.castAt = _UtilLogic.ElapsedSeconds
+		local tpc = player:GetComponent("script.TowerPlayer")
+		if tpc ~= nil then
+			-- C1: 발사체 로그 개수 제한(누적 20/30)을 시전마다 초기화
+			tpc._T.ballLog = 0
+			tpc._T.ballHitLog = 0
+		end
+		local r = combat:MakeCast(sk)
+		if r == nil then
+			log_warning("[VRF] SkillLab MakeCast nil " .. id)
+			return
+		end
+		local tp = player:GetComponent("script.TowerPlayer")
+		local serverHit = (r.hitMs or 0) > 0
+		local delay = 0.3
+		if tp ~= nil then
+			tp:PlayAttackMotion(0, r.actionFrames or "", r.actionTime or 0.8, r.casterFx or "", r.useSound or "", r.fxId or "", serverHit, r.fxRate or 1, player.PlayerComponent.UserId)
+			local ht = tp:HitTimeOf(r.actionFrames or "")
+			if ht > 0 then delay = ht end
+		end
+		if serverHit then delay = r.hitMs / 1000 end
+		log("[VRF] SkillLab cast job=" .. jobId .. " skill=" .. skillId .. " as=" .. id .. " name=" .. tostring(sk.name) .. " slot=" .. so.slot .. " tier=" .. tostring(so.tier)
+			.. " hits=" .. tostring(#(r.hitDmg or {})) .. " targets=" .. tostring(r.targets or 1) .. " hitAt=" .. string.format("%.2f", delay)
+			.. " shot=" .. tostring(r.shotRuid or "") .. " fx=" .. tostring(r.fx or "") .. " caster=" .. tostring(r.casterFx or "") .. " fxId=" .. tostring(r.fxId or ""))
+		local function short(v)
+			v = tostring(v or "")
+			if v == "" then return "-" end
+			local parts = {}
+			for x in string.gmatch(v, "[^|]+") do table.insert(parts, string.sub(x, 1, 6)) end
+			return table.concat(parts, "+")
+		end
+		self._T.sum.head = skillId .. "(" .. id .. "," .. so.slot .. string.sub(tostring(so.tier), 1, 1) .. ") h" .. tostring(#(r.hitDmg or {})) .. " tg" .. tostring(r.targets or 1)
+			.. " rc" .. tostring(r.rangeCells or "") .. " at" .. string.format("%.2f", delay) .. " shot=" .. short(r.shotRuid) .. " ball=" .. short(r.ballClip) .. " fx=" .. short(r.fx) .. " cfx=" .. short(r.casterFx)
+		self:Later(function()
+			local f = self._T.mons[1]
+			if isvalid(f) then combat:ApplyCast(self, r, f) end
+		end, delay)
+		self:Later(function() self:Report() end, delay + 3)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Equip(string jobId, string ids)
+		-- B3: 여러 스킬을 각자 표의 칸·가장 높은 차수로 동시 장착하고 버프·패시브를 유지한다 (이후 Cast·AutoFight가 다시 장착하지 않음).
+		local combat = self:CombatOf(jobId)
+		if combat == nil then return end
+		self:ClearTimers()
+		local prev = self._T.combat
+		if prev ~= nil and prev ~= combat then
+			prev.Active = false
+			if prev ~= self:StatusHero() then prev:ClearState() end
+		end
+		self._T.combat = combat
+		self:Dress(jobId)
+		local slots = {}
+		local tier = 1
+		for id in string.gmatch(ids or "", "[^,]+") do
+			local so = self._T.slotOf[jobId .. "." .. id] or { slot = "Main", tier = 5 }
+			slots[so.slot] = id
+			tier = math.max(tier, so.tier)
+		end
+		self._T.runData = { tier = tier, level = 200, tierName = "", slots = slots }
+		combat:BeginRun(self)
+		local front = self._T.mons[1]
+		local look = self._T.looks[self._T.ids[1] or ""]
+		if isvalid(front) then combat:OnMonsterSpawn(self, front, look ~= nil and look.stand or "") end
+		combat.Mana = combat.ManaMax
+		self._T.equipJob = jobId
+		self._T.stat = {}
+		self._T.sum = { fxIn = 0, fxOut = 0, fxNo = 0, first = {} }
+		self._T.castAt = _UtilLogic.ElapsedSeconds
+		log("[VRF] SkillLab equip job=" .. jobId .. " tier=" .. tostring(tier) .. " equip=" .. table.concat(combat._T.equip or {}, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetHp(number pct)
+		-- B3: 캐릭터 체력을 최대의 pct%로 (위기 자동 발동 시험).
+		self.PlayerHp = self.PlayerMaxHp * math.max(1, pct) / 100
+		log("[VRF] SkillLab hp=" .. tostring(math.floor(self.PlayerHp)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DownAlly()
+		-- C5 테스트 전용: 아군(플레이어)이 쓰러지는 순간을 흉내 낸다. TowerRunManager 쓰러짐 처리와 같은 순서로 리저렉션(B32)을 먼저 묻고, 되살리면 그 %로 체력 회복.
+		local player = self._T.player
+		if not isvalid(player) then return end
+		self.PlayerHp = 0
+		local pct = 0
+		for _, h in ipairs(self:Heroes()) do
+			if h.JobId == "Bishop" and h.Active then
+				pct = h:ResurrectPct(self, player)
+				if pct > 0 then break end
+			end
+		end
+		if pct > 0 then
+			self.PlayerHp = math.max(1, math.floor(self.PlayerMaxHp * pct / 100))
+			log("[VRF] SkillLab down -> revived pct=" .. tostring(pct) .. " hp=" .. tostring(self.PlayerHp) .. " block=" .. tostring(self:HasBlock(player)) .. " guard=" .. tostring(self:InGuard(player)))
+		else
+			self.PlayerHp = self.PlayerMaxHp * 0.6
+			log("[VRF] SkillLab down -> not revived (hp reset for test)")
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoFight(number sec, number gap)
+		-- B3: Equip 뒤 sec초 동안 gap초마다 '기본 공격 1회(패시브·Instinct 발동 판정) + 시전할 스킬'을 실제 전투처럼 적용한다.
+		local combat = self._T.combat
+		local player = self._T.player
+		if combat == nil or not isvalid(player) then return end
+		local tp = player:GetComponent("script.TowerPlayer")
+		local n = math.max(1, math.floor(sec / math.max(0.3, gap)))
+		self._T.stat = {}
+		self._T.sum = { fxIn = 0, fxOut = 0, fxNo = 0, first = {} }
+		self._T.castAt = _UtilLogic.ElapsedSeconds
+		for k = 1, n do
+			self:Later(function()
+				local front = self._T.mons[1]
+				if not isvalid(front) then return end
+				local list = {}
+				if combat.RollCasts ~= nil then
+					for _, r in ipairs(combat:RollCasts(self) or {}) do table.insert(list, r) end
+				end
+				for _, r in ipairs(combat:RollSkillCasts(self) or {}) do table.insert(list, r) end
+				for _, r in ipairs(list) do
+					local serverHit = (r.hitMs or 0) > 0
+					local delay = 0.3
+					if tp ~= nil and (r.actionFrames or "") ~= "" then
+						tp:PlayAttackMotion(0, r.actionFrames or "", r.actionTime or 0.8, r.casterFx or "", r.useSound or "", r.fxId or "", serverHit, r.fxRate or 1, player.PlayerComponent.UserId)
+						local ht = tp:HitTimeOf(r.actionFrames or "")
+						if ht > 0 then delay = ht end
+					end
+					if serverHit then delay = r.hitMs / 1000 end
+					local rr = r
+					self:Later(function()
+						local f = self._T.mons[1]
+						if isvalid(f) then combat:ApplyCast(self, rr, f) end
+					end, delay)
+				end
+				local ids = {}
+				for _, r in ipairs(list) do table.insert(ids, tostring(r.id)) end
+				if #ids > 0 then log("[VRF] SkillLab auto t=" .. string.format("%.1f", (k - 1) * gap) .. " casts=" .. table.concat(ids, ",")) end
+			end, (k - 1) * gap)
+		end
+		self:Later(function() self:Report() end, sec + 2)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CastRepeat(string jobId, string skillId, integer count, number gap)
+		-- 같은 스킬을 gap초 간격으로 count번 (스크린샷 찍을 시간 확보용. 메이커 스크립트 전달이 몇 초 늦다).
+		if self._T.repeatTimer ~= nil then _TimerService:ClearTimer(self._T.repeatTimer) end
+		self._T.repeatLeft = math.max(1, count)
+		local function step()
+			if self._T.repeatLeft <= 0 then return end
+			self._T.repeatLeft = self._T.repeatLeft - 1
+			self:Cast(jobId, skillId)
+			if self._T.repeatLeft > 0 then self._T.repeatTimer = _TimerService:SetTimerOnce(step, math.max(0.5, gap)) end
+		end
+		step()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CastList(string jobId, string ids, number gap)
+		-- C1: 여러 스킬을 gap초 간격으로 차례로 한 번씩 시전 ("H01,H02,...").
+		if self._T.listTimer ~= nil then _TimerService:ClearTimer(self._T.listTimer) end
+		local list = {}
+		for id in string.gmatch(ids, "[^,]+") do table.insert(list, id) end
+		local idx = 0
+		local function step()
+			idx = idx + 1
+			if idx > #list then
+				log("[VRF] SkillLab list done job=" .. jobId .. " n=" .. tostring(#list))
+				self:DumpDigest()
+				return
+			end
+			self:Cast(jobId, list[idx])
+			self._T.listTimer = _TimerService:SetTimerOnce(step, math.max(1, gap))
+		end
+		step()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DumpDigest()
+		-- C1: 모은 요약을 8줄씩 묶어 출력하고 비운다.
+		local d = self._T.digest or {}
+		local i = 1
+		while i <= #d do
+			local chunk = {}
+			for k = i, math.min(#d, i + 7) do table.insert(chunk, d[k]) end
+			log("[VRF] SkillLab digest\n" .. table.concat(chunk, "\n"))
+			i = i + 8
+		end
+		self._T.digest = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ScanBalls()
+		-- C1: 공용 발사체(TowerPlayer._T.balls) 개수·높이·최대 x 기록.
+		local sum = self._T.sum
+		local tp = self:GetPlayerAttack()
+		if sum == nil or tp == nil then return end
+		local list = tp._T.balls
+		if list == nil then return end
+		if sum.ballSeen == nil then sum.ballSeen = {} end
+		for _, b in ipairs(list) do
+			if not sum.ballSeen[b] then
+				sum.ballSeen[b] = true
+				sum.ballN = (sum.ballN or 0) + 1
+			end
+			local y = b.y or 0
+			if sum.ballYmin == nil or y < sum.ballYmin then sum.ballYmin = y end
+			if sum.ballYmax == nil or y > sum.ballYmax then sum.ballYmax = y end
+			if sum.ballMaxX == nil or (b.x or 0) > sum.ballMaxX then sum.ballMaxX = b.x or 0 end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Report()
+		-- 칸별 받은 피해 합·타수 요약.
+		local parts = {}
+		for c = 1, 3 do
+			local s = self._T.stat[c] or { dmg = 0, n = 0 }
+			table.insert(parts, "cell" .. tostring(c) .. "=" .. tostring(s.dmg) .. "/" .. tostring(s.n))
+		end
+		-- C1: 칸별 첫 피해 시각, 적중 이펙트 몸 상자 안/밖
+		local sum = self._T.sum or { fxIn = 0, fxOut = 0, fxNo = 0, first = {} }
+		local ft = {}
+		for c = 1, 3 do
+			if sum.first[c] ~= nil then table.insert(ft, string.format("%.2f", sum.first[c])) else table.insert(ft, "-") end
+		end
+		table.insert(parts, "first=" .. table.concat(ft, "/") .. " fxIn=" .. tostring(sum.fxIn) .. " fxOut=" .. tostring(sum.fxOut) .. " fxNoBody=" .. tostring(sum.fxNo))
+		log("[VRF] SkillLab result " .. tostring(self._T.castJob) .. "." .. tostring(self._T.castSkill) .. " " .. table.concat(parts, " "))
+		-- C1: 요약 한 줄 모으기 (DumpDigest로 한꺼번에 출력)
+		if self._T.digest == nil then self._T.digest = {} end
+		local cs = {}
+		for c = 1, 3 do
+			local st = self._T.stat[c] or { dmg = 0, n = 0 }
+			local f = sum.first[c]
+			table.insert(cs, tostring(st.n) .. (f ~= nil and ("@" .. string.format("%.2f", f)) or ""))
+		end
+		local bl = sum.balls or {}
+		local by = "-"
+		if sum.ballYmin ~= nil then by = string.format("%.2f~%.2f", sum.ballYmin, sum.ballYmax) end
+		table.insert(self._T.digest, tostring(sum.head or self._T.castSkill) .. " | " .. table.concat(cs, "/") .. " fx" .. tostring(sum.fxIn) .. "/" .. tostring(sum.fxOut) .. "/" .. tostring(sum.fxNo)
+			.. " ev=" .. tostring(sum.ev or "-") .. " nb" .. tostring(sum.ballN or 0) .. " by" .. by .. " bx" .. tostring(sum.ballMaxX and string.format("%.1f", sum.ballMaxX) or "-"))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void GoLobby()
+		-- 로비로 돌아가기.
+		local player = self._T.player
+		if not isvalid(player) then return end
+		self:ClearTimers()
+		self:ClearAll()
+		self._T.player = nil
+		_TeleportService:TeleportToMapPosition(player, self.LobbyPos, self.LobbyMapName)
+	end
+
+	-- ========== 피해 기록 ==========
+
+	@ExecSpace("ServerOnly")
+	method integer CellOf(Entity e)
+		-- 몬스터 엔티티가 몇 번 칸인지 (0 = 모름).
+		for c = 1, 3 do
+			if self._T.mons[c] == e then return c end
+		end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Record(Entity e, integer dmg, number yOff, string how)
+		-- 칸별 피해 누적 + 한 대마다 위치 로그.
+		local c = self:CellOf(e)
+		local s = self._T.stat[c] or { dmg = 0, n = 0 }
+		s.dmg = s.dmg + dmg
+		s.n = s.n + 1
+		self._T.stat[c] = s
+		local wp = isvalid(e) and e.TransformComponent.WorldPosition or Vector3(0, 0, 0)
+		local t = _UtilLogic.ElapsedSeconds - (self._T.castAt or 0)
+		if self._T.sum ~= nil and self._T.sum.first[c] == nil then self._T.sum.first[c] = t end
+		log("[VRF] SkillLab hit cell=" .. tostring(c) .. " dmg=" .. tostring(dmg) .. " t=" .. string.format("%.2f", t) .. " x=" .. string.format("%.2f", wp.x) .. " y=" .. string.format("%.2f", wp.y) .. " yOff=" .. string.format("%.2f", yOff or 0) .. " via=" .. how)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HitAnim(Entity e)
+		-- 피격 모션.
+		if not isvalid(e) then return end
+		local mc = e:GetComponent("script.TowerMonster")
+		if mc ~= nil and mc.AnimTimer <= 0 then mc:SetClip(mc.HitRUID, mc.HitAnimTime) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean InHitZone(Entity e)
+		-- 3칸 안인지 (TowerRunManager와 같은 규칙).
+		if not isvalid(e) or e.TransformComponent == nil then return false end
+		return e.TransformComponent.WorldPosition.x <= self:HitZoneX()
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SplashTargets(integer n)
+		-- 범위 추가 대상: 2·3칸 몬스터 중 가까운 순서로 n마리 (SplashReach·피해 구역 안).
+		local list = {}
+		if n <= 0 then return list end
+		local reach = math.min(self.MonsterPos.x + self.SplashReach, self:HitZoneX())
+		for c = 2, 3 do
+			local e = self._T.mons[c]
+			if isvalid(e) and #list < n and e.TransformComponent.Position.x <= reach then table.insert(list, e) end
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SplashTargetsIn(integer n, integer cells)
+		-- 스킬 사거리 칸(cells) 안의 2·3칸 몬스터만 (0 이하 = SplashTargets). TowerRunManager와 같은 규칙.
+		if cells == nil or cells <= 0 then return self:SplashTargets(n) end
+		local list = {}
+		if n <= 0 then return list end
+		local reach = math.min(self.MonsterPos.x + self.CellWidth * (math.min(3, cells) - 0.5), self:HitZoneX())
+		for c = 2, 3 do
+			local e = self._T.mons[c]
+			if isvalid(e) and #list < n and e.TransformComponent.Position.x <= reach then table.insert(list, e) end
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table MonBody(Entity e)
+		-- 이 몬스터의 원본 몸 범위 {lt, rb, head} (px). 없으면 nil.
+		local c = self:CellOf(e)
+		if c == 0 then return nil end
+		local b = self._T.body[self._T.ids[c] or ""]
+		if b == nil then return nil end
+		local function pt(s)
+			local x, y = string.match(s or "", "^%s*(-?[%d%.]+)%s*|%s*(-?[%d%.]+)")
+			if x == nil then return nil end
+			return { x = tonumber(x) or 0, y = tonumber(y) or 0 }
+		end
+		local lt = pt(b.lt)
+		local rb = pt(b.rb)
+		if lt == nil or rb == nil or rb.x <= lt.x or rb.y <= lt.y then return nil end
+		return { lt = lt, rb = rb, head = pt(b.head) }
+	end
+
+	@ExecSpace("ServerOnly")
+	method Vector3 MonHitPos(Entity e, number jitterPx)
+		-- 적중 이펙트 자리: 몸 상자 가운데 + 흔들기 (TowerRunManager와 같은 계산).
+		local tf = e.TransformComponent
+		local wp = tf.WorldPosition
+		local sx = math.abs(tf.Scale.x)
+		local sy = math.abs(tf.Scale.y)
+		local face = 1
+		if tf.Scale.x < 0 then face = -1 end
+		local cx = 0
+		local cy = 0.45 * sy
+		local b = self:MonBody(e)
+		if b ~= nil then
+			cx = (b.lt.x + b.rb.x) / 200 * sx * face
+			cy = -(b.lt.y + b.rb.y) / 200 * sy
+		end
+		local j = (jitterPx or 0) / 100
+		if j > 0 then
+			-- 전투 개편 B2: 흔들기 폭을 몸 상자 반 폭·반 높이(가장자리 10% 여유) 안으로 자른다 (작은 몬스터에서 이펙트가 몸 밖으로 나가던 문제)
+			local jx = j
+			local jy = j
+			if b ~= nil then
+				jx = math.min(j, (b.rb.x - b.lt.x) / 200 * sx * 0.9)
+				jy = math.min(j, (b.rb.y - b.lt.y) / 200 * sy * 0.9)
+			end
+			cx = cx + (_UtilLogic:RandomDouble() * 2 - 1) * jx
+			cy = cy + (_UtilLogic:RandomDouble() * 2 - 1) * jy
+		end
+		local p = Vector3(wp.x + cx, wp.y + cy, wp.z)
+		-- C1: 적중 이펙트 자리가 몸 상자(lt/rb) 안인지
+		local inside = "nobody"
+		local sum = self._T.sum
+		if b ~= nil then
+			local bx = self:MonBodyX(e)
+			local y0 = wp.y - b.rb.y / 100 * sy
+			local y1 = wp.y - b.lt.y / 100 * sy
+			if p.x >= bx.x and p.x <= bx.y and p.y >= y0 and p.y <= y1 then inside = "in" else inside = "out" end
+		end
+		if sum ~= nil then
+			if inside == "in" then sum.fxIn = sum.fxIn + 1 elseif inside == "out" then sum.fxOut = sum.fxOut + 1 else sum.fxNo = sum.fxNo + 1 end
+		end
+		log("[VRF] SkillLab fxpos cell=" .. tostring(self:CellOf(e)) .. " x=" .. string.format("%.2f", p.x) .. " y=" .. string.format("%.2f", p.y) .. " body=" .. tostring(b ~= nil) .. " box=" .. inside)
+		return p
+	end
+
+	@ExecSpace("ServerOnly")
+	method Vector2 MonBodyX(Entity e)
+		-- 몸 상자 왼쪽·오른쪽 끝 월드 x (발사체 적중 판정). 없으면 중심 ±0.5.
+		local tf = e.TransformComponent
+		local x = tf.WorldPosition.x
+		local b = self:MonBody(e)
+		if b == nil then return Vector2(x - 0.5, x + 0.5) end
+		local sx = math.abs(tf.Scale.x)
+		local a = b.lt.x / 100 * sx
+		local c = b.rb.x / 100 * sx
+		if tf.Scale.x < 0 then
+			a = -b.rb.x / 100 * sx
+			c = -b.lt.x / 100 * sx
+		end
+		return Vector2(x + a, x + c)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number MonHeadX(Entity e)
+		-- 전투 개편 B2: 머리(head) 가로 위치 — 몬스터에 붙이는 그림의 로컬 x (붙인 그림은 몬스터 크기·좌우 반전을 따라가므로 원본 px/100 그대로). 없으면 0.
+		local b = self:MonBody(e)
+		if b == nil then return 0 end
+		if b.head ~= nil then return b.head.x / 100 end
+		return (b.lt.x + b.rb.x) / 200
+	end
+
+	@ExecSpace("ServerOnly")
+	method number MonHeadY(Entity e, number fallback)
+		-- 머리(head) 높이 (몬스터에 붙이는 그림의 로컬 y). 없으면 fallback.
+		local b = self:MonBody(e)
+		if b == nil then return fallback end
+		if b.head ~= nil then return -b.head.y / 100 end
+		return -b.lt.y / 100
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer FinalDouble(integer damage)
+		-- 실측 맵은 배율 없음.
+		return damage
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplyRolledDamage(integer damage)
+		-- 맨 앞(1칸) 몬스터 피해.
+		self:ApplyMonsterDamage(damage)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplyMonsterDamage(integer damage)
+		-- 1칸 몬스터 피해 (체력 무한: 0 이하면 다시 가득).
+		local f = self._T.mons[1]
+		if not self:InHitZone(f) then return end
+		self.MonsterHp = self.MonsterHp - damage
+		if self.MonsterHp <= 0 then self.MonsterHp = self.MonsterMaxHp end
+		self:Record(f, damage, 0, "front")
+		self:HitAnim(f)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplySplashDamage(Entity e, integer dmg, boolean crit, number yOff)
+		-- 범위 피해: 1칸이면 매니저 체력, 2·3칸이면 그 몬스터 체력 (체력 무한).
+		if not isvalid(e) or not self:InHitZone(e) then return end
+		local tp = self:GetPlayerAttack()
+		if e == self._T.mons[1] then
+			if tp ~= nil then tp:ShowProcDamageAt(e, dmg, crit, yOff) end
+			self.MonsterHp = self.MonsterHp - dmg
+			if self.MonsterHp <= 0 then self.MonsterHp = self.MonsterMaxHp end
+			self:Record(e, dmg, yOff, "splash")
+			self:HitAnim(e)
+			return
+		end
+		local mc = e:GetComponent("script.TowerMonster")
+		if mc ~= nil then
+			mc.Hp = mc.Hp - dmg
+			if mc.Hp <= 0 then mc.Hp = mc.MaxHp end
+			mc:PlaySfx(mc.HitSoundRUID)
+		end
+		if tp ~= nil then tp:ShowProcDamageAt(e, dmg, crit, yOff) end
+		self:Record(e, dmg, yOff, "splash")
+		self:HitAnim(e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void KillQueued(Entity e)
+		-- 실측 맵은 죽지 않음.
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PullQueued(integer n)
+		-- 끌어당김: 고정 배치라 위치는 그대로 (기록만).
+		log("[VRF] SkillLab pull queued n=" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DelayFrontAttack(number sec)
+		-- 몬스터가 공격하지 않으므로 기록만.
+		log("[VRF] SkillLab delay front attack " .. tostring(sec))
+	end
+
+	-- ========== TowerRunManager 대신 넘겨주는 정보 ==========
+
+	@ExecSpace("ServerOnly")
+	method Entity HeroMonster()
+		-- 맨 앞(1칸) 몬스터.
+		return self._T.mons[1]
+	end
+
+	@ExecSpace("ServerOnly")
+	method Entity HeroPlayer()
+		-- 플레이어.
+		return self._T.player
+	end
+
+	@ExecSpace("ServerOnly")
+	method Entity FrontMonster()
+		-- 맨 앞 몬스터.
+		return self._T.mons[1]
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Actors()
+		-- 전투 캐릭터 = 플레이어 1명.
+		local list = {}
+		if isvalid(self._T.player) then table.insert(list, self._T.player) end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Heroes()
+		-- 지금 시전 중인 전투 컴포넌트 1개.
+		local list = {}
+		if self._T.combat ~= nil then table.insert(list, self._T.combat) end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component StatusHero()
+		-- 몬스터 상태 담당: 플레이어의 HeroCombat.
+		local player = self._T.player
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.HeroCombat")
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean IsDown(Entity e)
+		-- 쓰러지지 않음.
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method Entity LowestAlly()
+		-- 회복 대상 = 플레이어.
+		return self._T.player
+	end
+
+	@ExecSpace("ServerOnly")
+	method any RunDataFor(string job)
+		-- Cast가 만든 이번 시전용 장착 정보.
+		return self._T.runData
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SlotTune(string job, string slot, integer tier)
+		-- 칸 스킬 표 수치 (없으면 기본값).
+		local t = (self._T.tune or {})[job .. "." .. slot .. "." .. tostring(tier)]
+		if t == nil then return { id = "", pctMul = 1, cdSec = 0, mana = -1, triggerAs = "" } end
+		return t
+	end
+
+	@ExecSpace("ServerOnly")
+	method table PassiveOf(string job, integer tier)
+		-- 고유 패시브: 흡수 스킬 없이 레벨만 (시전한 스킬 하나만 보이게).
+		return { lv = math.max(1, 2 * tier - 1), grants = {}, extra = {} }
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RegisterSlots(string job, table slotOf)
+		-- 돌파 저장 키 (실측 맵은 쓰지 않음).
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RegisterSkillAlias(string job, table alias)
+		-- 스킬 이름 입힘 (실측 맵은 쓰지 않음).
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean HeroBreak(string skillId, string breakId)
+		-- 돌파: 켠 것만 (DebugGiveBreaks).
+		return (self._T.breaks or {})[breakId] == true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugGiveBreaks(string ids)
+		-- 돌파 켜기 (쉼표 목록). 다음 Cast부터 적용.
+		if self._T.breaks == nil then self._T.breaks = {} end
+		for id in string.gmatch(ids, "[^,]+") do self._T.breaks[id] = true end
+		log("[VRF] SkillLab breaks on " .. ids)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugClearBreaks()
+		-- 돌파 모두 끄기.
+		self._T.breaks = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HeroStarVal(string skillId, string key)
+		-- 별 강화 없음.
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number Bonus(string effType)
+		-- 각인·직업 보너스 없음.
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccessoryBonus(Entity actor, string effect)
+		-- 장신구 없음.
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number UltGainMul(Entity actor)
+		-- 궁극기 충전 배율 1.
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method number SlotSkillPotPct(Entity actor, string slotKey)
+		-- 잠재능력 없음.
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component GetEngrave()
+		-- 각인 없음.
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddBuff(string tag, string key, number value, number duration, number burst)
+		-- 버프 수치는 연출 확인용 기록만.
+		if self._T.sum ~= nil then self._T.sum.ev = (self._T.sum.ev or "") .. "b," end
+		log("[VRF] SkillLab buff " .. tag .. " " .. key .. "=" .. tostring(value) .. " t=" .. tostring(duration))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorMaxHp(Entity e)
+		-- 캐릭터 최대 체력.
+		return self.PlayerMaxHp
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorHp(Entity e)
+		-- 캐릭터 체력.
+		return self.PlayerHp
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HealActor(Entity e, number amount)
+		-- 회복 + 숫자.
+		local heal = math.floor(amount + 0.5)
+		if heal <= 0 then return end
+		self.PlayerHp = math.min(self.PlayerMaxHp, self.PlayerHp + heal)
+		local tp = self:GetPlayerAttack()
+		if tp ~= nil then tp:ShowHeal(heal) end
+		if self._T.sum ~= nil then self._T.sum.ev = (self._T.sum.ev or "") .. "h," end
+		log("[VRF] SkillLab heal " .. tostring(heal))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HealPlayer(number amount)
+		-- 회복.
+		self:HealActor(self._T.player, amount)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ShieldOf(Entity e)
+		-- 보호막.
+		return self._T.shield or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddShield(Entity e, number amount)
+		-- 보호막 더하기.
+		self._T.shield = math.max(0, (self._T.shield or 0) + amount)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorAtk(Entity actor)
+		-- 공격력 100 고정 → 피해 숫자 ≈ 계수%.
+		return self.PlayerAtk
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ActorHitDamage(Entity actor)
+		-- 기본 타격 피해 = 공격력.
+		return math.floor(self.PlayerAtk)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer PlayerHitDamage()
+		-- 기본 타격 피해.
+		return math.floor(self.PlayerAtk)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorCrit(Entity actor)
+		-- 치명타 없음.
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorCritDmg(Entity actor)
+		-- 치명타 피해 150%.
+		return 150
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnPlayerCrit()
+		-- 없음.
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HeroSetStun(number sec)
+		-- 몬스터가 공격하지 않아 기록만.
+		if self._T.sum ~= nil then self._T.sum.ev = (self._T.sum.ev or "") .. "s," end
+		log("[VRF] SkillLab stun " .. tostring(sec))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HeroSetVuln(number pct, number sec)
+		-- 약점 기록.
+		self._T.vulnUntil = _UtilLogic.ElapsedSeconds + sec
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean IsVuln()
+		-- 약점 상태인지.
+		return _UtilLogic.ElapsedSeconds < (self._T.vulnUntil or 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AddVuln(Entity e, string kind, number pct, number sec)
+		-- 받는 피해 증가 (흉터·표식·쇼다운): 새로 걸렸는지만 돌려준다 (그림 표시용).
+		if not isvalid(e) or pct <= 0 then return false end
+		if self._T.v2vuln == nil then self._T.v2vuln = {} end
+		local key = e.Id .. ":" .. kind
+		local now = _UtilLogic.ElapsedSeconds
+		local fresh = (self._T.v2vuln[key] or 0) <= now
+		self._T.v2vuln[key] = now + sec
+		if self._T.sum ~= nil then self._T.sum.ev = (self._T.sum.ev or "") .. "v," end
+		log("[VRF] SkillLab vuln cell=" .. tostring(self:CellOf(e)) .. " " .. kind .. " " .. tostring(pct) .. "% " .. tostring(sec) .. "s")
+		return fresh
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SetHitSrc(Entity actor, string skillId, boolean isDot)
+		-- 타격 주인 (이전 값 돌려줌).
+		local prev = self._T.hitSrc
+		self._T.hitSrc = { actor = actor, skill = skillId or "", dot = isDot == true }
+		return prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method table EnsureHitSrc(Entity actor)
+		-- 타격 주인이 없으면 기본 공격으로.
+		local prev = self._T.hitSrc
+		if prev == nil or prev.actor ~= actor then self._T.hitSrc = { actor = actor, skill = "", dot = false } end
+		return prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClearHitSrc(table prev)
+		-- 타격 주인 되돌리기.
+		self._T.hitSrc = prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SwapDmgCtx(table ctx)
+		-- 피해 종류 바꾸기.
+		local prev = self._T.dmgCtx
+		self._T.dmgCtx = ctx
+		return prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetDeathWard(number dur)
+		-- 사망 방지 (기록만).
+		log("[VRF] SkillLab death ward " .. tostring(dur))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetDeathWardPct(number dur, number pct)
+		-- 사망 방지 (기록만).
+		log("[VRF] SkillLab death ward " .. tostring(dur) .. " pct=" .. tostring(pct))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ReviveDownedPct(number pct)
+		-- 쓰러진 캐릭터 없음.
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddBlock(Entity e, integer n, number dur, string fx)
+		-- 피해 막기.
+		self:AddBlockFor(e, n, dur, fx, nil)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddBlockFor(Entity e, integer n, number dur, string fx, Component owner)
+		-- 피해 n회 막기 + 보호막 그림 (지속 동안).
+		if not isvalid(e) then return end
+		if self._T.blocks == nil then self._T.blocks = {} end
+		local old = self._T.blocks[e]
+		if old ~= nil and (old.serial or 0) ~= 0 then _EffectService:RemoveEffect(old.serial) end
+		local serial = 0
+		if fx ~= nil and fx ~= "" then serial = _EffectService:PlayEffectAttached(fx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true) end
+		self._T.blocks[e] = { n = n, till = _UtilLogic.ElapsedSeconds + dur, serial = serial, owner = owner }
+		if self._T.sum ~= nil then self._T.sum.ev = (self._T.sum.ev or "") .. "b," end
+		log("[VRF] SkillLab block n=" .. tostring(n) .. " dur=" .. tostring(dur))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddGuard(Entity e, number dur)
+		-- 잠깐 무적(리저렉션 2초). 보호막(막기)과 따로 저장해서 매직쉘을 덮어쓰지 않는다.
+		if not isvalid(e) then return end
+		local g = self._T.guards or {}
+		g[e] = _UtilLogic.ElapsedSeconds + dur
+		self._T.guards = g
+		log("[VRF] guard " .. e.Name .. " dur=" .. tostring(dur) .. " shell=" .. tostring(self:HasBlock(e)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean InGuard(Entity e)
+		-- 잠깐 무적 중인지.
+		local t = (self._T.guards or {})[e]
+		return t ~= nil and _UtilLogic.ElapsedSeconds <= t
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean HasBlock(Entity e)
+		-- 막기가 남았는지.
+		local b = (self._T.blocks or {})[e]
+		return b ~= nil and b.n > 0 and _UtilLogic.ElapsedSeconds <= b.till
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean EndBlock(Entity e, Component owner)
+		-- owner의 막기를 지금 없앤다.
+		if self._T.blocks == nil or not isvalid(e) then return false end
+		local b = self._T.blocks[e]
+		if b == nil or b.owner ~= owner then return false end
+		if (b.serial or 0) ~= 0 then _EffectService:RemoveEffect(b.serial) end
+		self._T.blocks[e] = nil
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component GetPlayerAttack()
+		-- 피해 숫자 표시용 TowerPlayer.
+		local player = self._T.player
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.TowerPlayer")
+	end
+
+	-- ========== 매 프레임 ==========
+
+	@ExecSpace("ServerOnly")
+	method void LogShots(number delta)
+		-- 발사체 위치 로그 (전투 컴포넌트의 shotList: 발사체마다 x, 칸).
+		local combat = self._T.combat
+		if combat == nil then return end
+		local list = combat._T.shotList
+		if list == nil or #list == 0 then return end
+		self._T.shotLogT = (self._T.shotLogT or 0) - delta
+		if self._T.shotLogT > 0 then return end
+		self._T.shotLogT = self.ShotLogGap
+		local t = _UtilLogic.ElapsedSeconds - (self._T.castAt or 0)
+		for _, s in ipairs(list) do
+			local x = s.x or 0
+			-- 피해 구역(3칸) 밖으로 나간 뒤로는 한 번만 기록
+			if self._T.shotSeen == nil then self._T.shotSeen = {} end
+			if x > self:HitZoneX() + 0.5 then
+				if self._T.shotSeen[s.sid] then continue end
+				self._T.shotSeen[s.sid] = true
+			end
+			local dy = s.dir ~= nil and s.dir.y or 0
+			log("[VRF] SkillLab shot sid=" .. tostring(s.sid) .. " t=" .. string.format("%.2f", t) .. " x=" .. string.format("%.2f", x) .. " cell=" .. tostring(self:CellAt(x)) .. " dirY=" .. string.format("%.2f", dy) .. " hits=" .. tostring(s.hits or 0))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 플레이어 자리 잡기, 전투 컴포넌트 시계(발사체·소환·상태), 발사체 위치 로그.
+		local player = self._T.player
+		if isvalid(player) and player.CurrentMap ~= self.Entity then
+			self:ClearTimers()
+			self:ClearAll()
+			self._T.player = nil
+			self._T.combat = nil
+			player = nil
+		end
+		if not isvalid(player) then
+			local found = self:FindPlayer()
+			if found ~= nil then self:SetupPlayer(found) end
+			return
+		end
+		local combat = self._T.combat
+		if combat ~= nil then
+			combat:Tick(self, delta)
+			local sh = self:StatusHero()
+			if sh ~= nil and sh ~= combat then sh:TickStatusOnly(self, delta) end
+			self:LogShots(delta)
+			self:ScanBalls()
+		end
+	end
+
+end

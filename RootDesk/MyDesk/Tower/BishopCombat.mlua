@@ -62,6 +62,8 @@ script BishopCombat extends Component
 	property number PeaceVulnTime = 4
 	property number PeaceHealPct = 1
 	property number HitNumGap = 0.18
+	-- 전투 개편 B: 원본 ball 그림이 없는 발사 스킬(홀리 애로우 등)의 기본 발사체 = 기본 공격 에너지 볼트 그림
+	property string DefaultBall = "d393500fd23f4537a2dd1f65089fc4a1"
 	property number SoundVolume = 0.7
 	-- 연출 리소스 (메이플 스킬 팩)
 	property string ShellRepeatRUID = "7ce7db40234e42028c8f05a8eba57667"
@@ -73,6 +75,24 @@ script BishopCombat extends Component
 	property string WaterTileRUID = "c1af11597bfe4f61ae3bd3c188e8994d"
 	property string WaterAllyRUID = "0cd3e18bc3c44c59b35255bc375732e0"
 	property string ResurrectRUID = "4ca8b06651724cacb2d9a1cf779e6954"
+	-- 전투 개편 B3 (원본 노드 빠짐없이): 위기 자동 발동·패시브의 뒤 층(z-1)·대상 그림
+	-- 힐 2301002 effect0·affected0 / 홀리 매직쉘 2311009 effect0·affected·affected0·repeat0 / 홀리 파운틴 2311011 effect·tile/1 / 홀리 워터 2321015 effect·effect0·tile/1·tile/2·affected0 / 리저렉션 2321006 affected·affected0
+	property string PrayRepeatRUID = "c8cdda6ee88d4c8dbbfdbbef00ee2078"
+	property string PrayRepeat0RUID = "52ed9c4725a84314b19b4a4a43594a96"
+	property string HealCast0RUID = "3cfa5b81ecbe4342a4a54c7d2a87ae82"
+	property string HealAlly0RUID = "4b057d52c4de4a4fae0dca4a7a8d5a67"
+	property string ShellCast0RUID = "4321a03806d640b7ba0dd0fd9d7debbe"
+	property string ShellAllyRUID = "dad54448be434505bffc27874f29d8d9"
+	property string ShellAlly0RUID = "b49dfead344a4ef59551d690720da59a"
+	property string ShellRepeat0RUID = "fc941b1749c546d5818ffb6c03795749"
+	property string FountainCastRUID = "428456542f9d4061a55c8b97a5fe5102"
+	property string FountainLoopRUID = "fff9e06ce52a41faa16508898128bc24"
+	property string WaterCastRUID = "0198bdc9c8854efbae237b75c809b39e"
+	property string WaterCast0RUID = "f83d66f6277a4cbd9ebaa191d8a0cbb5"
+	property string WaterLoopRUIDs = "04f5ea22df4546f6bbdc92c32efa284d|4b87c443f3934e8e8726a763da2de2bc"
+	property string WaterAlly0RUID = "f48bd992adc54d32bde748012196cfbf"
+	property string ResurrectAffRUID = "a877121d50ec4ae185c592750b9f9709"
+	property string ResurrectAff0RUID = "e5d5033bb5ff489cb17d54819201e28f"
 	-- 패시브2: 성수 소모·기준 HP(%)·재사용(초) / 힐 기준 HP(%)·회복(%) / 매직쉘 4차 막기·지속·사라질 때 회복 / 헤븐즈 도어 부활 HP(%)
 	property integer HolyFountainCost = 3
 	property number HolyFountainLine = 60
@@ -113,6 +133,8 @@ script BishopCombat extends Component
 	property number UltGauge = 0
 	@Sync
 	property number UltMax = 100
+	-- C7: 자동 발동 때 원본 캐릭터 동작을 재생할 스킬 (SkillActionTable ActionFrames)
+	property string AutoMotionSkills = "B04,B12"
 
 	@ExecSpace("ServerOnly")
 	method void OnBeginPlay()
@@ -138,7 +160,10 @@ script BishopCombat extends Component
 					gap = tonumber(at:GetCell(i, "HitGap")) or 0.12, targets = math.max(1, math.floor(tonumber(at:GetCell(i, "Targets")) or 1)),
 					-- 스킬 V2: 서버 기준 첫 타 시각·타수·타 간격(ms), 시전 연출 시간표 Id
 					hitMs = tonumber(at:GetCell(i, "HitMs")) or 0, hitCount = math.floor(tonumber(at:GetCell(i, "HitCount")) or 0),
-					hitGapMs = tonumber(at:GetCell(i, "HitGapMs")) or 0, fxId = at:GetCell(i, "FxId") or "" }
+					hitGapMs = tonumber(at:GetCell(i, "HitGapMs")) or 0, fxId = at:GetCell(i, "FxId") or "",
+					-- 전투 개편 B: 원본 사거리 칸·적중 흔들기 px·무작위 회전·발사체 그림
+					rangeCells = math.floor(tonumber(at:GetCell(i, "RangeCells")) or 0), hitJitter = tonumber(at:GetCell(i, "HitJitterPx")) or 0,
+					hitAngle = (tonumber(at:GetCell(i, "HitAngle")) or 0) == 1, ballClip = at:GetCell(i, "BallClip") or "" }
 			end
 		end
 		local js = _DataService:GetTable("JobSkillTable")
@@ -150,9 +175,10 @@ script BishopCombat extends Component
 				if baseId ~= "" then self._T.baseOf[id] = baseId end
 				local function num(col) return tonumber(js:GetCell(i, col)) or 0 end
 				local a = acts[id] or { actionFrames = "", actionTime = 0.6, casterFx = "", fx = "", fxScale = 1, mobFx = "", policy = "per_hit", useSound = "", hitSound = "", gap = 0.12, targets = 1 }
+				local ownAct = acts[id] ~= nil
 				self._T.skills[id] = { id = id, name = js:GetCell(i, "Name"), trigger = js:GetCell(i, "Trigger") or "Skill", cooldown = num("Cooldown"), buffTime = num("BuffTime"),
 					mana = num("Mana"), comboUse = math.floor(num("ComboUse")), comboBonus = num("ComboBonus"), pct = num("Pct"), hits = math.max(1, math.floor(num("ProcHits"))), a = a,
-					type1 = js:GetCell(i, "Type1") or "", v1 = num("V1") }
+					type1 = js:GetCell(i, "Type1") or "", v1 = num("V1"), ownAct = ownAct }
 				self._T.skillCount = self._T.skillCount + 1
 			end
 		end
@@ -259,6 +285,8 @@ script BishopCombat extends Component
 		for _, k in ipairs({ "name", "trigger", "cooldown", "buffTime", "mana", "chance", "pct", "hits", "comboUse", "comboBonus", "bleed" }) do
 			if src[k] ~= nil then dst[k] = src[k] end
 		end
+		-- 전투 개편 B4: 새 스킬이 자기 동작 행(SkillActionTable)을 가지면 그 연출·대상 수·칸을 쓴다 (B21 제네시스 ≠ B07 빅뱅)
+		if src.ownAct == true and src.a ~= nil then dst.a = src.a end
 		if src.proc ~= nil and dst.proc ~= nil then
 			dst.proc.chance = src.proc.chance
 			dst.proc.pct = src.proc.pct
@@ -546,6 +574,20 @@ script BishopCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PlayAutoMotion(table sk)
+		-- C7: 자동 발동(보호막·기도·변신) 순간 원본 캐릭터 동작을 한 번 재생 (AutoMotionSkills 에 든 스킬만).
+		-- 버프 동작은 공격 속도 배율을 받지 않는다 (HeroCombat 버프·소환·충전 예외와 같음) → 표의 프레임·시간 그대로.
+		if sk == nil or sk.a == nil or (sk.a.actionFrames or "") == "" then return end
+		if not string.find("," .. self.AutoMotionSkills .. ",", "," .. sk.id .. ",", 1, true) then return end
+		local tp = self.Entity:GetComponent("script.TowerPlayer")
+		if tp == nil then return end
+		local uid = tp:Uid()
+		if uid == nil or uid == "" then return end
+		tp:PlayAutoMotion(sk.id, sk.a.actionFrames, sk.a.actionTime or 0.6, uid)
+		log("[VRF] auto motion send job=" .. self.JobId .. " id=" .. sk.id .. " frames=" .. sk.a.actionFrames)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void Sfx(string ruid)
 		-- 효과음 재생 (주인 클라이언트).
 		if ruid == nil or ruid == "" then return end
@@ -718,7 +760,8 @@ script BishopCombat extends Component
 		local a = sk.a
 		local r = { hero = true, id = sk.id, sk = sk, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
 			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = a.targets,
-			actionFrames = a.actionFrames, actionTime = a.actionTime * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx }
+			actionFrames = a.actionFrames, actionTime = a.actionTime * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
+			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(a.ballClip or "") }
 		-- 스킬 V2: 원본에서 뽑은 타격 시각(서버가 직접 타격)·타 간격·시전 연출 시간표 (공격 속도 배율을 같이 곱함)
 		if (a.hitMs or 0) > 0 or (a.fxId or "") ~= "" then
 			local rate = 1 / math.max(0.5, 1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
@@ -823,6 +866,8 @@ script BishopCombat extends Component
 			if self:Has("B03", 2) and (r.holyUse or 0) > 0 then r.holyRefund = math.floor(r.holyUse / 2) end
 			if self:Has("B03", 5) then r.mark = true end
 		end
+		-- 전투 개편 B2: 비공격 스킬(계수 0, 위기 자동 Guard·자동 Auto·패시브 — 홀리 매직쉘·힐·인피니티·B30~B32)은 타격을 만들지 않는다 (1칸에 피해 1이 들어가던 문제)
+		if (sk.pct or 0) <= 0 or sk.trigger == "Guard" or sk.trigger == "Auto" or sk.trigger == "Passive" then hits = 0 end
 		local volleys = 1
 		if sk.id == "B13" then
 			volleys = 2
@@ -895,6 +940,8 @@ script BishopCombat extends Component
 		if pray ~= nil and self._T.ultId ~= "B12" and self:Learned("B12") and (self._T.cd.B12 or 0) <= 0 and not self:On("B12") and _UtilLogic:RandomDouble() * 100 < prayChance then
 			self._T.cd.B12 = self:Cooldown(pray)
 			self:StartPray(mgr, pray)
+			-- C7: 기도 발동 동작 (원본 5thPray_Pre). 궁극기 시전은 일반 시전 경로로 이미 재생하므로 여기는 Instinct 발동만
+			self:PlayAutoMotion(pray)
 			if (self._T.hidden or {}).B12 then log("[VRF] passive proc job=" .. self.JobId .. " id=B12") end
 		end
 		-- 프레이 지속 중: 기본 공격에 기도의 빛
@@ -1100,14 +1147,19 @@ script BishopCombat extends Component
 		end
 		if r.vuln then mgr:HeroSetVuln(self.PeaceVulnPct, self.PeaceVulnTime) end
 		local n = #r.hitDmg
+		local tp = self.Entity:GetComponent("script.TowerPlayer")
+		local useBall = (r.ballClip or "") ~= "" and tp ~= nil
 		for h = 1, n do
 			local hit = h
 			local d = (r.delays or {})[h]
 			if d == nil then d = (h - 1) * (r.gap or 0.12) end
+			-- 전투 개편 B: 발사체 스킬은 타마다 발사체 1개 (수평 비행, 칸마다 몸에 닿는 순간 → BallHit)
+			local fn = function() self:ApplyHit(r, target, hit) end
+			if useBall then fn = function() tp:LaunchBall(self, mgr, r, hit) end end
 			if d <= 0 then
-				self:ApplyHit(r, target, hit)
+				fn()
 			else
-				_TimerService:SetTimerOnce(function() self:ApplyHit(r, target, hit) end, d)
+				_TimerService:SetTimerOnce(fn, d)
 			end
 		end
 		if r.finisher ~= nil then
@@ -1150,6 +1202,44 @@ script BishopCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method string BallClipOf(string v)
+		-- 전투 개편 B: 발사체 그림 ("default" = 비숍 기본 발사체 DefaultBall, 빈칸 = 발사체 아님).
+		if v == "default" then return self.DefaultBall end
+		return v
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BallHit(table r, integer h, Entity e, boolean front)
+		-- 전투 개편 B: 발사체(h번째 타)가 몬스터 몸에 닿음. 맨 앞이면 보통 타격(범위 없이), 줄 선 몬스터면 그 몬스터만 피해.
+		local mgr = self._T.mgr
+		if mgr == nil or not isvalid(e) then return end
+		if front then
+			if r.ballFront == nil then
+				local c = {}
+				for k, v in pairs(r) do c[k] = v end
+				c.ballOne = true
+				r.ballFront = c
+			end
+			self:ApplyHit(r.ballFront, e, h)
+			return
+		end
+		local tm = e:GetComponent("script.TowerMonster")
+		if tm == nil or tm.IsDead then return end
+		local dmg = r.hitDmg[h] or 0
+		if dmg <= 0 then return end
+		local fx = ""
+		if r.policy == "per_hit" or h == 1 or (r.policy == "spaced" and (h - 1) % math.max(1, math.ceil(#r.hitDmg / 6)) == 0) then fx = string.match(r.fx or "", "^([^|]+)") or "" end
+		if fx ~= "" then
+			local rot = 0
+			if r.hitAngle == true then rot = _UtilLogic:RandomDouble() * 360 end
+			_EffectService:PlayEffect(fx, e, mgr:MonHitPos(e, r.hitJitter or 0), rot, Vector3(1, 1, 1), false, { FlipX = true })
+		end
+		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
+		mgr:ApplySplashDamage(e, dmg, r.hitCrit[h] == true, ((h - 1) % 4) * self.HitNumGap)
+		mgr:ClearHitSrc(prevSrc)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyHit(table r, Entity target, integer h)
 		-- 타격 h: 피격 이펙트·소리·숫자·피해. 대상이 이미 쓰러졌으면 지금 싸우는 몬스터에게.
 		local mgr = self._T.mgr
@@ -1160,16 +1250,21 @@ script BishopCombat extends Component
 		end
 		local dmg = r.hitDmg[h] or 0
 		local fx = ""
-		if r.policy == "per_hit" or h == 1 then
+		if r.policy == "per_hit" or h == 1 or (r.policy == "spaced" and (h - 1) % math.max(1, math.ceil(#r.hitDmg / 6)) == 0) then
 			fx = r.fx or ""
 			self:Sfx(r.hitSound)
 		end
 		if h == 1 and (r.mobFx or "") ~= "" then
-			_EffectService:PlayEffectAttached(r.mobFx, target, Vector3(0, 0.5, 0), 0, Vector3(1, 1, 1), false)
+			_EffectService:PlayEffectAttached(r.mobFx, target, Vector3(mgr:MonHeadX(target), mgr:MonHeadY(target, 0.5), 0), 0, Vector3(1, 1, 1), false)
 		end
 		-- 전투 개편: 이 타격의 스킬 (비숍 기본 = 마법·성)
 		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or (r.sk ~= nil and r.sk.id or ""), false)
-		self:DealTo(target, dmg, r.hitCrit[h] == true, fx, r.targets or 1, ((h - 1) % 4) * self.HitNumGap)
+		-- 전투 개편 B: 스킬 사거리 칸·적중 흔들기·회전 (DealTo가 읽음), 발사체 적중이면 범위 없이 이 몬스터만
+		self._T.hitOpt = { cells = r.rangeCells or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
+		local tg = r.targets or 1
+		if r.ballOne then tg = 1 end
+		self:DealTo(target, dmg, r.hitCrit[h] == true, fx, tg, ((h - 1) % 4) * self.HitNumGap)
+		self._T.hitOpt = nil
 		mgr:ClearHitSrc(prevSrc)
 		-- 제미니 돌파 4 '흉터': 천사 공격마다 자상 1중첩 (메인 히어로가 든 공유 자상)
 		if r.bleedPerHit then
@@ -1218,14 +1313,17 @@ script BishopCombat extends Component
 		local tp = self.Entity:GetComponent("script.TowerPlayer")
 		local uid = self:OwnerUid()
 		local list = { target }
+		local opt = self._T.hitOpt or {}
 		if targets > 1 then
-			for _, e in ipairs(mgr:SplashTargets(targets - 1)) do table.insert(list, e) end
+			for _, e in ipairs(mgr:SplashTargetsIn(targets - 1, opt.cells or 0)) do table.insert(list, e) end
 		end
 		for i, e in ipairs(list) do
 			if not isvalid(e) or e.TransformComponent == nil then continue end
 			if first ~= "" then
-				local wp = e.TransformComponent.WorldPosition
-				_EffectService:PlayEffect(first, e, Vector3(wp.x, wp.y + 0.45 * e.TransformComponent.Scale.y, wp.z), 0, Vector3(1, 1, 1), false, { FlipX = true })
+				-- 전투 개편 B: 원본 몸 범위(lt/rb) 가운데 + randomHitOrigin 흔들기, randomHitAngle 회전
+				local rot = 0
+				if opt.angle == true then rot = _UtilLogic:RandomDouble() * 360 end
+				_EffectService:PlayEffect(first, e, mgr:MonHitPos(e, opt.jitter or 0), rot, Vector3(1, 1, 1), false, { FlipX = true })
 			end
 			if i == 1 then
 				-- 각인 '섬멸'은 숫자를 띄우기 전에 판정 (뜨는 숫자도 2배)
@@ -1311,6 +1409,10 @@ script BishopCombat extends Component
 			end
 		end
 		mgr:AddBuff("bishopB12", "HealRecv", self.PrayHealPct * self:BuffPower(sk.id), dur, 0)
+		-- 전투 개편 B3: 원본 repeat(앞)·repeat0(뒤) = 기도 지속 동안 캐릭터에 반복
+		local rs = _EffectService:PlayEffectAttached(self.PrayRepeatRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+		_TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(rs) end, dur)
+		self:PlayBack(self.PrayRepeat0RUID, self.Entity, true, dur)
 		if (sk.a.casterFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.casterFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 }) end
 		for _, e in ipairs(mgr:Actors()) do
 			if not mgr:IsDown(e) and (sk.a.mobFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.mobFx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
@@ -1433,6 +1535,16 @@ script BishopCombat extends Component
 	method void TickShell(Component mgr)
 		-- 액티브2 자동 시전. 스킬 V2: 2차 힐(B20) = 아군 HP HealLine% 이하일 때 파티 HealPct% 회복.
 		-- 3차~ 홀리 매직쉘 = 전투 중 보호막 없는 아군이 있으면 파티 전원 회복 + 보호막(3차 3회·8초, 4차 5회·12초, 사라질 때 HP 8%).
+		-- 전투 개편 C5: 보호막이 먼저 깨지면(막기 다 씀) repeat0 반복 그림도 바로 지운다
+		if self._T.shellLoop ~= nil then
+			for e, serial in pairs(self._T.shellLoop) do
+				if not isvalid(e) or not mgr:HasBlock(e) then
+					_EffectService:RemoveEffect(serial)
+					self._T.shellLoop[e] = nil
+					log("[VRF] v2 bishop shell repeat0 off (block gone)")
+				end
+			end
+		end
 		if not self:Learned("B04") or (self._T.cd.B04 or 0) > 0 or mgr.RunState ~= "FIGHT" then return end
 		local sk = self._T.skills.B04
 		local alive = {}
@@ -1447,12 +1559,14 @@ script BishopCombat extends Component
 			if not isvalid(low) or mgr:ActorHp(low) > mgr:ActorMaxHp(low) * self.HealLine / 100 then return end
 			self._T.cd.B04 = self:Cooldown(sk)
 			_EffectService:PlayEffectAttached(self.HealCastRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, face)
+			self:PlayBack(self.HealCast0RUID, self.Entity, false, 0)
 			local pct = self.HealPct
 			_TimerService:SetTimerOnce(function()
 				for _, e in ipairs(alive) do
 					if isvalid(e) and not mgr:IsDown(e) then
 						mgr:HealActor(e, mgr:ActorMaxHp(e) * pct / 100)
 						_EffectService:PlayEffectAttached(self.HealAllyRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+						self:PlayBack(self.HealAlly0RUID, e, false, 0)
 					end
 				end
 			end, 0.54)
@@ -1476,7 +1590,13 @@ script BishopCombat extends Component
 		if self:Has("B04", 1) then blocks = blocks + 2 end
 		if self:Has("B04", 2) then dur = dur + 5 end
 		if (sk.a.casterFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.casterFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, face) end
+		self:PlayBack(self.ShellCast0RUID, self.Entity, false, 0)
 		self:Sfx(sk.a.useSound)
+		-- C7: 보호막 발동 동작 (원본 holyshield). 보호막 적용 시각(300ms 타이머)은 그대로
+		self:PlayAutoMotion(sk)
+		-- 전투 개편 C5: 시전마다 번호를 붙여, 먼저 깨진 보호막의 끝 타이머가 새로 건 보호막을 지우지 않게 한다
+		self._T.shellTok = (self._T.shellTok or 0) + 1
+		local tok = self._T.shellTok
 		-- 원본 적용 시각 300ms (holyshield 음수 합)
 		_TimerService:SetTimerOnce(function()
 			if mgr.RunState ~= "FIGHT" then return end
@@ -1484,9 +1604,29 @@ script BishopCombat extends Component
 				if isvalid(e) and not mgr:IsDown(e) then
 					mgr:AddBlockFor(e, blocks, dur, self.ShellRepeatRUID, self)
 					self:HealTo(e, self.ShellHealPct)
+					-- 원본 affected(앞)·affected0(뒤) 1회 + repeat0(뒤 층 반복, 보호막 지속 동안)
+					_EffectService:PlayEffectAttached(self.ShellAllyRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+					self:PlayBack(self.ShellAlly0RUID, e, false, 0)
+					local loopSerial = self:PlayBack(self.ShellRepeat0RUID, e, true, dur)
+					if loopSerial ~= 0 then
+						if self._T.shellLoop == nil then self._T.shellLoop = {} end
+						local old = self._T.shellLoop[e]
+						if old ~= nil and old ~= loopSerial then _EffectService:RemoveEffect(old) end
+						self._T.shellLoop[e] = loopSerial
+						local who = e
+						_TimerService:SetTimerOnce(function()
+							if self._T.shellLoop ~= nil and self._T.shellLoop[who] == loopSerial then self._T.shellLoop[who] = nil end
+							log("[VRF] v2 bishop shell repeat0 off (time) serial=" .. tostring(loopSerial))
+						end, dur)
+					end
+					log("[VRF] v2 bishop shell repeat0 on serial=" .. tostring(loopSerial) .. " dur=" .. tostring(dur))
 					if enh then
 						local who = e
 						_TimerService:SetTimerOnce(function()
+							if self._T.shellTok ~= tok then
+								log("[VRF] v2 bishop shell old end timer skipped tok=" .. tostring(tok))
+								return
+							end
 							if isvalid(who) and mgr:EndBlock(who, self) then self:OnShellEnd(who) end
 						end, dur)
 					end
@@ -1526,8 +1666,29 @@ script BishopCombat extends Component
 			ally = self.WaterAllyRUID
 		end
 		local dur = math.max(1, sk.buffTime or 5)
-		local serial = _EffectService:PlayEffect(tile, self.Entity, Vector3(wp.x, wp.y, wp.z), 0, Vector3(1, 1, 1), true)
-		_TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, dur)
+		-- 전투 개편 B3: 원본 tile/0(등장, 1회) → tile/1·2(유지 반복) 순서, 시전 그림 effect(·effect0 뒤)
+		local face = { FlipX = self.Entity.TransformComponent.Scale.x > 0 }
+		local castFx = self.FountainCastRUID
+		local loops = { self.FountainLoopRUID }
+		local introSec = 0.84
+		if id == "B31" then
+			castFx = self.WaterCastRUID
+			self:PlayBack(self.WaterCast0RUID, self.Entity, false, 0)
+			loops = {}
+			for ruid in string.gmatch(self.WaterLoopRUIDs, "[^|]+") do table.insert(loops, ruid) end
+			introSec = 1.53
+		end
+		if castFx ~= "" then _EffectService:PlayEffectAttached(castFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, face) end
+		local serial = _EffectService:PlayEffect(tile, self.Entity, Vector3(wp.x, wp.y, wp.z), 0, Vector3(1, 1, 1), false)
+		local loopSerial = 0
+		local pos = Vector3(wp.x, wp.y, wp.z)
+		_TimerService:SetTimerOnce(function()
+			if #loops > 0 then loopSerial = _EffectService:PlayEffect(loops[_UtilLogic:RandomIntegerRange(1, #loops)], self.Entity, pos, 0, Vector3(1, 1, 1), true) end
+		end, math.min(introSec, dur))
+		_TimerService:SetTimerOnce(function()
+			if serial ~= 0 then _EffectService:RemoveEffect(serial) end
+			if loopSerial ~= 0 then _EffectService:RemoveEffect(loopSerial) end
+		end, dur)
 		local pct = sk.pct
 		local function healAll()
 			if mgr.RunState ~= "FIGHT" then return end
@@ -1544,6 +1705,7 @@ script BishopCombat extends Component
 				if isvalid(low) and not mgr:IsDown(low) then
 					mgr:HealActor(low, mgr:ActorMaxHp(low) * first / 100)
 					_EffectService:PlayEffectAttached(ally, low, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+					self:PlayBack(self.WaterAlly0RUID, low, false, 0)
 				end
 			end, 0.27)
 		end
@@ -1551,6 +1713,22 @@ script BishopCombat extends Component
 			_TimerService:SetTimerOnce(healAll, k)
 		end
 		log("[VRF] v2 bishop holy passive " .. id .. " at=" .. low.Name .. " left=" .. tostring(self.HolyWater) .. " dur=" .. tostring(dur))
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer PlayBack(string ruid, Entity e, boolean loop, number dur)
+		-- 전투 개편 B3: 원본 z<0 노드 = 대상 캐릭터 뒤 층 (아바타 OrderInLayer −2). loop면 dur초 뒤 지운다. 재생 번호를 돌려준다(실패 0).
+		if ruid == nil or ruid == "" or not isvalid(e) then return 0 end
+		local opts = {}
+		local ar = e.AvatarRendererComponent
+		if isvalid(ar) then
+			opts.SortingLayer = ar.SortingLayer
+			opts.OrderInLayer = ar.OrderInLayer - 2
+		end
+		if e == self.Entity then opts.FlipX = e.TransformComponent.Scale.x > 0 end
+		local serial = _EffectService:PlayEffectAttached(ruid, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), loop, opts)
+		if loop and dur > 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, dur) end
+		return serial or 0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1562,7 +1740,10 @@ script BishopCombat extends Component
 		self._T.resFloor = fl
 		local sk = self._T.skills.B32
 		_EffectService:PlayEffectAttached(self.ResurrectRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
-		mgr:AddBlockFor(e, 99, 2, "", nil)
+		-- 전투 개편 B3: 원본 affected(되살아나는 대상, 앞)·affected0(뒤)
+		_EffectService:PlayEffectAttached(self.ResurrectAffRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+		self:PlayBack(self.ResurrectAff0RUID, e, false, 0)
+		mgr:AddGuard(e, 2)
 		log("[VRF] v2 bishop resurrection " .. e.Name .. " floor=" .. tostring(mgr.Floor) .. " pct=" .. tostring(sk.pct))
 		return sk.pct
 	end
