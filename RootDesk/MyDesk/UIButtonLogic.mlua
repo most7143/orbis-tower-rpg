@@ -16,6 +16,8 @@ script UIButtonLogic extends Logic
 	method string ThemeRole(Entity entity)
 		-- 공통 스킨으로 저장한 버튼만 인식한다. 특수 입력 영역은 변환하지 않는다.
 		local id = entity.SpriteGUIRendererComponent.ImageRUID.DataId
+		local kit = self:KitRole(id)
+		if kit ~= "" then return kit end
 		if id == "65d8340b880940b5b2d2d3342dad63aa" then return "button" end
 		if id == "a88cfe62e8e64c39bf14d682a77ef4a0" then return "card" end
 		if id == "e9221d5678bf46c5b6064979253726ea" then return "tab" end
@@ -26,8 +28,89 @@ script UIButtonLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method table KitSets()
+		-- 공통 UI 키트(output/ui/kit/manifest.json groups) 상태 그림. 역할 이름은 kit_ 로 시작한다.
+		if self._T.kitSets == nil then
+			self._T.kitSets = {
+				kit_tab = { normal = "5ddd85123e8340dda81e6ddbb480827f", hover = "022e70f151e04e0a870ac60fbfc78069", pressed = "1cf452d4d9c34b5a8901d5e2cd683829", disabled = "3053fcd322d64223a7e5c4f06db8148d", selected = "c82a79157f994050b02f2fe84c48174a" },
+				kit_row = { normal = "30594a44bc494ed8bfc23af64dda9cc4", hover = "70605ef871c44579afb2e7ef017657b9", pressed = "5728ae7dae8f4cf0ac37fc0351e0f457", disabled = "eeacf6a9cb5743c8ba02cd989105dde7", selected = "07a11ddb4e7f4de183012f1b3de02363" },
+				kit_slot = { normal = "530fe3f3426d4dac956ce77e4a3fa17f", hover = "eb10b28ef9a94380aee20f14c21d736a", pressed = "0c4b5289570a4b6097ff181b431e2cd7", disabled = "efc2bf1172f54fabb6bb64a094ea8d7b", selected = "c47e7036fe2049f8bd18e0e9cfe48e57" },
+				kit_close = { normal = "b6008d1867ff4b30aa19ac190fd07c04", hover = "01d0281640604c71a0c083c4d8924793", pressed = "64bba16c0f2f4391bf7bfa78596254c8", disabled = "89dc9be55a7f4d18bfe84f9c4d0d4bd9" },
+				-- 3-D: 좌우 넘김 화살표(UIBoss.img Recruit_wnd button_Prev/Next 3배)
+				kit_arrow_left = { normal = "9356d6dba7a84fd4b2f365f56d5bdb86", hover = "e5d6c5a484ff4309ba8a7f211f23987c", pressed = "abbf1c344ad64886a022c975cb99b104", disabled = "2c61d4da31194c32b0685a691e5e0e48" },
+				kit_arrow_right = { normal = "abf178d71bd649fcbf05b9624ed68c25", hover = "f572e7f0ec1d4396a701d99e671be757", pressed = "5246182e9be84c34a7a41cf06b46f37f", disabled = "3c41e54642884773b1431ea26e791551" },
+				kit_check = { off = "1413d4f1c61941e7bf60fac57ba7c7a0", on = "87a10958efab4dd7bc7bce5018a5286c" },
+				kit_toggle = { off = "134dd994749845f5a53f5c118c04babb", on = "c7464e00bfc945d8aa871f18d9dd1a5c" }
+			}
+			local map = {}
+			for role, set in pairs(self._T.kitSets) do
+				for _, id in pairs(set) do map[id] = role end
+			end
+			self._T.kitMap = map
+		end
+		return self._T.kitSets
+	end
+
+	@ExecSpace("ClientOnly")
+	method string KitRole(string ruid)
+		-- 키트 상태 그림 RUID(어느 상태든) → kit_tab / kit_row / kit_slot / kit_close / kit_check / kit_toggle. 아니면 "".
+		self:KitSets()
+		return self._T.kitMap[ruid] or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method table KitSkin(string role)
+		-- 키트 역할 스킨: 상태 그림 + 팔레트 글자색(탭 선택 흰색·기본 #D5DAE0·비활성 #8C949C / 줄·칸 #242B36·비활성 #A7AEB6).
+		local set = self:KitSets()[role] or {}
+		local skin = { normal = set.normal, hover = set.hover, pressed = set.pressed, disabled = set.disabled, selected = set.selected or set.normal, on = set.on, off = set.off }
+		skin.selectedHover = skin.selected
+		skin.selectedPressed = skin.selected
+		if role == "kit_tab" then
+			skin.textNormal = Color(0.835, 0.855, 0.878, 1)
+			skin.textHover = Color(1, 1, 1, 1)
+			skin.textSelected = Color(1, 1, 1, 1)
+			skin.textDisabled = Color(0.549, 0.580, 0.612, 1)
+		else
+			skin.textNormal = Color(0.141, 0.169, 0.212, 1)
+			skin.textHover = Color(0.141, 0.169, 0.212, 1)
+			skin.textSelected = Color(0.141, 0.169, 0.212, 1)
+			skin.textDisabled = Color(0.655, 0.682, 0.714, 1)
+		end
+		return skin
+	end
+
+	@ExecSpace("ClientOnly")
+	method table RegisterKitToggle(Entity entity, string role)
+		-- 키트 체크·토글(Transition None): 켬/끔은 SetSelected, 비활성은 SetDisabled(같은 그림 + 알파 0.45 + 입력 차단). 호버 이벤트는 없다.
+		local skin = self:KitSkin(role)
+		local id = entity.SpriteGUIRendererComponent.ImageRUID.DataId
+		local rec = { entity = entity, toggle = true, themeRole = role, skin = skin, selected = id == skin.on, hover = false, disabled = not entity.ButtonComponent.Enable }
+		self._T.recs[entity.Id] = rec
+		self:ApplyKitToggle(rec)
+		return rec
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyKitToggle(table rec)
+		-- 체크·토글 그림·알파·입력 상태 반영.
+		local e = rec.entity
+		if not isvalid(e) then return end
+		local want = rec.skin.off
+		if rec.selected then want = rec.skin.on end
+		local spr = e.SpriteGUIRendererComponent
+		if want ~= nil and spr.ImageRUID.DataId ~= want then spr.ImageRUID = DataRef(want) end
+		local a = 1
+		if rec.disabled then a = 0.45 end
+		spr.Color = Color(1, 1, 1, a)
+		e.ButtonComponent.Enable = not rec.disabled
+		local cg = e.CanvasGroupComponent
+		if isvalid(cg) then cg.Interactable = not rec.disabled end
+	end
+
+	@ExecSpace("ClientOnly")
 	method table ThemeSkin(string role)
 		-- 파랑은 선택/탐색, 초록은 실행. 모든 버튼에 별도 누름/비활성 이미지를 제공한다.
+		if string.sub(role, 1, 4) == "kit_" then return self:KitSkin(role) end
 		local families = {
 			button = { normal = "65d8340b880940b5b2d2d3342dad63aa", hover = "292e7807ec754ea19ff3c28ec4b10311", pressed = "7e3db0c2c7944ba29d49c35222ad98b3", disabled = "b5179a32f5c54fabbd757a0d8a2fbe18", selected = "8739b8a9b7e84759abd297cae38822dc", selectedHover = "7680060fe5824db88ccbec16b68ff83c", selectedPressed = "dd5c7090249c4601b00410cead0c846b" },
 			card = { normal = "a88cfe62e8e64c39bf14d682a77ef4a0", hover = "e9f1678141ff4a57bf17d5cf52e0a27b", pressed = "1ee26fe6cab54961b986f0c552838954", disabled = "d262f8e8502e4b7b88f381a9b7a4e4fb", selected = "1e130afe90a842028aed70edadbfb9f1", selectedHover = "9c050999cae047ffb4181315d7f321af", selectedPressed = "0049a1c1e17e4ac29de951a509838cd4" },
@@ -171,7 +254,9 @@ script UIButtonLogic extends Logic
 		-- 기존 화면의 런타임 전용 스킨도 공통 규칙에 맞춰 연결한다.
 		if not isvalid(entity) then return end
 		local rec = self:GetRec(entity)
-		if rec == nil or rec.common ~= nil then return end
+		if rec == nil or rec.common ~= nil or rec.toggle then return end
+		-- 키트 그림으로 교체된 버튼은 키트 역할을 유지한다(옛 growth_neutral 역할로 되돌리지 않음, 3-B).
+		if rec.themeRole ~= nil and string.sub(rec.themeRole, 1, 4) == "kit_" then return end
 		rec.themeRole = role
 		self:SetSkin(entity, self:ThemeSkin(role))
 	end
@@ -182,10 +267,14 @@ script UIButtonLogic extends Logic
 		if self._T.recs == nil then self._T.recs = {} end
 		self:Scan(_EntityService:GetEntityByPath("/ui"))
 		local n = 0
-		for _, rec in pairs(self._T.recs) do n = n + 1 end
+		local k = 0
+		for _, rec in pairs(self._T.recs) do
+			n = n + 1
+			if rec.themeRole ~= nil and string.sub(rec.themeRole, 1, 4) == "kit_" then k = k + 1 end
+		end
 		local c = 0
 		for _, rec in ipairs(self._T.commonRecs or {}) do c = c + 1 end
-		log("[VRF] UIButtonLogic common theme ready buttons=" .. tostring(n) .. " commonButtons=" .. tostring(c))
+		log("[VRF] UIButtonLogic common theme ready buttons=" .. tostring(n) .. " commonButtons=" .. tostring(c) .. " kitParts=" .. tostring(k))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -208,6 +297,8 @@ script UIButtonLogic extends Logic
 		if not isvalid(button) or not isvalid(sprite) then return nil end
 		local info = self:CommonInfo(sprite.ImageRUID.DataId)
 		if info ~= nil then return self:RegisterCommon(entity, info) end
+		local kitRole = self:KitRole(sprite.ImageRUID.DataId)
+		if kitRole == "kit_check" or kitRole == "kit_toggle" then return self:RegisterKitToggle(entity, kitRole) end
 		if button.Transition ~= TransitionType.SpriteSwap then return nil end
 		local images = button.ImageRUIDs
 		local function id(ref, fallback)
@@ -221,6 +312,8 @@ script UIButtonLogic extends Logic
 		self._T.recs[entity.Id] = rec
 		local role = self:ThemeRole(entity)
 		if role ~= "" then rec.themeRole = role rec.skin = self:ThemeSkin(role) end
+		-- 키트 탭·줄·칸이 선택 그림으로 저장돼 있으면 선택 상태로 시작한다(선택 해제 시 기본 그림으로 돌아가도록).
+		if rec.skin ~= nil and string.sub(role, 1, 4) == "kit_" and rec.skin.selected ~= rec.skin.normal and rec.baseNormal == rec.skin.selected then rec.selected = true end
 		button.Selectable = false
 		rec.enter = entity:ConnectEvent(UITouchEnterEvent, function(e)
 			if rec.disabled then return end
@@ -244,7 +337,7 @@ script UIButtonLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void ApplyText(table rec)
 		-- 상태에 맞는 글자색 (비활성 > 선택 > 호버 > 기본).
-		if not isvalid(rec.entity.TextGUIRendererComponent) then return end
+		if rec.toggle or not isvalid(rec.entity.TextGUIRendererComponent) then return end
 		local skin = rec.skin or {}
 		local color = skin.textNormal or self.TextNormalColor
 		if rec.disabled then
@@ -290,6 +383,11 @@ script UIButtonLogic extends Logic
 		button.Enable = not rec.disabled
 		rec.entity.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
 		if not rec.disabled then button.Transition = TransitionType.SpriteSwap end
+		-- 키트 부품은 CanvasGroup 이 있으면 입력 가능 여부도 함께 막는다(가이드 §3 상태 전환 규칙).
+		if rec.themeRole ~= nil and string.sub(rec.themeRole, 1, 4) == "kit_" then
+			local cg = rec.entity.CanvasGroupComponent
+			if isvalid(cg) then cg.Interactable = not rec.disabled end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -303,6 +401,7 @@ script UIButtonLogic extends Logic
 			self:ApplyCommon(rec)
 			return
 		end
+		if rec.toggle then return end
 		if rec.themeRole ~= nil then skin = self:ThemeSkin(rec.themeRole) end
 		rec.skin = skin
 		self:ApplySprite(rec)
@@ -322,6 +421,11 @@ script UIButtonLogic extends Logic
 			self:ApplyCommon(rec)
 			return
 		end
+		if rec.toggle then
+			rec.disabled = disabled
+			self:ApplyKitToggle(rec)
+			return
+		end
 		if rec.disabled == disabled and entity.ButtonComponent.Enable == (not disabled) then return end
 		rec.disabled = disabled
 		if disabled then self:ClearHover(rec) end
@@ -336,6 +440,11 @@ script UIButtonLogic extends Logic
 		local rec = self:GetRec(entity)
 		if rec == nil or rec.common ~= nil or rec.selected == selected then return end
 		rec.selected = selected
+		if rec.toggle then
+			-- 키트 체크·토글: 선택 = 켬
+			self:ApplyKitToggle(rec)
+			return
+		end
 		self:ApplySprite(rec)
 		self:ApplyText(rec)
 	end
@@ -351,7 +460,7 @@ script UIButtonLogic extends Logic
 					rec.entity:DisconnectEvent(UITouchExitEvent, rec.hExit)
 					rec.entity:DisconnectEvent(UITouchDownEvent, rec.hDown)
 					rec.entity:DisconnectEvent(UITouchUpEvent, rec.hUp)
-				else
+				elseif not rec.toggle then
 					rec.entity:DisconnectEvent(UITouchEnterEvent, rec.enter)
 					rec.entity:DisconnectEvent(UITouchExitEvent, rec.exit)
 				end

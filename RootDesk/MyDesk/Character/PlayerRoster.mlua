@@ -70,6 +70,19 @@ script PlayerRoster extends Component
 	@Sync
 	property string LevelUpData = ""
 
+	-- 다이아 에너지 구매 (저장 ebd = 한국 날짜 번호, ebn = 그날 구매 횟수). 가격·지급량은 RunConfig EnergyBuy*
+	@Sync
+	property integer EnergyBuyCount = 0
+	@Sync
+	property integer EnergyBuyPrice = 100
+	@Sync
+	property integer EnergyBuyAmount = 15
+	-- 구매 처리마다 +1 (구매 창 갱신 신호), 마지막 결과 코드
+	@Sync
+	property integer EnergyBuySeq = 0
+	@Sync
+	property string EnergyBuyMsg = ""
+
 	@HideFromInspector
 	property boolean RosterDirty = false
 	@HideFromInspector
@@ -114,6 +127,7 @@ script PlayerRoster extends Component
 				log("[VRF] gacha banner " .. bid)
 			end
 			self:CheckDiamondRewards()
+			self:RefreshEnergyBuy()
 		end
 	end
 
@@ -545,6 +559,7 @@ script PlayerRoster extends Component
 			return
 		end
 		self.RosterLoaded = true
+		self:RefreshEnergyBuy()
 		self:SyncRoster()
 		if self._T.giftedNow == true then
 			self._T.giftedNow = false
@@ -595,7 +610,7 @@ script PlayerRoster extends Component
 			if eq ~= nil then
 				local k = string.sub(part, 1, eq - 1)
 				local v = string.sub(part, eq + 1)
-				if k == "v" or k == "dia" or k == "book" or k == "cc" or k == "pt" or k == "awk" or k == "jc" or k == "ch" or k == "gift" or k == "gt" or k == "rf" or k == "rs" or k == "alv" then
+				if k == "v" or k == "dia" or k == "book" or k == "cc" or k == "pt" or k == "awk" or k == "jc" or k == "ch" or k == "gift" or k == "gt" or k == "rf" or k == "rs" or k == "alv" or k == "ebd" or k == "ebn" then
 					kv[k] = v
 				elseif k ~= "" then
 					if self._T.extra[k] == nil then table.insert(self._T.extraKeys, k) end
@@ -651,6 +666,8 @@ script PlayerRoster extends Component
 			if n > 0 then self._T.rewardSections[n] = true end
 		end
 		self._T.rewardLevel = self:ToInt(kv["alv"])
+		self._T.buyDay = self:ToInt(kv["ebd"])
+		self.EnergyBuyCount = self:ToInt(kv["ebn"])
 		self._T.gift = self:ToInt(kv["gift"]) == 1
 		return self._T.gift
 	end
@@ -700,6 +717,10 @@ script PlayerRoster extends Component
 		table.insert(parts, "rf=" .. tostring(math.floor(self._T.rewardFloor or 0)))
 		table.insert(parts, "rs=" .. self:EncodeSections())
 		if math.floor(self._T.rewardLevel or 0) > 0 then table.insert(parts, "alv=" .. tostring(math.floor(self._T.rewardLevel))) end
+		if math.floor(self._T.buyDay or 0) > 0 then
+			table.insert(parts, "ebd=" .. tostring(math.floor(self._T.buyDay)))
+			table.insert(parts, "ebn=" .. tostring(math.floor(self.EnergyBuyCount)))
+		end
 		for _, k in ipairs(self._T.extraKeys or {}) do
 			table.insert(parts, k .. "=" .. tostring(self._T.extra[k]))
 		end
@@ -1416,6 +1437,121 @@ script PlayerRoster extends Component
 		self:SaveRoster()
 		log("[VRF] gacha exchange job=" .. jobId .. " result=" .. t .. " pt=" .. tostring(self.ExchangePoints))
 		return self:GachaReply("ok_exchange", "exchange:" .. jobId .. ":" .. t)
+	end
+
+	-- ───────────────────────── 다이아 에너지 구매 (EnergyShopUI) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method number RunCfg(string key, number fallback)
+		-- RunConfig 상수 (에너지 구매 가격·지급량). 처음 한 번만 읽어 캐시한다.
+		if self._T.runCfg == nil then
+			self._T.runCfg = {}
+			local rc = _DataService:GetTable("RunConfig")
+			if rc ~= nil then
+				for i = 1, rc:GetRowCount() do
+					local k = rc:GetCell(i, "Key")
+					local v = tonumber(rc:GetCell(i, "Value"))
+					if k ~= nil and k ~= "" and v ~= nil then self._T.runCfg[k] = v end
+				end
+			end
+		end
+		local v = self._T.runCfg[key]
+		if v == nil then return fallback end
+		return v
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer KstDay()
+		-- 한국 시간(UTC+9) 0시 기준 날짜 번호. 자정이 지나면 1 늘어난다.
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		return math.floor((sec + 9 * 3600) / 86400)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RefreshEnergyBuy()
+		-- 날짜가 바뀌었으면 오늘 구매 횟수를 0으로 (저장은 다음 구매·저장 때). 가격·지급량 Sync 갱신.
+		if not self.RosterLoaded then return end
+		local day = self:KstDay()
+		if math.floor(self._T.buyDay or 0) ~= day then
+			if self.EnergyBuyCount ~= 0 then log("[VRF] energy buy day reset day=" .. tostring(day) .. " prevCount=" .. tostring(self.EnergyBuyCount)) end
+			self._T.buyDay = day
+			self.EnergyBuyCount = 0
+		end
+		local price = math.floor(self:RunCfg("EnergyBuyBaseCost", 100) + self:RunCfg("EnergyBuyStepCost", 100) * self.EnergyBuyCount)
+		local amount = math.floor(self:RunCfg("EnergyBuyAmount", 15))
+		if self.EnergyBuyPrice ~= price then self.EnergyBuyPrice = price end
+		if self.EnergyBuyAmount ~= amount then self.EnergyBuyAmount = amount end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string EnergyBuyReply(string code)
+		-- 구매 결과를 Sync 값에 쓰고 코드를 돌려준다.
+		self.EnergyBuySeq = self.EnergyBuySeq + 1
+		self.EnergyBuyMsg = code
+		log("[VRF] energy buy reply " .. code .. " count=" .. tostring(self.EnergyBuyCount) .. " price=" .. tostring(self.EnergyBuyPrice) .. " dia=" .. tostring(self.Diamonds))
+		return code
+	end
+
+	@ExecSpace("Server")
+	method void RequestEnergyBuy()
+		-- 클라이언트 요청: 다이아로 입장 에너지 1회 구매.
+		if not self:CanEditRoster(senderUserId) then self:EnergyBuyReply("err_lobby") return end
+		self:DoEnergyBuy()
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoEnergyBuy()
+		-- 가격 = 기본 + 단계 × 오늘 횟수. 다이아 차감(로스터 저장) → 에너지 저장(OrbisEnergy) 순서. 에너지 저장 실패면 다이아를 되돌린다.
+		-- 에너지는 기존 충전 규칙과 같이 최대치(EnergyMax)를 넘지 않는다. 가득 차 있으면 거절.
+		if self._T.energyBuyBusy == true then return self:EnergyBuyReply("err_busy") end
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if not self.RosterLoaded or eng == nil or not eng.EnergyLoaded then return self:EnergyBuyReply("err_notready") end
+		if eng._T.energyBusy == true then return self:EnergyBuyReply("err_busy") end
+		self:RefreshEnergyBuy()
+		local price = self.EnergyBuyPrice
+		local amount = self.EnergyBuyAmount
+		local now = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		eng:RechargeEnergyAt(now)
+		if eng.Energy >= eng.EnergyMax then return self:EnergyBuyReply("err_full") end
+		if self.Diamonds < price then return self:EnergyBuyReply("err_dia") end
+		local newEnergy = math.min(eng.EnergyMax, eng.Energy + amount)
+		local nextAt = eng.EnergyNextAt
+		if newEnergy >= eng.EnergyMax then nextAt = 0 end
+		self._T.energyBuyBusy = true
+		self.Diamonds = self.Diamonds - price
+		self.EnergyBuyCount = self.EnergyBuyCount + 1
+		self:SaveRoster()
+		eng._T.energyBusy = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(eng.EnergyKey, _HttpService:JSONEncode({ amount = newEnergy, next = nextAt }))
+		eng._T.energyBusy = false
+		if code ~= 0 then
+			log_warning("[VRF] energy buy save failed code=" .. tostring(code) .. " -> refund")
+			self.Diamonds = self.Diamonds + price
+			self.EnergyBuyCount = math.max(0, self.EnergyBuyCount - 1)
+			self:SaveRoster()
+			self._T.energyBuyBusy = false
+			self:RefreshEnergyBuy()
+			return self:EnergyBuyReply("err_save")
+		end
+		eng.Energy = newEnergy
+		eng.EnergyNextAt = nextAt
+		eng:RechargeEnergyAt(math.floor(DateTime.UtcNow.Elapsed / 1000))
+		self._T.energyBuyBusy = false
+		self:RefreshEnergyBuy()
+		log("[VRF] energy buy ok paid=" .. tostring(price) .. " energy=" .. tostring(eng.Energy) .. " next price=" .. tostring(self.EnergyBuyPrice))
+		return self:EnergyBuyReply("ok")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugEnergyBuyState(integer count, integer day)
+		-- 테스트: 오늘 구매 횟수·날짜 번호를 바꾼다 (day 0 = 오늘). 저장한다.
+		if not self.RosterLoaded then return end
+		self._T.buyDay = day > 0 and day or self:KstDay()
+		self.EnergyBuyCount = math.max(0, count)
+		self:RefreshEnergyBuy()
+		self:SaveRoster()
+		log("[VRF] energy buy debug count=" .. tostring(self.EnergyBuyCount) .. " day=" .. tostring(self._T.buyDay) .. " price=" .. tostring(self.EnergyBuyPrice))
 	end
 
 	-- ───────────────────────── 다이아 보상 (3단계) ─────────────────────────

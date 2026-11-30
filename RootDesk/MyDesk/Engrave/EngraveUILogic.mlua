@@ -2,7 +2,9 @@
 script EngraveUILogic extends Logic
 
 	-- 각인 화면 (EngraveUI.ui, 성장 2번 탭) — 2026-11-22 각인 개편.
-	-- 왼쪽: 공격/방어/특수 탭 + 선택 탭의 루트 3열 × 5단 칸 트리. 오른쪽: 선택 칸 상세·레벨업·포인트·무료 초기화·루트 보너스.
+	-- 왼쪽: 공격/방어/특수 탭 + 선택 탭의 루트 3열 × 5단 칸 트리. 오른쪽: 선택 칸 상세·포인트·현재 탭 초기화·루트 보너스.
+	-- 2026-11-29: 칸을 한 번 누르면 선택, 선택된 칸을 다시 누르면 포인트 1(옛 레벨업 버튼 대신).
+	-- 같은 루트·같은 단(1~4단)의 두 칸은 짝: 한쪽에 포인트가 있으면 다른 쪽은 비활성(키트 slot_disabled + 아이콘 알파 0.45), 이유는 툴팁.
 	-- 데이터는 로컬 플레이어의 PlayerTalent(서버 동기화)와 TalentTable·TalentRouteTable에서 읽는다. 성장창은 Open/Close/dimEntity만 사용한다.
 	property Entity dimEntity = "954a27e4-a328-4e13-95dd-aa5e0e9e3f10"
 	property Entity panelEntity = "2e8961bf-f27f-49f7-81d5-c0aaf797a55c"
@@ -14,20 +16,28 @@ script EngraveUILogic extends Logic
 	property number RequestTimeout = 5.0
 	-- 단별 해금 루트 포인트 (표에 해금 열이 없을 때 사용)
 	property string TierReqs = "0,3,6,9,12"
+	-- 표 열 이름 뒤 숫자(Label5·Label10·Label15)와 실제 필요 루트 포인트(사용자 확정 2026-11-29: 15→13, PlayerTalent.BonusNeed와 같게)
 	property string BonusSteps = "5,10,15"
-	property string BonusOnRUID = "ffd05f5bf0274527b1e5cb977f2c49fe"
-	property string BonusOffRUID = "d262f8e8502e4b7b88f381a9b7a4e4fb"
+	property string BonusNeed = "5,10,13"
+	-- 루트 보너스 칸: 달성 = 공용 초록 버튼 그림(유리), 미달성 = 키트 row_disabled (3-C)
+	property string BonusOnRUID = "5a3a050f4e254e8ab412e47831475691"
+	property string BonusOffRUID = "eeacf6a9cb5743c8ba02cd989105dde7"
 	property string IconFallbackRUID = "9f73253e798e459abceba700d648f7f4"
 	property Color LinkOnColor = Color(0.20, 0.48, 0.12, 1)
 	property Color LinkOffColor = Color(0.62, 0.65, 0.70, 1)
 	property Color TextDark = Color(0.14, 0.17, 0.21, 1)
 	property Color TextSub = Color(0.36, 0.40, 0.46, 1)
 	property Color TextGood = Color(0.20, 0.48, 0.12, 1)
-	property Color TextBad = Color(0.75, 0.22, 0.18, 1)
+	property Color TextBad = Color(0.851, 0.271, 0.271, 1)
 	property Color IconLockedColor = Color(0.55, 0.57, 0.60, 1)
+	-- 짝 때문에 막힌 칸: 키트 비활성 알파, 글자 text_3
+	property number PairBlockedAlpha = 0.45
+	property Color TextOff = Color(0.655, 0.682, 0.714, 1)
 
 	@HideFromInspector
 	property table clickHandlers = {}
+	@HideFromInspector
+	property table touchHandlers = {}
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -54,7 +64,14 @@ script EngraveUILogic extends Logic
 			for t = 1, 5 do
 				for k = 1, 2 do
 					local tt, kk = t, k
-					self:Bind(self:NodeEntity(r, t, k), function() self:OnNodeClick(ri, tt, kk) end)
+					local node = self:NodeEntity(r, t, k)
+					self:Bind(node, function() self:OnNodeClick(ri, tt, kk) end)
+					-- 짝 때문에 막힌 칸은 버튼이 꺼져 클릭이 오지 않으므로, 누름(UITouchDown)으로 이유 툴팁만 띄운다
+					if isvalid(node) then
+						local h = node:ConnectEvent(UITouchDownEvent, function() self:ShowPairTip(ri, tt, kk, node, false) end)
+						table.insert(self.touchHandlers, { entity = node, eventHandler = h })
+						_TooltipLogic:Register(node, function() self:ShowPairTip(ri, tt, kk, node, true) end)
+					end
 				end
 			end
 			for i = 1, 3 do
@@ -64,9 +81,22 @@ script EngraveUILogic extends Logic
 				self:Bind(chip, function() self:ShowBonusTip(ri, bi, chip) end)
 			end
 		end
-		self:Bind(self:Get("Right/BtnUp"), function() self:OnLevelUp() end)
+		-- 칸 알림 점의 펄스(키트 fx_notify): 점(Dot)을 켜고 끄면 같이 보이고 숨는다
+		local nn = 0
+		for r = 1, 3 do
+			for t = 1, 5 do
+				for k = 1, 2 do
+					local node = self:NodeEntity(r, t, k)
+					if isvalid(node) then
+						local fx = _EntityService:GetEntityByPath(node.Path .. "/Dot/FxNotify")
+						if isvalid(fx) then _MainPanelLogic:UiNotify(fx, true) nn = nn + 1 end
+					end
+				end
+			end
+		end
+		log("[VRF] engrave notify nodes=" .. tostring(nn))
+		-- 아래 초기화 버튼 하나: 지금 보고 있는 탭만 초기화
 		self:Bind(self:Get("Right/BtnResetTab"), function() self:OnReset(self._T.tab) end)
-		self:Bind(self:Get("Right/BtnResetAll"), function() self:OnReset("") end)
 		self._T.open = true
 		self:SetOpen(false)
 		log("[VRF] EngraveUILogic(talent) begin nodes=" .. tostring(#self._T.nodes) .. " routes=" .. tostring(#self._T.routes))
@@ -87,6 +117,10 @@ script EngraveUILogic extends Logic
 			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
 		end
 		self.clickHandlers = {}
+		for _, rec in ipairs(self.touchHandlers) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(UITouchDownEvent, rec.eventHandler) end
+		end
+		self.touchHandlers = {}
 	end
 
 	@ExecSpace("ClientOnly")
@@ -128,9 +162,11 @@ script EngraveUILogic extends Logic
 					name = self:Cell(rt, i, "Name", ""), info = self:Cell(rt, i, "Desc", ""), bonus = {},
 				}
 				local steps = self:SplitNumbers(self.BonusSteps)
+				local needs = self:SplitNumbers(self.BonusNeed)
 				for b = 1, 3 do
-					local at = steps[b] or (b * 5)
-					local s = tostring(at)
+					local col = steps[b] or (b * 5)
+					local at = needs[b] or col
+					local s = tostring(col)
 					local label = self:Cell(rt, i, "Label" .. s, "")
 					local v = tonumber(self:Cell(rt, i, "Val" .. s, "0")) or 0
 					local p = string.find(label, "{v}", 1, true)
@@ -217,11 +253,11 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Open()
-		-- 성장 화면 각인 탭: 지난 탭·선택을 유지하고, 처음이면 공격 탭의 첫 칸을 고른다.
+		-- 성장 화면 각인 탭: 지난 탭은 유지하고 선택은 비운다(자동 선택 없음, 사용자 확정 2026-11-29 — 첫 터치는 항상 선택만).
 		self:SetOpen(true)
 		local tal = self:GetTalent()
 		if tal ~= nil then self._T.seq = tal.TalentSeq end
-		if self._T.selected == "" then self:SelectFirst() end
+		self._T.selected = ""
 		self:Refresh()
 		log("[VRF] talent open tab=" .. self._T.tab .. " loaded=" .. tostring(tal ~= nil and tal.TalentLoaded))
 	end
@@ -254,35 +290,63 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SelectTab(string tab)
-		-- 공격/방어/특수 탭 전환: 그 탭의 첫 칸을 고른다.
+		-- 공격/방어/특수 탭 전환: 선택을 비운다(자동 선택 없음).
 		if self._T.tab == tab then return end
 		self._T.tab = tab
-		self:SelectFirst()
-		self:Refresh()
-		log("[VRF] talent tab=" .. tab)
-	end
-
-	@ExecSpace("ClientOnly")
-	method void SelectFirst()
-		-- 현재 탭 첫 루트의 1단 첫 칸.
 		self._T.selected = ""
-		local routes = self:TabRoutes(self._T.tab)
-		if #routes > 0 then
-			local n = self:FindNode(routes[1].id, 1, 1)
-			if n ~= nil then self._T.selected = n.id end
-		end
+		self:Refresh()
+		log("[VRF] talent tab=" .. tab .. " selected=none")
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnNodeClick(integer r, integer t, integer k)
-		-- 칸을 누르면 오른쪽 상세에 표시한다. 레벨업은 [레벨업] 버튼으로.
+		-- 처음 누르면 선택(오른쪽 상세 표시), 이미 선택된 칸을 다시 누르면 포인트 1을 찍는다.
 		local routes = self:TabRoutes(self._T.tab)
 		local ro = routes[r]
 		if ro == nil then return end
 		local n = self:FindNode(ro.id, t, k)
 		if n == nil then return end
+		if self._T.selected == n.id then
+			log("[VRF] talent node second click " .. n.id)
+			self:OnLevelUp()
+			return
+		end
 		self._T.selected = n.id
+		log("[VRF] talent node select " .. n.id)
 		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PairNode(table n)
+		-- 짝 칸: 같은 루트·같은 단(1~4단)의 다른 칸. 5단 핵심 칸은 짝이 없다.
+		if n == nil or n.tier >= 5 then return nil end
+		return self:FindNode(n.route, n.tier, 3 - n.col)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean PairBlocked(table levels, table n)
+		-- 짝 칸에 포인트가 있고 이 칸은 0레벨이면 막힌다.
+		local p = self:PairNode(n)
+		return p ~= nil and (levels[p.id] or 0) > 0 and (levels[n.id] or 0) <= 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPairTip(integer r, integer t, integer k, Entity e, boolean fromBlocker)
+		-- 짝 때문에 막힌 칸을 누르면 이유 툴팁. 막히지 않은 칸은 아무것도 하지 않는다(툴팁이 떠 있을 때 누르면 닫기만).
+		local ro = self:TabRoutes(self._T.tab)[r]
+		local n = nil
+		if ro ~= nil then n = self:FindNode(ro.id, t, k) end
+		local tal = self:GetTalent()
+		local blocked = false
+		if n ~= nil and tal ~= nil and tal.TalentLoaded then blocked = self:PairBlocked(self:Levels(tal), n) end
+		if not blocked then
+			if fromBlocker then _TooltipLogic:Hide() end
+			return
+		end
+		if _TooltipLogic:IsShowing(e) and not fromBlocker then return end
+		local p = self:PairNode(n)
+		_TooltipLogic:ShowText(e, n.name, "짝 각인 [" .. p.name .. "]에 포인트가 있어 찍을 수 없습니다. 초기화하면 다시 고를 수 있습니다.")
+		log("[VRF] talent pair tip " .. n.id .. " blockedBy=" .. p.id)
 	end
 
 	-- ───────── 규칙 (서버와 같은 기준, 화면 표시용) ─────────
@@ -313,6 +377,10 @@ script EngraveUILogic extends Logic
 		local code = tal.TalentMsg or ""
 		local detail = tal.TalentResult or ""
 		if code == "ok" then
+			if string.sub(detail, 1, 6) ~= "reset:" then
+				-- 레벨업 성공 연출: 오른쪽 아이콘 칸 위 fx_success
+				_MainPanelLogic:UiFx(self:Get("Right/IconFrame/FxOk"), "fx_success")
+			end
 			if string.sub(detail, 1, 6) == "reset:" then
 				local back = string.match(detail, ":(%d+)$") or "0"
 				self:ShowMsg("초기화 완료 · 포인트 " .. back .. " 돌려받음", true)
@@ -387,6 +455,7 @@ script EngraveUILogic extends Logic
 		if tal == nil or n == nil or self._T.busy then return end
 		if not self:CanLevelUp(tal, n) then return end
 		self:BeginRequest(tal)
+		_MainPanelLogic:UiFx(self:Get("Right/IconFrame/FxExec"), "fx_execute")
 		tal:RequestTalentUp(n.id)
 		log("[VRF] talent up request " .. n.id)
 	end
@@ -415,6 +484,9 @@ script EngraveUILogic extends Logic
 		-- 선택 칸 레벨업 가능 여부.
 		local levels = self:Levels(tal)
 		local lv = levels[n.id] or 0
+		-- 짝 칸에 포인트가 있으면 찍을 수 없다 (서버 DoTalentUp err_pair와 같은 기준)
+		local p = self:PairNode(n)
+		if p ~= nil and (levels[p.id] or 0) > 0 then return false end
 		return tal.TalentLoaded and lv < n.max and tal.TalentLeft > 0 and self:TierOpen(levels, n.route, n.tier)
 	end
 
@@ -503,6 +575,7 @@ script EngraveUILogic extends Logic
 					local ruid = self.BonusOffRUID
 					local tc = self.TextSub
 					if on then ruid = self.BonusOnRUID tc = white end
+					-- 미달성 칸은 키트 row_disabled 위라 보조 글자색(TextSub) 그대로
 					self:SetImage(chip, ruid, white)
 					local label = self:Get(base .. "/Bonus" .. tostring(i) .. "/Label")
 					self:SetText(label, tostring(ro.bonus[i].need) .. "점")
@@ -539,22 +612,46 @@ script EngraveUILogic extends Logic
 		local icon = _EntityService:GetEntityByPath(e.Path .. "/Icon")
 		local ruid = n.iconRuid
 		if ruid == "" then ruid = self.IconFallbackRUID end
+		local blocked = ready and self:PairBlocked(levels, n)
 		local ic = Color(1, 1, 1, 1)
 		if not open then ic = self.IconLockedColor end
+		if blocked then ic = Color(ic.r, ic.g, ic.b, self.PairBlockedAlpha) end
 		self:SetImage(icon, ruid, ic)
 		local lvText = _EntityService:GetEntityByPath(e.Path .. "/Lv")
 		self:SetText(lvText, tostring(lv) .. "/" .. tostring(n.max))
 		local lc = self.TextDark
 		if lv >= n.max then lc = self.TextGood end
+		if blocked then lc = self.TextOff end
 		self:SetColor(lvText, lc)
+		-- 짝 때문에 막힌 칸: 키트 비활성 그림 + 입력 차단 (UIButtonLogic.SetDisabled)
+		if self._T.blocked == nil then self._T.blocked = {} end
+		if self._T.blocked[e.Id] ~= blocked then
+			self._T.blocked[e.Id] = blocked
+			_UIButtonLogic:SetDisabled(e, blocked)
+			if blocked then log("[VRF] talent pair blocked " .. n.id) end
+		end
+		-- 막힌 칸이 선택돼 있으면(탭 첫 칸 자동 선택 등) 찍힌 짝 칸으로 옮긴다
+		if blocked and self._T.selected == n.id then
+			local p = self:PairNode(n)
+			if p ~= nil then self._T.selected = p.id end
+		end
 		local lock = _EntityService:GetEntityByPath(e.Path .. "/Lock")
 		self:SetOn(lock, not open)
 		if not open then
 			local req = self:TierReq(n.tier)
 			self:SetText(_EntityService:GetEntityByPath(e.Path .. "/Lock/Text"), "아래 " .. tostring(req) .. "점")
 		end
-		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Dot"), ready and open and lv < n.max and left > 0)
-		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Sel"), n.id == self._T.selected)
+		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Dot"), ready and open and not blocked and lv < n.max and left > 0)
+		-- 선택 칸 강조: 키트 fx_select_loop 맥동
+		local sel = _EntityService:GetEntityByPath(e.Path .. "/Sel")
+		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, n.id == self._T.selected) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean HasPoints()
+		-- 성장 탭 알림: 각인 정보를 불러왔고 남은 포인트가 있는지.
+		local tal = self:GetTalent()
+		return tal ~= nil and tal.TalentLoaded and tal.TalentLeft > 0
 	end
 
 	@ExecSpace("ClientOnly")
@@ -566,21 +663,14 @@ script EngraveUILogic extends Logic
 		local n = self._T.nodeById[self._T.selected or ""]
 		local busy = self._T.busy
 		local tabSpent = self:TabSpent(levels, self._T.tab)
-		local allSpent = total - left
 		_UIButtonLogic:SetDisabled(self:Get("Right/BtnResetTab"), busy or not ready or tabSpent <= 0)
-		_UIButtonLogic:SetDisabled(self:Get("Right/BtnResetAll"), busy or not ready or allSpent <= 0)
 		local msg = self:Get("Right/Msg")
-		if n == nil then
-			self:SetText(self:Get("Right/Name"), "각인 정보 없음")
-			self:SetText(self:Get("Right/Where"), "")
-			self:SetText(self:Get("Right/Level"), "")
-			self:SetText(self:Get("Right/EffectBox/Now"), "")
-			self:SetText(self:Get("Right/EffectBox/Next"), "")
-			self:SetText(self:Get("Right/Cond"), "")
-			self:SetText(msg, "각인 표를 불러오지 못했습니다")
-			_UIButtonLogic:SetDisabled(self:Get("Right/BtnUp"), true)
-			return
+		-- 선택 전(열었을 때·탭 바꿨을 때)은 상세를 비운다: 빈 아이콘 틀만 남기고 글자·머리글·보너스 줄은 숨김
+		local shown = n ~= nil
+		for _, p in ipairs({ "IconFrame/Icon", "Name", "Where", "Level", "EffectBox/NowHead", "EffectBox/Now", "EffectBox/NextHead", "EffectBox/Next", "Cond", "Msg", "BonusHead", "Bonus1", "Bonus2", "Bonus3" }) do
+			self:SetOn(self:Get("Right/" .. p), shown)
 		end
+		if n == nil then return end
 		local ro = self._T.routeById[n.route]
 		local routeName = ""
 		if ro ~= nil then routeName = ro.name end
@@ -642,11 +732,6 @@ script EngraveUILogic extends Logic
 		local mc = self.TextBad
 		if good then mc = self.TextGood end
 		self:SetColor(msg, mc)
-		local up = self:Get("Right/BtnUp")
-		local upText = "레벨업 (포인트 1)"
-		if lv >= n.max then upText = "최대 레벨" end
-		self:SetText(up, upText)
-		_UIButtonLogic:SetDisabled(up, busy or tal == nil or not self:CanLevelUp(tal, n))
 		-- 루트 보너스
 		if ro ~= nil then
 			self:SetText(self:Get("Right/BonusHead"), "루트 보너스 · " .. routeName .. " (투자 " .. tostring(spent) .. "점)")

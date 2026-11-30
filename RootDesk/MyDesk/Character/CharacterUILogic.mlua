@@ -13,8 +13,8 @@ script CharacterUILogic extends Logic
 	property number MsgDuration = 2.5
 	property Color TextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SubColor = Color(0.36, 0.40, 0.46, 1)
-	property Color GoodColor = Color(0.20, 0.48, 0.12, 1)
-	property Color BadColor = Color(0.78, 0.20, 0.20, 1)
+	property Color GoodColor = Color(0.204, 0.498, 0.141, 1)
+	property Color BadColor = Color(0.851, 0.271, 0.271, 1)
 	-- 미리보기에서 두손 무기 대기 자세(stand2)를 쓰는 직업 (쉼표 구분)
 	property string PreviewStand2Jobs = "Hero"
 	property string HintIdle = ""
@@ -22,9 +22,9 @@ script CharacterUILogic extends Logic
 	property string HintPressedRUID = "79819392249746f88952f3b2321f2f17"
 	property string HintIdleRUID = "3930c5d2e85b4bff8467aada64fda7f5"
 	property number HintFlipTime = 0.5
-	-- 스킬 칸 배경: 해금 = 밝은 카드, 미해금 = 비활성 카드
-	property string SkillCellRUID = "a88cfe62e8e64c39bf14d682a77ef4a0"
-	property string SkillCellLockedRUID = "d262f8e8502e4b7b88f381a9b7a4e4fb"
+	-- 스킬 칸 배경: 해금 = 키트 slot_normal, 미해금 = 키트 slot_disabled (3-D 키트 교체)
+	property string SkillCellRUID = "530fe3f3426d4dac956ce77e4a3fa17f"
+	property string SkillCellLockedRUID = "efc2bf1172f54fabb6bb64a094ea8d7b"
 	-- 스킬 아이콘 등급 테두리 0~3 (원본 UISkill icon/Force 0~3 2배): 칸 1 패시브=0, 칸 2~4 주력기=1, 칸 5 하이퍼=2, 칸 6~8 5차=1, 칸 9 궁극기=3
 	property string SkillGradeRUIDs = "b0aea354214c40c8a71269d940ad6868,b9c549ddcb2a44c0b28961b2274db165,cc8d408b6a55452f9494bc144940c0c9,b83e437513e848dc88dbd862bb340925"
 	-- 승인한 무테 로마 숫자 배지 I~V: 회색/초록/주황/빨강/보라 (Point, 중앙 피벗)
@@ -86,6 +86,14 @@ script CharacterUILogic extends Logic
 		self:Bind(self:E("Detail/BtnPromoteCommon"), function() self:OnPromote(true) end)
 		self:Bind(self:E("Detail/BtnUnlock"), function() self:OnUnlock() end)
 		self:Bind(self:E("Close"), function() self:Close() end)
+		-- 1~5차 미리보기 라디오: 고른 차수의 외형·이름·스킬 칸을 보여 준다 (저장 데이터는 그대로)
+		self._T.viewTier = 0
+		for t = 1, 5 do
+			local tt = t
+			local r = self:E("Detail/TierPick/T" .. tostring(t))
+			_UIButtonLogic:UseTheme(r, "card")
+			self:Bind(r, function() self:OnTierPick(tt) end)
+		end
 		-- 스킬 8칸(패시브1~3 · 액티브1~3 · 하이퍼 · 궁극기): 누르면 아래 상세가 그 스킬로 바뀐다 (선택 = 파란 카드)
 		self._T.tipTargets = {}
 		self._T.skillSel = 0
@@ -372,6 +380,27 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void Fx(string rel, string key)
+		-- 키트 이펙트 노드 재생 (공통 연출 _MainPanelLogic, 가이드 §4).
+		local e = self:E(rel)
+		if isvalid(e) then _MainPanelLogic:UiFx(e, key) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Pulse(string rel, boolean on)
+		-- 선택 칸 강조(fx_select_loop 맥동) 켜기/끄기.
+		local e = self:E(rel)
+		if isvalid(e) then _MainPanelLogic:UiPulse(e, on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Notify(string rel, boolean on)
+		-- 알림 펄스(fx_notify) 켜기/끄기.
+		local e = self:E(rel)
+		if isvalid(e) then _MainPanelLogic:UiNotify(e, on) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetButton(string rel, boolean enabled)
 		-- 버튼 활성/비활성 (비활성은 상태 이미지 + 입력 차단).
 		local e = self:E(rel)
@@ -425,6 +454,8 @@ script CharacterUILogic extends Logic
 		local cards = roster:ParseJobCards(roster.JobCards)
 		local party = self:Party()
 		local busy = self._T.pendingAt ~= nil or not loaded
+		local books = roster.BookS
+		local anyLevel = false
 		-- 위쪽 띠: 재화
 		-- 직업 카드: 정보 탭 세로 목록(이름 포함) + 배치 탭 캐릭터 줄(초상·차수·Lv만)
 		for n = 1, self.MaxJobCards do
@@ -458,14 +489,25 @@ script CharacterUILogic extends Logic
 					if slot > 0 then self:SetText(cardRel .. "/PartyMark/Num", tostring(slot), nil) end
 					if prefix == "List" then
 						_UIButtonLogic:SetSelected(self:E(cardRel), j.id == self._T.sel)
+						self:Pulse(cardRel .. "/Sel", j.id == self._T.sel)
+						-- 레벨업 가능 알림: 해금됨 · 관문 레벨 전 · 다음 레벨에 필요한 경험의 서를 갖고 있음
+						local canLv = false
+						if loaded and c.unlocked and c.level < roster:CapLevel(tier) then
+							local need = roster:BooksForNextLevel(c.level, c.exp, tier)
+							canLv = need > 0 and books >= need
+						end
+						if canLv then anyLevel = true end
+						self:Notify(cardRel .. "/FxNotify", canLv)
 					else
 						-- 배치 줄: 넣으려고 고른 캐릭터만 선택 표시, 잠긴 캐릭터는 입력 차단
 						_UIButtonLogic:SetSelected(self:E(cardRel), j.id == self._T.placeJob)
+						self:Pulse(cardRel .. "/Sel", j.id == self._T.placeJob)
 						self:SetButton(cardRel, c.unlocked and not busy)
 					end
 				end
 			end
 		end
+		self:Notify("TabInfo/FxNotify", anyLevel)
 		-- 편성 칸: 차수 외형 아바타·직업 이름·Lv, 선택된 칸은 파란 테두리(Selected)
 		for k = 1, 3 do
 			self:RefreshPartySlot(roster, chars, k, party[k], busy)
@@ -491,9 +533,25 @@ script CharacterUILogic extends Logic
 		local tier = c.tier
 		local cap = roster:CapLevel(tier)
 		local maxTier = roster:MaxTier()
-		self:SetText("Detail/TierName", roster:TierName(job, tier), nil)
+		-- 미리보기 차수 (라디오로 고른 차수, 없으면 현재 차수)
+		local pt = tier
+		if (self._T.viewTier or 0) > 0 then pt = math.max(1, math.min(maxTier, self._T.viewTier)) end
+		self._T.previewing = pt ~= tier
+		self:SetText("Detail/TierName", roster:TierName(job, pt), nil)
+		for t = 1, 5 do
+			local rel = "Detail/TierPick/T" .. tostring(t)
+			self:SetShown(rel, t <= maxTier)
+			_UIButtonLogic:SetSelected(self:E(rel), t == pt)
+			local ic = self:E(rel .. "/Icon")
+			if isvalid(ic) then
+				local reached = c.unlocked and t <= tier
+				if reached then ic.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else ic.SpriteGUIRendererComponent.Color = Color(0.55, 0.55, 0.58, 1) end
+			end
+		end
+		local av = self:E("Detail/AvatarBg/Avatar")
+		if isvalid(av) then self:ShowSlotAvatar(roster, av, 9, job, pt) end
 		local tierIcon = self:E("Detail/TierIcon")
-		local tierRuid = self._T.tierIcons[math.max(1, math.min(#self._T.tierIcons, tier))] or ""
+		local tierRuid = self._T.tierIcons[math.max(1, math.min(#self._T.tierIcons, pt))] or ""
 		if isvalid(tierIcon) and tierIcon.SpriteGUIRendererComponent.ImageRUID.DataId ~= tierRuid then tierIcon.SpriteGUIRendererComponent.ImageRUID = DataRef(tierRuid) end
 		local atMax = tier >= maxTier and level >= roster:MaxLevel()
 		if atMax then
@@ -503,7 +561,7 @@ script CharacterUILogic extends Logic
 		end
 		-- 경험치 막대 (폭 < 24면 숨김: 슬라이스 경계 보호)
 		local need = roster:NeedExp(level)
-		local barW = 1100
+		local barW = 768
 		local width = barW
 		if level < cap and need > 0 then width = math.floor(barW * c.exp / need) end
 		local fill = self:E("Detail/ExpFill")
@@ -540,8 +598,8 @@ script CharacterUILogic extends Logic
 		end
 		self:SetText("Detail/BtnLv1", "레벨업", nil)
 		self:SetButton("Detail/BtnLv1", canOne and not busy)
-		-- 스킬 (현재 차수 기준)
-		self:RefreshSkills(job, tier, maxTier)
+		-- 스킬 (미리보기 차수 기준: 그 차수에 쓸 수 있는 칸만 밝게)
+		self:RefreshSkills(job, pt, maxTier)
 		-- 전직·해금
 		local jobCards = cards[job] or 0
 		local cc = roster.CommonCards
@@ -603,6 +661,7 @@ script CharacterUILogic extends Logic
 			end
 		end
 		_UIButtonLogic:SetSelected(slot, self._T.partySel == k)
+		self:Pulse(rel .. "/Sel", self._T.partySel == k)
 		self:SetButton(rel, not busy)
 		local hint = (self._T.partySel > 0 and self._T.partySel ~= k) or self._T.placeJob ~= ""
 		self:SetHint(k, hint and not busy)
@@ -869,6 +928,11 @@ script CharacterUILogic extends Logic
 		end
 		local gradeOfCell = { 0, 0, 0, 1, 1, 1, 2, 3 }
 		local names = {}
+		-- 새 스킬 획득(같은 캐릭터에서 잠김 → 배움으로 바뀐 칸)에 fx_levelup. 처음 보거나 캐릭터가 바뀌면 기록만 한다.
+		local prev = self._T.skillUnlocked
+		local previewing = self._T.previewing == true
+		local same = prev ~= nil and prev.job == job and not previewing and not prev.preview
+		local now = { job = job, preview = previewing }
 		for i = 1, 8 do
 			local info = infos[i]
 			local rel = "Detail/Skills/Skill" .. tostring(i)
@@ -893,8 +957,15 @@ script CharacterUILogic extends Logic
 			if not info.unlocked then nameColor = self.SubColor end
 			self:SetText(rel .. "/Name", self:SkillLabel(info.name or ""), nameColor)
 			_UIButtonLogic:SetSelected(self:E(rel), i == self._T.skillSel)
+			self:Pulse(rel .. "/Sel", i == self._T.skillSel and exists)
+			now[i] = info.unlocked
+			if same and info.unlocked and prev[i] == false then
+				self:Fx(rel .. "/FxNew", "fx_levelup")
+				log("[VRF] charui new skill fx cell=" .. tostring(i))
+			end
 			if info.unlocked then table.insert(names, info.name or "") else table.insert(names, "(" .. tostring(info.unlockTier) .. "차)") end
 		end
+		self._T.skillUnlocked = now
 		self:RefreshSkillInfo(infos[self._T.skillSel] or infos[1], self._T.skillSel)
 		local key = job .. ":" .. tostring(tier)
 		if self._T.skillLogKey ~= key then
@@ -1051,10 +1122,19 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void OnTierPick(integer t)
+		-- 1~5차 라디오: 그 차수를 미리 본다 (외형·차수 이름·스킬 칸). 레벨업·전직·저장 데이터는 바뀌지 않는다.
+		self._T.viewTier = t
+		log("[VRF] charui tier preview job=" .. tostring(self._T.sel) .. " tier=" .. tostring(t))
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnInfoCard(integer n)
 		-- 정보 탭 목록: 그 캐릭터의 상세(효과·스킬·레벨업·전직)를 보여 준다. 잠긴 캐릭터도 해금 버튼을 위해 고를 수 있다.
 		local j = self._T.jobs[n]
 		if j == nil then return end
+		if self._T.sel ~= j.id then self._T.viewTier = 0 end
 		self._T.sel = j.id
 		self._T.partySel = 0
 		self._T.placeJob = ""
@@ -1133,6 +1213,7 @@ script CharacterUILogic extends Logic
 		if roster == nil or self._T.pendingAt ~= nil then return end
 		local c = self:CharOf(roster:ParseCharData(roster.CharData), self._T.sel)
 		if not c.unlocked then return end
+		self:Fx("Detail/Book1/FxExec", "fx_execute")
 		roster:RequestLevelTo(self._T.sel, c.level + 1)
 		self:MarkPending("level", self._T.sel .. " " .. tostring(c.level + 1))
 	end
@@ -1142,6 +1223,8 @@ script CharacterUILogic extends Logic
 		-- 전직 (useCommon: 부족한 전용 카드를 공용 카드로).
 		local roster = self:Roster()
 		if roster == nil or self._T.pendingAt ~= nil then return end
+		self._T.viewTier = 0
+		self:Fx("Detail/FxExecTier", "fx_execute")
 		roster:RequestPromote(self._T.sel, useCommon)
 		self:MarkPending("promote", self._T.sel .. " " .. tostring(useCommon))
 	end
@@ -1252,6 +1335,11 @@ script CharacterUILogic extends Logic
 			local color = self.BadColor
 			if good then color = self.GoodColor end
 			self:ShowMsg(msg, color)
+		end
+		-- 결과 연출: 레벨업·전직(차수 돌파) = fx_levelup, 공용 카드 해금 = fx_get (보고 있는 캐릭터일 때만)
+		if job == self._T.sel then
+			if code == "ok_level" or code == "ok_promote" then self:Fx("Detail/FxLevel", "fx_levelup")
+			elseif code == "ok_unlock" then self:Fx("Detail/FxGet", "fx_get") end
 		end
 		log("[VRF] charui result " .. code .. " " .. result)
 	end

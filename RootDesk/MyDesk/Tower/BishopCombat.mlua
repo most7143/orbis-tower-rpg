@@ -164,6 +164,12 @@ script BishopCombat extends Component
 					-- 전투 개편 B: 원본 사거리 칸·적중 흔들기 px·무작위 회전·발사체 그림
 					rangeCells = math.floor(tonumber(at:GetCell(i, "RangeCells")) or 0), hitJitter = tonumber(at:GetCell(i, "HitJitterPx")) or 0,
 					hitAngle = (tonumber(at:GetCell(i, "HitAngle")) or 0) == 1, ballClip = at:GetCell(i, "BallClip") or "" }
+				-- 2026-11-29 광역 판정: 원본 공격 범위 상자(앞·뒤 px, 시전 캐릭터 발밑 기준)와 원본 최대 대상 수. 범위가 있는 광역 스킬은 대상 수 = max(Targets, MobCount)
+				local aa = acts[at:GetCell(i, "SkillId")]
+				aa.hitFront = tonumber(at:GetCell(i, "HitFrontPx")) or 0
+				aa.hitBack = tonumber(at:GetCell(i, "HitBackPx")) or 0
+				aa.mobCount = math.floor(tonumber(at:GetCell(i, "MobCount")) or 0)
+				if aa.hitFront > 0 and aa.mobCount > 1 and aa.targets > 1 then aa.targets = math.max(aa.targets, aa.mobCount) end
 			end
 		end
 		local js = _DataService:GetTable("JobSkillTable")
@@ -761,7 +767,8 @@ script BishopCombat extends Component
 		local r = { hero = true, id = sk.id, sk = sk, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
 			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = a.targets,
 			actionFrames = a.actionFrames, actionTime = a.actionTime * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
-			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(a.ballClip or "") }
+			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(a.ballClip or ""),
+			hitFront = a.hitFront or 0, hitBack = a.hitBack or 0 }
 		-- 스킬 V2: 원본에서 뽑은 타격 시각(서버가 직접 타격)·타 간격·시전 연출 시간표 (공격 속도 배율을 같이 곱함)
 		if (a.hitMs or 0) > 0 or (a.fxId or "") ~= "" then
 			local rate = 1 / math.max(0.5, 1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
@@ -891,6 +898,22 @@ script BishopCombat extends Component
 		end
 		log("[VRF] bishop cast " .. sk.id .. " hits=" .. tostring(#r.hitDmg) .. " dmg1=" .. tostring(r.hitDmg[1] or 0) .. " holy=" .. tostring(self.HolyWater) .. " mana=" .. tostring(math.floor(self.Mana)))
 		return r
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PrimeCooldowns()
+		-- 2026-11-30 사용자 확정: 판에 들어가면 스킬 쿨타임부터 돈다 (입장 직후 바로 시전하지 않게).
+		-- 장착한 직접 시전(Skill)·쿨마다 자동(Cooldown) 스킬의 쿨타임을 가득 채운다. 궁극기·패시브·발동형은 그대로.
+		if self._T.cd == nil then self._T.cd = {} end
+		local n = 0
+		for _, id in ipairs(self._T.equip or {}) do
+			local sk = (self._T.skills or {})[id]
+			if sk ~= nil and (sk.trigger == "Skill" or sk.trigger == "Cooldown") then
+				self._T.cd[id] = self:Cooldown(sk)
+				n = n + 1
+			end
+		end
+		log("[VRF] prime cooldowns " .. tostring(self.Entity.Name) .. " n=" .. tostring(n))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1243,10 +1266,18 @@ script BishopCombat extends Component
 	method void ApplyHit(table r, Entity target, integer h)
 		-- 타격 h: 피격 이펙트·소리·숫자·피해. 대상이 이미 쓰러졌으면 지금 싸우는 몬스터에게.
 		local mgr = self._T.mgr
-		if mgr == nil or mgr.RunState ~= "FIGHT" then return end
+		-- 2026-11-29 화면 맞춤: 처치 직후 대기(CLEAR)에도 광역 타격은 범위 안 다른 몬스터에게 그 순간 들어간다 (단일 대상은 아래에서 버림)
+		if mgr == nil or (mgr.RunState ~= "FIGHT" and mgr.RunState ~= "CLEAR") then return end
 		if not isvalid(target) or target ~= mgr:HeroMonster() then
+			-- 2026-11-27 수정: 남은 타격은 피해 구역(파티 최장 사거리) 안에 들어온 다음 몬스터에게만 (막 등장한 몬스터가 갑자기 죽던 문제)
 			target = mgr:HeroMonster()
-			if not isvalid(target) then return end
+			if not isvalid(target) or not mgr:InHitZone(target) then
+				-- 2026-11-29 광역 판정: 단일 대상이 아직 없으면(같은 공격의 기본 타격이 대상을 처치) 광역 스킬은
+				-- 원본 공격 범위 안(피해 구역 안)에서 가장 가까운 몬스터부터 친다. 단일 대상 스킬은 그대로 버린다.
+				target = nil
+				if (r.targets or 1) > 1 and not r.ballOne then target = mgr:AoeTargets(self.Entity, 1, r.hitFront or 0, r.hitBack or 0)[1] end
+				if not isvalid(target) then return end
+			end
 		end
 		local dmg = r.hitDmg[h] or 0
 		local fx = ""
@@ -1260,7 +1291,7 @@ script BishopCombat extends Component
 		-- 전투 개편: 이 타격의 스킬 (비숍 기본 = 마법·성)
 		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or (r.sk ~= nil and r.sk.id or ""), false)
 		-- 전투 개편 B: 스킬 사거리 칸·적중 흔들기·회전 (DealTo가 읽음), 발사체 적중이면 범위 없이 이 몬스터만
-		self._T.hitOpt = { cells = r.rangeCells or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
+		self._T.hitOpt = { front = r.hitFront or 0, back = r.hitBack or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
 		local tg = r.targets or 1
 		if r.ballOne then tg = 1 end
 		self:DealTo(target, dmg, r.hitCrit[h] == true, fx, tg, ((h - 1) % 4) * self.HitNumGap)
@@ -1315,7 +1346,9 @@ script BishopCombat extends Component
 		local list = { target }
 		local opt = self._T.hitOpt or {}
 		if targets > 1 then
-			for _, e in ipairs(mgr:SplashTargetsIn(targets - 1, opt.cells or 0)) do table.insert(list, e) end
+			for _, e in ipairs(mgr:AoeTargets(self.Entity, targets, opt.front or 0, opt.back or 0)) do
+				if e ~= target and #list < targets then table.insert(list, e) end
+			end
 		end
 		for i, e in ipairs(list) do
 			if not isvalid(e) or e.TransformComponent == nil then continue end
@@ -1325,7 +1358,7 @@ script BishopCombat extends Component
 				if opt.angle == true then rot = _UtilLogic:RandomDouble() * 360 end
 				_EffectService:PlayEffect(first, e, mgr:MonHitPos(e, opt.jitter or 0), rot, Vector3(1, 1, 1), false, { FlipX = true })
 			end
-			if i == 1 then
+			if e == mgr:HeroMonster() then
 				-- 각인 '섬멸'은 숫자를 띄우기 전에 판정 (뜨는 숫자도 2배)
 				local d1 = mgr:FinalDouble(dmg)
 				if tp ~= nil and uid ~= "" then tp:ShowProcDamageAt(e, d1, crit, yOff, uid) end

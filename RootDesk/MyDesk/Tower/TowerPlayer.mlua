@@ -34,6 +34,10 @@ script TowerPlayer extends AttackComponent
 	property Vector2 BallOrigin = Vector2(-0.05, 0.38)
 	-- 전투 개편 B3: 첫 적중까지 최소 비행 거리(월드 단위) — 1칸이 가까워도 날아가는 게 보이고, 큰 몬스터는 몸 앞면 근처에서 맞게
 	property number BallMinDist = 0.6
+	-- 2026-11-29 화면 맞춤: 원본 info/rectBasedOnTarget(범위 상자를 대상 기준으로 잡음)인 발사체 스킬. 첫 충돌 순간 그 몬스터 기준 원본 범위 안 몬스터를
+	-- 대상 수만큼 함께 맞힌다 (에너지 볼트 "닿으면 폭발", 홀리 애로우 multiTargeting "다수의 적에게 발사"). 나머지 발사체는 몸에 닿는 몬스터마다 맞는다.
+	-- 스킬Id:앞px:뒤px = 원본 lt/rb 를 맞은 몬스터 기준으로 (앞 = -lt.x, 뒤 = rb.x, 음수는 0). 원본 범위가 없으면 0:0 (화면 안 가까운 순)
+	property string BurstBallIds = "B01:120:120,B02:440:0,A01:0:0,N20:170:80"
 	-- 직업:그림:회전(도/초):크기:원점보정X:원점보정Y (보정은 월드 단위, 그림 원점이 가운데가 아닐 때 눈에 보이는 중심을 발사 위치에 맞춘다)
 	-- 표창 그림은 원점이 모서리(-3,-3)라 그림이 위·앞으로 치우쳐 그려진다 → 아래·뒤로 보정
 	property string ProjectileLooks = "NightLord:598f25c8b05f4542a36f0ba339191246:0:1:-0.17:-0.17,Bishop:d393500fd23f4537a2dd1f65089fc4a1:0:0.5:0:0"
@@ -265,6 +269,24 @@ script TowerPlayer extends AttackComponent
 		-- 원거리 직업(나이트로드·비숍): 발사체가 날아가 닿는 순간 타격 (스킬 단독 시전은 발사체 없이 스킬만)
 		local look = self:ProjectileLook()
 		if p.skillOnly then look = nil end
+		if look ~= nil and p.procs ~= nil and #p.procs > 0 then
+			-- 2026-11-29 화면 맞춤: 자기 동작·타격 시각·발사체가 있는 스킬은 기본 발사체 도착을 기다리지 않고 지금(원본 타격 시각) 적용한다.
+			-- (예전엔 비숍 홀리 애로우 등이 기본 에너지 볼트가 닿은 뒤에야 발사되어, 화면의 시전·발사체보다 한참 늦게 맞았다)
+			-- 기본 공격에 붙는 추가타(깃털·기도의 빛 등 동작 없는 것)만 기본 발사체와 함께 간다.
+			local now = {}
+			local later = {}
+			for _, r in ipairs(p.procs) do
+				if (r.ballClip or "") ~= "" or (r.hitMs or 0) > 0 or (r.actionFrames or "") ~= "" then table.insert(now, r) else table.insert(later, r) end
+			end
+			if #now > 0 then
+				p.procs = later
+				local map = self.Entity.CurrentMap
+				local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
+				if mgr ~= nil then mgr:ApplyJobProcs(now, p.target, self.Entity) end
+				self._T.splitLog = (self._T.splitLog or 0) + 1
+				if self._T.splitLog <= 10 then log("[VRF] hitsync skill now " .. self.Entity.Name .. " n=" .. tostring(#now) .. " id=" .. tostring(now[1].id) .. " withBasic=" .. tostring(#later)) end
+			end
+		end
 		if look ~= nil and self:LaunchProjectile(p, look) then return end
 		self:ResolveHit(p)
 	end
@@ -293,15 +315,34 @@ script TowerPlayer extends AttackComponent
 		end
 		local speed = 12
 		if (mgr.BallSpeed or 0) > 0 then speed = mgr.BallSpeed end
-		local cells = r.rangeCells or 0
-		if cells <= 0 then cells = 3 end
-		-- 자기 칸 끝(스킬 칸 바깥 반 칸)과 피해 구역 끝 중 가까운 곳까지
-		local endX = math.min(mgr:CellX(math.min(3, cells)) + (mgr.CellWidth or 1) * 0.5, mgr:HitZoneX())
+		-- 2026-11-29 광역 판정: 원본 공격 범위 앞 거리(시전 캐릭터 x 기준)와 피해 구역(화면) 끝 중 가까운 곳까지. 원본 범위가 없으면 화면 끝까지
+		local front = r.hitFront or 0
+		local back = r.hitBack or 0
+		local endX = mgr:HitZoneX()
+		if front > 0 then
+			endX = math.min(endX, wp.x + front / 100)
+			-- 단일 대상(가장 가까운 몬스터)은 범위와 무관하게 맞는다: 그 몸 가운데까지는 날아간다
+			local fm = mgr:HeroMonster()
+			if isvalid(fm) then
+				local fb = mgr:MonBodyX(fm)
+				endX = math.min(mgr:HitZoneX(), math.max(endX, (fb.x + fb.y) / 2))
+			end
+		end
+		-- 2026-11-29 화면 맞춤: 대상 기준 범위 발사체(BurstBallIds)는 화면 안 첫 몬스터까지 날아가 닿는 순간 터진다
+		local burst = false
+		for id, bfp, bbp in string.gmatch(self.BurstBallIds, "([^,:]+):([%d%.]+):([%d%.]+)") do
+			if id == r.id or (r.sk ~= nil and id == r.sk.id) then
+				burst = true
+				front = tonumber(bfp) or 0
+				back = tonumber(bbp) or 0
+			end
+		end
+		if burst then endX = mgr:HitZoneX() end
 		self._T.ballSeq = (self._T.ballSeq or 0) + 1
 		local sid = self._T.ballSeq
 		if self._T.balls == nil then self._T.balls = {} end
 		table.insert(self._T.balls, { sid = sid, owner = owner, mgr = mgr, r = r, h = h, x = sx, sx = sx, y = sy, dir = face, speed = speed, t = 0,
-			left = math.max(1, r.targets or 1), cells = cells, endX = endX, hitSet = {} })
+			left = math.max(1, r.targets or 1), front = front, back = back, endX = endX, hitSet = {}, burst = burst })
 		self:ShowBall(sid, r.ballClip or "", Vector3(sx, sy, wp.z), face, speed, math.max(0.3, math.abs(endX - sx) + 0.2), r.fxScale or 1)
 		self._T.ballLog = (self._T.ballLog or 0) + 1
 		if self._T.ballLog <= 20 then log("[VRF] ball launch " .. tostring(r.id) .. " h=" .. tostring(h) .. " clip=" .. string.sub(r.ballClip or "", 1, 8) .. " x=" .. string.format("%.2f", sx) .. " y=" .. string.format("%.2f", sy) .. " end=" .. string.format("%.2f", endX)) end
@@ -312,23 +353,32 @@ script TowerPlayer extends AttackComponent
 		-- 전투 개편 B2: 발사체 판정. 몬스터마다 적중 지점 = max(몸 왼쪽 끝, 출발점 + 속도 × 최소 비행 시간) — 캐릭터 뒤까지 퍼진 큰 몬스터도 날아간 뒤 맞는다.
 		local list = self._T.balls
 		if list == nil or #list == 0 then return end
-		for i = #list, 1, -1 do
-			local b = list[i]
+		-- 2026-11-29: 목록을 복사해 돌고 끝난 발사체는 표시만 한다 (피해 처리 도중 목록이 바뀌어도 다른 발사체를 지우지 않게)
+		local snap = {}
+		for _, b0 in ipairs(list) do table.insert(snap, b0) end
+		for i = #snap, 1, -1 do
+			local b = snap[i]
+			if b.removed then continue end
 			local mgr = b.mgr
 			local prevX = b.x
 			b.t = b.t + delta
 			b.x = b.x + b.dir * b.speed * delta
-			local done = mgr == nil or mgr.RunState ~= "FIGHT"
+			-- 2026-11-29 화면 맞춤: 처치 직후 대기(CLEAR) 중에도 발사체는 계속 날아가 화면에 닿는 몬스터를 맞힌다 (예전엔 그 순간 판정이 사라졌다)
+			local done = mgr == nil or (mgr.RunState ~= "FIGHT" and mgr.RunState ~= "CLEAR")
 			if not done then
 				-- 전투 개편 B3: 최소 비행은 시간이 아니라 거리(BallMinDist) — 큰 몬스터에서 2칸 자리까지 날아가 맞던 문제
 				local minX = b.sx + b.dir * self.BallMinDist
 				local front = mgr:HeroMonster()
 				local cands = {}
 				if isvalid(front) then table.insert(cands, front) end
-				for _, q in ipairs(mgr:SplashTargetsIn(20, b.cells)) do table.insert(cands, q) end
+				-- 대상 기준 범위 발사체(BurstBallIds)는 화면 안 가장 가까운 몬스터에 먼저 닿는다 (시전 캐릭터 기준 범위로 거르지 않음)
+				local bf = b.front or 0
+				if b.burst then bf = 0 end
+				for _, q in ipairs(mgr:AoeTargets(self.Entity, 20, bf, b.back or 0)) do table.insert(cands, q) end
 				for _, m in ipairs(cands) do
 					if b.left <= 0 then break end
-					if isvalid(m) and not b.hitSet[m] and mgr:InHitZone(m) and mgr:CellAt(m.TransformComponent.WorldPosition.x) <= b.cells then
+					local mtm = isvalid(m) and m:GetComponent("script.TowerMonster") or nil
+					if mtm ~= nil and not mtm.IsDead and not b.hitSet[m] and mgr:InHitZone(m) then
 						local bx = mgr:MonBodyX(m)
 						-- 늦어도 몸 오른쪽 끝 조금 앞에서는 맞는다 (가까운 작은 몬스터를 지나치지 않게)
 						local hitX = math.max(bx.x, math.min(minX, bx.y - 0.05))
@@ -336,11 +386,27 @@ script TowerPlayer extends AttackComponent
 						if (b.dir > 0 and b.x >= hitX) or (b.dir < 0 and b.x <= hitX) then
 							b.hitSet[m] = true
 							b.left = b.left - 1
-							b.owner:BallHit(b.r, b.h, m, m == front)
+							if b.burst then
+								-- 첫 충돌 순간: 맞은 몬스터 기준 원본 범위 상자 안 몬스터를 남은 대상 수만큼 같은 순간에 (원본 rectBasedOnTarget).
+								-- 대상을 먼저 다 고르고 발사체를 끝낸 뒤 피해를 넣는다 (피해 처리 중 처치·대상 교체가 일어나도 한 번만 터지게)
+								local extra = mgr:AoeTargetsAt(m.TransformComponent.WorldPosition.x, b.left, b.front or 0, b.back or 0, m)
+								b.left = 0
+								self._T.burstLog = (self._T.burstLog or 0) + 1
+								if self._T.burstLog <= 30 then log("[VRF] hitsync ball burst " .. tostring(b.r.id) .. " sid=" .. tostring(b.sid) .. " h=" .. tostring(b.h) .. " x=" .. string.format("%.2f", b.x) .. " t=" .. string.format("%.2f", b.t) .. " n=" .. tostring(1 + #extra)) end
+								b.owner:BallHit(b.r, b.h, m, m == front)
+								for _, x in ipairs(extra) do
+									if not b.hitSet[x] then
+										b.hitSet[x] = true
+										b.owner:BallHit(b.r, b.h, x, x == front)
+									end
+								end
+							else
+								b.owner:BallHit(b.r, b.h, m, m == front)
+							end
 							-- 원본 shootobj c1 (닿는 순간 그림)
 							if (b.r.ballHitFx or "") ~= "" then _EffectService:PlayEffect(b.r.ballHitFx, self.Entity, Vector3(b.x, b.y or 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = b.dir > 0 }) end
 							self._T.ballHitLog = (self._T.ballHitLog or 0) + 1
-							if self._T.ballHitLog <= 30 then log("[VRF] ball hit " .. tostring(b.r.id) .. " h=" .. tostring(b.h) .. " cell=" .. tostring(mgr:CellAt(m.TransformComponent.WorldPosition.x)) .. " x=" .. string.format("%.2f", b.x) .. " t=" .. string.format("%.2f", b.t)) end
+							if self._T.ballHitLog <= 30 then log("[VRF] ball hit " .. tostring(b.r.id) .. " sid=" .. tostring(b.sid) .. " h=" .. tostring(b.h) .. " cell=" .. tostring(mgr:CellAt(m.TransformComponent.WorldPosition.x)) .. " x=" .. string.format("%.2f", b.x) .. " t=" .. string.format("%.2f", b.t)) end
 						end
 					end
 				end
@@ -354,9 +420,14 @@ script TowerPlayer extends AttackComponent
 					self._T.ballEndLog = (self._T.ballEndLog or 0) + 1
 					if self._T.ballEndLog <= 20 then log("[VRF] ball end fx " .. tostring(b.r.id) .. " clip=" .. string.sub(b.r.ballEndFx, 1, 8) .. " x=" .. string.format("%.2f", b.x) .. " y=" .. string.format("%.2f", b.y or 0) .. " left=" .. tostring(b.left) .. " serial=" .. tostring(en)) end
 				end
-				table.remove(list, i)
+				b.removed = true
 			end
 		end
+		local keep = {}
+		for _, b0 in ipairs(self._T.balls or {}) do
+			if not b0.removed then table.insert(keep, b0) end
+		end
+		self._T.balls = keep
 	end
 
 	@ExecSpace("Multicast")

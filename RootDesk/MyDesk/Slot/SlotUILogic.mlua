@@ -10,15 +10,12 @@ script SlotUILogic extends Logic
 	-- 공용 주문서 카드 아이콘·이름 (단계 1~3 = 하급·중급·상급)
 	property string ScrollIconRUID = "d7d18132057f491181288c2b6038d32c"
 	property number StatStep = 10
-	property string FxSuccessRUID = "6d5a507b49764376bc71df113c5d7cf2"
-	property string FxFailRUID = "9431812f102a414f81bd677701623ce1"
+	-- 강화 결과 연출: 공통 키트 이펙트(fx_success / fx_fail)를 미리보기 칸 위에서 재생 (_MainPanelLogic:UiFx, 3-C)
 	property number FxDuration = 4
 	property Vector2 FxPos = Vector2(-20.70857143, 151.27058824)
-	-- 클립 피봇 보정 (인게임 강화 연출과 같은 값)
-	property Vector2 FxSuccessOffset = Vector2(-24, -51)
-	property number FxFailScale = 0.7
 	property number BusyTimeout = 2
-	property Color SelectedTextColor = Color(0.12, 0.34, 0.52, 1)
+	-- 선택 카드 이름 글자: 키트 칸 선택 그림(옅은 파랑) 위라 팔레트 기본 글자색
+	property Color SelectedTextColor = Color(0.141, 0.169, 0.212, 1)
 	property Color NormalTextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SlotSilhouetteColor = Color(0.25, 0.29, 0.34, 1)
 	property integer PartySlots = 3
@@ -363,8 +360,9 @@ script SlotUILogic extends Logic
 			_UIButtonLogic:SetSelected(self:Get("/Slot_" .. id), id == slot)
 			local slotIcon = self:Get("/Slot_" .. id .. "/Icon")
 			if isvalid(slotIcon) then slotIcon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor end
+			-- 선택 부위 강조: 키트 fx_select_loop 맥동
 			local sel = self:Get("/Slot_" .. id .. "/Selected")
-			if isvalid(sel) then sel:SetEnable(id == slot) end
+			if isvalid(sel) then _MainPanelLogic:UiPulse(sel, id == slot) end
 		end
 		local icon = self:Get("/Preview/Icon")
 		if isvalid(icon) then
@@ -409,7 +407,7 @@ script SlotUILogic extends Logic
 				local n = us[tier] or 0
 				self:SetText("/Card" .. tostring(tier) .. "/Name", self._T.tierNames[tier] or "")
 				local countText = "+" .. self:Num(gear:ScrollBonus(tier)) .. "%p · " .. tostring(n) .. "장"
-				if n < 1 then countText = "<color=#B54538>" .. countText .. "</color>" end
+				if n < 1 then countText = "<color=#D94545>" .. countText .. "</color>" end
 				self:SetText("/Card" .. tostring(tier) .. "/Count", countText)
 			end
 			local selected = tier == self._T.tier
@@ -425,7 +423,7 @@ script SlotUILogic extends Logic
 		local gold = gear.GoldMeso
 		local enough = gold >= cost
 		local costColor = "#242B36"
-		if not enough then costColor = "#B54538" end
+		if not enough then costColor = "#D94545" end
 		if maxed then
 			self:SetText("/Cost/Amount", "-")
 		else
@@ -448,7 +446,7 @@ script SlotUILogic extends Logic
 			if bonus > 0 then detail = detail .. "  +  누적 " .. self:Num(bonus) .. "%p" end
 			self:SetText("/RateDetail", detail)
 			self:SetText("/RateBonus", "실패하면 추가 성공 확률이 쌓입니다 (지금 +" .. self:Num(bonus) .. "%p)")
-			if not enough then msg = "<color=#B54538>금색 메소가 부족합니다</color>" end
+			if not enough then msg = "<color=#D94545>금색 메소가 부족합니다</color>" end
 		end
 		if self._T.msg ~= nil and self._T.msg ~= "" then msg = self._T.msg end
 		self:SetText("/Msg", msg)
@@ -480,6 +478,7 @@ script SlotUILogic extends Logic
 		if self._T.tier > 0 and (gear:ParseUScrolls(gear.UScrollData)[self._T.tier] or 0) < 1 then return end
 		self._T.busy = self.BusyTimeout
 		self._T.msg = ""
+		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
 		gear:RequestScroll(self._T.slotNo, slot, self._T.tier)
 		self:Refresh()
 		log("[VRF] slot ui request s" .. tostring(self._T.slotNo) .. " " .. slot .. " tier=" .. tostring(self._T.tier) .. " cost=" .. tostring(gear:ScrollCost(lv)) .. " gold=" .. tostring(gear.GoldMeso))
@@ -487,31 +486,20 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void PlayFx(boolean ok)
-		-- 인게임 강화와 같은 성공/실패 애니메이션을 부위 칸 위에서 재생한다.
+		-- 강화 결과 연출: 미리보기 칸 위에서 키트 fx_success / fx_fail 을 재생한다(노드 2개 번갈아, 공통 함수 UiFx).
 		self._T.fxIndex = (self._T.fxIndex % 2) + 1
 		for i = 1, 2 do
 			if i ~= self._T.fxIndex then self:EndFx(i) end
 		end
 		local fx = self:Get("/Fx" .. tostring(self._T.fxIndex))
 		if not isvalid(fx) then return end
-		local ruid = self.FxFailRUID
-		local pos = self.FxPos
-		local scale = self.FxFailScale
-		if ok then
-			ruid = self.FxSuccessRUID
-			pos = self.FxPos + self.FxSuccessOffset
-			scale = 1
-		end
-		fx:SetEnable(false)
-		local sr = fx.SpriteGUIRendererComponent
-		sr.AnimClipPlayType = SpriteAnimClipPlayType.Onetime
-		sr.PlayRate = 1
-		sr.ImageRUID = DataRef(ruid)
-		fx.UITransformComponent.anchoredPosition = pos
-		fx.UITransformComponent.UIScale = Vector3(scale, scale, 1)
-		fx:SetEnable(true)
+		local key = "fx_fail"
+		if ok then key = "fx_success" end
+		fx.UITransformComponent.anchoredPosition = self.FxPos
+		fx.UITransformComponent.UIScale = Vector3(1, 1, 1)
+		_MainPanelLogic:UiFx(fx, key)
 		self._T.fxTimers[self._T.fxIndex] = self.FxDuration
-		log("[VRF] slot fx ok=" .. tostring(ok))
+		log("[VRF] slot fx ok=" .. tostring(ok) .. " key=" .. key)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -519,7 +507,22 @@ script SlotUILogic extends Logic
 		-- 이펙트 끄기.
 		self._T.fxTimers[index] = nil
 		local fx = self:Get("/Fx" .. tostring(index))
-		if isvalid(fx) then fx:SetEnable(false) end
+		if isvalid(fx) then _MainPanelLogic:UiStopFx(fx) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean CanUpgradeAny()
+		-- 성장 탭 알림: 편성 칸 1~3 중 금색 메소로 지금 강화할 수 있는 부위가 있는지 (최대 단계 제외).
+		local gear = self:GetGear()
+		if gear == nil or not gear.GearLoaded or self._T.slots == nil then return false end
+		local gearAll = gear:ParseGear(gear.GearData)
+		for no = 1, self.PartySlots do
+			for _, id in ipairs(self._T.slots) do
+				local c = (gearAll[no] or {})[id] or { lv = 0 }
+				if c.lv < self.MaxLevel and gear.GoldMeso >= gear:ScrollCost(c.lv) then return true end
+			end
+		end
+		return false
 	end
 
 	@ExecSpace("ClientOnly")
@@ -831,7 +834,7 @@ script SlotUILogic extends Logic
 					if isvalid(icon) and c.icon ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(c.icon) end
 					self:SetText("/Pot/Cube" .. tostring(i) .. "/Name", c.name)
 					local countText = "보유 " .. tostring(n) .. "개"
-					if n <= 0 then countText = "<color=#B54538>" .. countText .. "</color>" end
+					if n <= 0 then countText = "<color=#D94545>" .. countText .. "</color>" end
 					self:SetText("/Pot/Cube" .. tostring(i) .. "/Count", countText)
 					local selected = c.kind == self._T.cube
 					_UIButtonLogic:SetSelected(btn, selected)
@@ -864,7 +867,7 @@ script SlotUILogic extends Logic
 		if isvalid(diaText) then
 			diaText:SetEnable(price > 0)
 			local dc = "#5C6675"
-			if dia < price then dc = "#B54538" end
+			if dia < price then dc = "#D94545" end
 			diaText.TextGUIRendererComponent.Text = "보유 다이아 <color=" .. dc .. ">" .. tostring(dia) .. "</color>"
 		end
 		-- 사용 / 선택 버튼
@@ -891,7 +894,7 @@ script SlotUILogic extends Logic
 			if pend ~= nil then
 				msg = "새 옵션을 확인하고 선택하세요"
 			elseif count < 1 then
-				msg = "<color=#B54538>큐브가 부족합니다</color>"
+				msg = "<color=#D94545>큐브가 부족합니다</color>"
 			end
 		end
 		self:SetText("/Pot/Msg", msg)
@@ -933,6 +936,7 @@ script SlotUILogic extends Logic
 		self._T.reqGrade = c.grade or 1
 		self._T.busy = self.BusyTimeout
 		self._T.potMsg = ""
+		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
 		gear:RequestCube(slotNo, slot, self._T.cube)
 		self:Refresh()
 		log("[VRF] slot ui cube s" .. tostring(slotNo) .. " " .. slot .. " kind=" .. self._T.cube)
@@ -1005,6 +1009,10 @@ script SlotUILogic extends Logic
 				local name = "큐브"
 				if info ~= nil then name = info.name end
 				self:SetPotMsg(name .. " " .. (f[3] or "1") .. "개를 구매했습니다", "#347F24")
+				-- 구매 획득 연출: 그 큐브 카드 아이콘 위 fx_get
+				for i, kind in ipairs(self._T.cubeKinds) do
+					if kind == f[2] then _MainPanelLogic:UiFx(self:Get("/Pot/Cube" .. tostring(i) .. "/FxGet"), "fx_get") end
+				end
 			end
 		else
 			local errs = {
@@ -1016,7 +1024,7 @@ script SlotUILogic extends Logic
 				err_buy = "구매할 수 없는 큐브입니다",
 				err_dia = "다이아가 부족합니다",
 			}
-			self:SetPotMsg(errs[code] or ("요청 실패 (" .. tostring(code) .. ")"), "#B54538")
+			self:SetPotMsg(errs[code] or ("요청 실패 (" .. tostring(code) .. ")"), "#D94545")
 		end
 		log("[VRF] slot ui pot result " .. tostring(code) .. " " .. result)
 	end

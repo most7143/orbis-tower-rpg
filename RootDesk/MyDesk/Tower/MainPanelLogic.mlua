@@ -59,6 +59,14 @@ script MainPanelLogic extends Logic
 	property TextGUIRendererComponent barJobText = "b78837c4-6c88-45ed-b60b-e37a27b8214b"
 	-- [중단하기] 버튼(왼쪽 위) + 확인 창 (ConfirmUI.ui)
 	property ButtonComponent giveUpBtn = "244905ea-1a47-4f61-9d1f-8c6e7a524dab"
+	-- 원본 StatusBar3 menu/button_ExitDungeon 4상태(회색 색 수정, 2배) · 세로 탭 = submenu 판 가운데 조각(기본/밝게/어둡게)
+	property string ExitNormalRUID = "150867dad7c84a51b5dc2be464fb77ac"
+	property string ExitHoverRUID = "0271dd76a20b487eb50e4179b9479928"
+	property string ExitPressedRUID = "19abbc66026644aebf40d41c0b164bc4"
+	property string ExitDisabledRUID = "5ddca1cb3b844765af4699c787522af6"
+	property string TabNormalRUID = "7415237efc014bc680ee32efa8549f85"
+	property string TabHoverRUID = "589a8dfe61754a87ae5f6bacfed8ddbf"
+	property string TabPressedRUID = "cff91560bfce40f6a2cc8d1a7944f08e"
 	property Entity confirmRoot = "fae5000b-5bd0-464b-9165-2befcf82d648"
 	property ButtonComponent confirmYes = "ea6d0389-755b-4f29-9dfb-3ae535f0c01f"
 	property ButtonComponent confirmNo = "c3cc6611-3acf-4571-b390-8c9949e28ca2"
@@ -118,11 +126,16 @@ script MainPanelLogic extends Logic
 
 @ExecSpace("ClientOnly")
     method void ApplyHudSkins()
-        -- 인게임 탭과 포기 버튼도 공통 UI 규칙을 사용한다.
-        if isvalid(self.giveUpBtn) then _UIButtonLogic:UseTheme(self.giveUpBtn.Entity,"button") end
+        -- 전투 화면 원본 교체(2026-11-26): 중단 = 원본 던전 나가기 아이콘(회색) 4상태, 세로 탭 = 원본 서브메뉴 판 조각 4상태 + 흰 글자.
+        if isvalid(self.giveUpBtn) then
+            _UIButtonLogic:SetSkin(self.giveUpBtn.Entity, { normal = self.ExitNormalRUID, hover = self.ExitHoverRUID, pressed = self.ExitPressedRUID, disabled = self.ExitDisabledRUID, selected = self.ExitNormalRUID })
+            log("[VRF] giveUp orig skin applied")
+        end
+        local tabSkin = { normal = self.TabNormalRUID, hover = self.TabHoverRUID, pressed = self.TabPressedRUID, disabled = self.TabNormalRUID, selected = self.TabHoverRUID,
+            textNormal = Color(1, 1, 1, 1), textHover = Color(1, 1, 1, 1), textSelected = Color(1, 1, 1, 1), textDisabled = Color(0.62, 0.66, 0.71, 1) }
         for _,button in ipairs({self.tabInfo,self.tabTrait,self.tabStat,self.tabSkill}) do
             if isvalid(button) then
-                _UIButtonLogic:UseTheme(button.Entity,"button")
+                _UIButtonLogic:SetSkin(button.Entity, tabSkin)
                 -- 왼쪽 세로 탭은 당분간 비활성 (Disabled 이미지 + 입력 차단)
                 if self.SideTabsDisabled then _UIButtonLogic:SetDisabled(button.Entity,true) end
             end
@@ -362,7 +375,15 @@ script MainPanelLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void PlayFx(string target, boolean ok)
-		-- 강화한 장비/스킬 줄 가운데에 성공 또는 실패 애니메이션을 재생한다 (패널 맨 앞 레이어라 다른 줄에 가려지지 않음).
+		-- 강화 결과: 키트 fx_success / fx_fail 을 강화한 줄 가운데에 재생 (가이드 §4 성장 실행 지점).
+		local key = "fx_fail"
+		if ok then key = "fx_success" end
+		self:PlayRowFx(target, key)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayRowFx(string target, string key)
+		-- 강화한 장비/스킬 줄 가운데에 키트 이펙트를 재생한다 (패널 맨 앞 레이어라 다른 줄에 가려지지 않음).
 		local rowPath = ""
 		if string.sub(target, 1, 6) == "skill:" then
 			rowPath = self.SkillRowPath .. string.sub(target, 7)
@@ -382,12 +403,9 @@ script MainPanelLogic extends Logic
 			end
 		end
 		if not isvalid(fx) then return end
-		local ruid = self.FxFailRUID
-		local offset = self.FxFailOffset
-		if ok then
-			ruid = self.FxSuccessRUID
-			offset = self.FxSuccessOffset
-		end
+		-- 키트 이펙트는 가운데 피벗으로 정렬돼 있어 보정 없이 줄 가운데에 둔다. 크기는 키트 권장 크기.
+		local size = Vector2(172, 168)
+		if key == "fx_fail" then size = Vector2(200, 208) elseif key == "fx_execute" then size = Vector2(96, 96) end
 		-- 줄의 중심(피봇 보정)을 이펙트 레이어 좌표로 변환
 		local rt = row.UITransformComponent
 		local local3 = self.fxLayer:ToLocalPoint(rt.WorldPosition)
@@ -396,17 +414,12 @@ script MainPanelLogic extends Logic
 		-- 스크롤 목록(스킬) 안의 줄은 WorldPosition에 스크롤 이동량이 반영되지 않으므로 직접 더한다
 		cy = cy + self:ScrollOffset(row)
 		fx:SetEnable(false)
-		local sr = fx.SpriteGUIRendererComponent
-		sr.AnimClipPlayType = SpriteAnimClipPlayType.Onetime
-		sr.PlayRate = 1
-		sr.ImageRUID = DataRef(ruid)
-		fx.UITransformComponent.anchoredPosition = Vector2(cx + offset.x, cy + offset.y)
-		local scale = 1
-		if not ok then scale = self.FxFailScale end
-		fx.UITransformComponent.UIScale = Vector3(scale, scale, 1)
-		fx:SetEnable(true)
+		fx.UITransformComponent.anchoredPosition = Vector2(cx, cy)
+		fx.UITransformComponent.RectSize = size
+		fx.UITransformComponent.UIScale = Vector3(1, 1, 1)
+		self:UiFx(fx, key)
 		self._T.fxTimers["fx" .. tostring(self._T.fxSlot)] = { entity = fx, time = self.FxDuration }
-		log("[VRF] enhance fx " .. target .. " ok=" .. tostring(ok) .. " slot=" .. tostring(self._T.fxSlot) .. " at " .. string.format("%.0f,%.0f", cx, cy))
+		log("[VRF] enhance fx " .. target .. " key=" .. key .. " slot=" .. tostring(self._T.fxSlot) .. " at " .. string.format("%.0f,%.0f", cx, cy))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -459,6 +472,8 @@ script MainPanelLogic extends Logic
 		-- 서버에 장비 강화/업그레이드 요청 (확률·메소 검증은 서버가 한다).
 		local mgr = self:GetManager()
 		if mgr ~= nil then mgr:RequestEnhance(slot) end
+		-- 성장 실행 순간: 키트 fx_execute (결과가 오면 fx_success / fx_fail 로 교체)
+		self:PlayRowFx(slot, "fx_execute")
 		log("[VRF] enhance clicked " .. slot)
 	end
 
@@ -615,8 +630,216 @@ script MainPanelLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowConfirm(boolean show)
-		-- 중단 확인 창 열기/닫기.
-		if isvalid(self.confirmRoot) and self.confirmRoot.Enable ~= show then self.confirmRoot:SetEnable(show) end
+		-- 중단 확인 창 열기/닫기. 열 때 공통 팝업 열림 연출(크기 0.92→1 + 알파).
+		if isvalid(self.confirmRoot) and self.confirmRoot.Enable ~= show then
+			self.confirmRoot:SetEnable(show)
+			if show then self:PopupOpen(self.confirmRoot:GetChildByName("Box")) end
+		end
+	end
+
+	-- ───────────────────────── 공통 UI 연출 (키트 가이드 §4) ─────────────────────────
+	-- 다른 화면 로직도 _MainPanelLogic:PopupOpen / UiFx / UiNotify / UiFlash / UiPulse 로 호출한다.
+	-- 타이머 없이 OnUpdate(UiFxUpdate)에서 프레임을 넘긴다. 프레임 RUID 는 output/ui/kit/manifest.json effects 와 같다.
+
+	@ExecSpace("ClientOnly")
+	method table UiFxDef(string key)
+		-- 키트 이펙트 키 → { frames, ms, loop }. 모르는 키는 nil.
+		if self._T.fxDefs == nil then
+			self._T.fxDefs = {
+				fx_execute = { frames = { "203c2e8a2e51459194daf3482fc037ba", "9938067005e64276bcb55ef7398ea15f", "7da07ee742e94c99a2a02c95c820bf5e", "fc60084f0db64da09c3429737ecbe51e" }, ms = 150, loop = false },
+				fx_success = { frames = { "863c30aedae14b50bdf562b23dde0e32", "d4803bd5c0b04a8ea13a6b5fa6edf9e7", "9b0aea60bbf142dab2dd9b6122dab3e8", "8be24fb9a2944c9797472c9ddb93d0f3" }, ms = 180, loop = false },
+				fx_fail = { frames = { "530a380c9a4e4271a1b22aa97e6c975b", "f7ff6b21c348417b9912d98c950a30fc", "afb41db1bad14bbc83bc607e890a0ec1" }, ms = 240, loop = false },
+				fx_get = { frames = { "7d72e09e5a56419e80096a6f0839b026", "71f3b37e359e4bb68d78ad4a819be3e2", "154f5f5e4da84959bcffc7fbde9f57a4", "349b51e770524132bafb070cf7b81774" }, ms = 165, loop = false },
+				fx_notify = { frames = { "d167a607e5954bcd97e0428f041c9e49", "7474fc49a5fc4a7b916a25c319b50cc5", "45ed73b81add47b1894cc78f564a74a6" }, ms = 240, loop = true },
+				fx_burst = { frames = { "50eae5d4aaab460881bfe04d7961159d", "b71f68eec03549ed8128e60716b70e55", "86ada31023834c76b50c82b0d10189c8", "3f78b037fd3242e3a08d5a3378c681b5" }, ms = 150, loop = false },
+				fx_levelup = { frames = { "0f532700a7864b90b30ecaf1767a1c2c", "e7403855482e458186cdb6df76909dab", "465e46bae3cc4c22b6ebd3aeb6280e5a", "c37979c415954864ac52e596a67ddaa1", "65786a97c18f4bb09b7a4c0a331206a8" }, ms = 300, loop = false },
+				fx_select_loop = { frames = { "9ccbdc4880e9475081848ae5351763ac" }, ms = 720, loop = true },
+				-- 3-D: 뽑기 결과 등급 공개(등급색 예외, 같은 캔버스라 노드 하나로 세 등급 재생)
+				fx_reveal_epic = { frames = { "7c2f405ca59a4e30ae67311b7e5cdc1e", "9c400af9fbb34abaa0bd73aea5334525" }, ms = 330, loop = false },
+				fx_reveal_unique = { frames = { "5e79aab880df4ba89f1669b3cc787f55", "d79d483e65fc49f483394b2e4d8f5c4b", "11f2e96b57ee4782ad63fda383f8f198" }, ms = 220, loop = false },
+				fx_reveal_legendary = { frames = { "5fae01272f4f46838168e83c9d1c2058", "8d4e9795cfae496faa5227121f2c48d0", "0f75e24f5daa48a8a0cb70ec58a41750" }, ms = 220, loop = false }
+			}
+		end
+		return self._T.fxDefs[key]
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupOpen(Entity box)
+		-- 일반 팝업 열림: 0.15초 동안 크기 0.92→1, CanvasGroup 이 있으면 알파 0→1. 이펙트 그림은 쓰지 않는다.
+		if not isvalid(box) then return end
+		if self._T.pops == nil then self._T.pops = {} end
+		self._T.pops[box.Id] = { e = box, t = 0 }
+		self:ApplyPop(box, 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyPop(Entity e, number k)
+		-- 열림 진행도 k(0~1, 감속) 적용.
+		local s = 0.92 + 0.08 * k
+		e.UITransformComponent.UIScale = Vector3(s, s, 1)
+		local cg = e.CanvasGroupComponent
+		if isvalid(cg) then cg.GroupAlpha = k end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiFx(Entity fx, string key)
+		-- 꺼진 이펙트 노드(kit.fx)를 처음 프레임부터 재생. 1회 이펙트는 끝나면 다시 끈다.
+		local def = self:UiFxDef(key)
+		if not isvalid(fx) or def == nil then return end
+		if self._T.fxPlay == nil then self._T.fxPlay = {} end
+		local spr = fx.SpriteGUIRendererComponent
+		spr.ImageRUID = DataRef(def.frames[1])
+		spr.Color = Color(1, 1, 1, 1)
+		fx:SetEnable(true)
+		self._T.fxPlay[fx.Id] = { e = fx, def = def, i = 1, t = 0 }
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiStopFx(Entity fx)
+		-- 재생 중인 이펙트를 멈추고 끈다.
+		if not isvalid(fx) then return end
+		if self._T.fxPlay ~= nil then self._T.fxPlay[fx.Id] = nil end
+		if self._T.pulses ~= nil then self._T.pulses[fx.Id] = nil end
+		fx:SetEnable(false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiNotify(Entity fx, boolean on)
+		-- 알림 펄스(fx_notify) 등록. 등록된 노드는 화면에 보일 때(EnabledInHierarchy)만 프레임을 넘긴다. 부모를 켜고 끄면 같이 보이고 숨는다.
+		if not isvalid(fx) then return end
+		if self._T.notifies == nil then self._T.notifies = {} end
+		if on then self._T.notifies[fx.Id] = fx else self._T.notifies[fx.Id] = nil end
+		if fx.Enable ~= on then fx:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiFlash(Entity fx, number duration)
+		-- 선택 강조 순간: fx_select_loop 그림을 켜고 알파 1→0 으로 duration 초 동안 사라지게 한다.
+		if not isvalid(fx) then return end
+		if self._T.flashes == nil then self._T.flashes = {} end
+		fx.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		fx:SetEnable(true)
+		self._T.flashes[fx.Id] = { e = fx, t = 0, d = math.max(0.05, duration) }
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiPulse(Entity fx, boolean on)
+		-- 선택·수령 가능 칸 강조: fx_select_loop 알파 1.0↔0.4 맥동(720ms). off 면 끈다.
+		if not isvalid(fx) then return end
+		if self._T.pulses == nil then self._T.pulses = {} end
+		if on then
+			if self._T.pulses[fx.Id] == nil then self._T.pulses[fx.Id] = { e = fx, t = 0 } end
+		else
+			self._T.pulses[fx.Id] = nil
+		end
+		if fx.Enable ~= on then fx:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiRiseIn(Entity e, number delay, number dist, number dur)
+		-- 올라오며 나타나기: delay 초 뒤 dur 초 동안 아래 dist px 에서 제자리로 올라오며(감속) CanvasGroup 알파 0→1.
+		-- 제자리 = 부를 때의 anchoredPosition(이미 올라오는 중이면 그 목표). CanvasGroup 이 없으면 위치만 움직인다.
+		if not isvalid(e) then return end
+		if self._T.rises == nil then self._T.rises = {} end
+		local old = self._T.rises[e.Id]
+		local base = e.UITransformComponent.anchoredPosition
+		if old ~= nil then base = old.base end
+		self._T.rises[e.Id] = { e = e, base = base, t = -math.max(0, delay), dist = dist, dur = math.max(0.05, dur) }
+		self:ApplyRise(self._T.rises[e.Id], 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean UiRiseActive(Entity e)
+		-- 올라오며 나타나기 진행 중인지(호버 띄우기 등이 위치를 건드리지 않게 확인용).
+		if not isvalid(e) or self._T.rises == nil then return false end
+		return self._T.rises[e.Id] ~= nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyRise(table rec, number k)
+		-- 진행도 k(0~1, 감속 적용 후) 반영: 위치 = 제자리 − dist×(1−k), 알파 = k.
+		local e = rec.e
+		e.UITransformComponent.anchoredPosition = Vector2(rec.base.x, rec.base.y - rec.dist * (1 - k))
+		local cg = e.CanvasGroupComponent
+		if isvalid(cg) then cg.GroupAlpha = k end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiFxUpdate(number delta)
+		-- 공통 UI 연출 프레임 진행(팝업 열림·올라오며 나타나기·1회 이펙트·알림 펄스·선택 강조).
+		for id, rec in pairs(self._T.rises or {}) do
+			if not isvalid(rec.e) then
+				self._T.rises[id] = nil
+			else
+				rec.t = rec.t + delta
+				local p = math.max(0, math.min(1, rec.t / rec.dur))
+				self:ApplyRise(rec, 1 - (1 - p) ^ 3)
+				if p >= 1 then self._T.rises[id] = nil end
+			end
+		end
+		for id, rec in pairs(self._T.pops or {}) do
+			if not isvalid(rec.e) then
+				self._T.pops[id] = nil
+			else
+				rec.t = rec.t + delta
+				local p = math.min(1, rec.t / 0.15)
+				self:ApplyPop(rec.e, 1 - (1 - p) ^ 3)
+				if p >= 1 then self._T.pops[id] = nil end
+			end
+		end
+		for id, rec in pairs(self._T.fxPlay or {}) do
+			if not isvalid(rec.e) or not rec.e.Enable then
+				self._T.fxPlay[id] = nil
+			else
+				rec.t = rec.t + delta
+				local step = rec.def.ms / 1000
+				while rec.t >= step and self._T.fxPlay[id] ~= nil do
+					rec.t = rec.t - step
+					rec.i = rec.i + 1
+					if rec.i > #rec.def.frames then
+						if rec.def.loop then rec.i = 1 else
+							rec.e:SetEnable(false)
+							self._T.fxPlay[id] = nil
+						end
+					end
+					if self._T.fxPlay[id] ~= nil then rec.e.SpriteGUIRendererComponent.ImageRUID = DataRef(rec.def.frames[rec.i]) end
+				end
+			end
+		end
+		if self._T.notifies ~= nil then
+			self._T.notifyT = (self._T.notifyT or 0) + delta
+			local frames = self:UiFxDef("fx_notify").frames
+			local idx = math.floor(self._T.notifyT / 0.24) % #frames + 1
+			if idx ~= self._T.notifyIdx then
+				self._T.notifyIdx = idx
+				for id, e in pairs(self._T.notifies) do
+					if not isvalid(e) then self._T.notifies[id] = nil
+					elseif e.EnabledInHierarchy then e.SpriteGUIRendererComponent.ImageRUID = DataRef(frames[idx]) end
+				end
+			end
+		end
+		for id, rec in pairs(self._T.flashes or {}) do
+			if not isvalid(rec.e) then
+				self._T.flashes[id] = nil
+			else
+				rec.t = rec.t + delta
+				local a = math.max(0, 1 - rec.t / rec.d)
+				rec.e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
+				if a <= 0 then
+					rec.e:SetEnable(false)
+					self._T.flashes[id] = nil
+				end
+			end
+		end
+		for id, rec in pairs(self._T.pulses or {}) do
+			if not isvalid(rec.e) then
+				self._T.pulses[id] = nil
+			elseif rec.e.EnabledInHierarchy then
+				rec.t = rec.t + delta
+				local a = 0.7 + 0.3 * math.cos(rec.t * 2 * math.pi / 0.72)
+				rec.e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -752,6 +975,7 @@ script MainPanelLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
 		-- 탑 맵에서만 패널을 보이고, 열린 탭 내용을 판 상태(@Sync)로 갱신한다.
+		self:UiFxUpdate(delta)
 		local mgr = self:GetManager()
 		local inTower = mgr ~= nil
 		if isvalid(self.sideTabsRoot) and self.sideTabsRoot.Enable ~= inTower then self.sideTabsRoot:SetEnable(inTower) end

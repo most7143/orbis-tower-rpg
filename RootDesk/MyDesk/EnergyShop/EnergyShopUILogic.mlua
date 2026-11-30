@@ -1,0 +1,228 @@
+@Logic
+script EnergyShopUILogic extends Logic
+
+	-- 다이아 → 입장 에너지 구매 창 (ui/EnergyShopUI, 그룹 정렬 28).
+	-- 서버 PlayerRoster의 Sync 값(EnergyBuyPrice·EnergyBuyAmount·EnergyBuyCount·Diamonds)과 PlayerEngrave(Energy)를 읽어 표시만 한다.
+	-- 구매는 PlayerRoster:RequestEnergyBuy() 요청 → EnergyBuySeq 변화로 결과 처리. 설명 문장은 툴팁으로만 보여 준다.
+	-- 여는 곳: 로비 위쪽 번개 칸(LobbyUI Root/EnergyHUD) 누름, 입장 때 에너지 부족(LobbyUILogic·RegionSelectLogic).
+
+	-- EnergyShopUI 바인딩
+	property Entity root = "a34d8892-6e88-4c27-b7a1-8bad017a665b"
+	property Entity box = "de88e3c4-6bc2-4dca-a021-e04bad6a38cc"
+	property ButtonComponent btnBuy = "3ac014a1-22c0-4c1a-b2f9-3e30d812ee9b"
+	property ButtonComponent btnClose = "4485985f-7b6f-4a28-94a1-d2949e59f72a"
+	property Entity gainCell = "aedd5e32-9bb9-4f6a-8d47-2111f5ef1973"
+	property Entity priceCell = "83c65279-4b52-4ef3-ae8a-1fb49e2e0e72"
+	property TextGUIRendererComponent gainText = "685acc56-bd06-403c-9695-fd4ec6113143"
+	property TextGUIRendererComponent priceText = "11237e7e-e3cf-4a00-8362-f2b70710bafa"
+	property TextGUIRendererComponent countText = "c0fc2ba2-ad6f-421f-b25a-fc53b9391fbc"
+	property TextGUIRendererComponent noticeText = "485a2cd9-d995-4f5c-8f4d-fc0f5558c0b9"
+	property Entity fxGet = "b7100554-9490-4e94-97fd-866eaced2b77"
+	-- LobbyUI 바인딩 (위쪽 번개 칸)
+	property ButtonComponent energyHud = "8d2f5896-0c7a-45ae-b7b6-c37526c4a5ed"
+
+	property string LobbyMapName = "Lobby"
+	property number NoticeDuration = 1.6
+	-- 다이아가 모자랄 때 가격 글자 (팔레트 red)
+	property Color PriceColor = Color(0.141, 0.169, 0.212, 1)
+	property Color PriceShortColor = Color(0.851, 0.271, 0.271, 1)
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 창을 숨기고 버튼·툴팁을 연결한다.
+		self._T.handlers = {}
+		self._T.open = false
+		self._T.lastSeq = nil
+		self._T.waiting = false
+		self._T.noticeT = 0
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self:Bind(self.btnBuy, function() self:OnBuy() end)
+		self:Bind(self.btnClose, function() self:Close() end)
+		self:Bind(self.energyHud, function() self:Open() end)
+		for _, cell in ipairs({ self.gainCell, self.priceCell }) do
+			local c = cell
+			if isvalid(c) then
+				local show = function() self:ShowTip(c) end
+				self:On(c, UITouchDownEvent, show)
+				_TooltipLogic:Register(c, show)
+			end
+		end
+		log("[VRF] EnergyShopUILogic begin (client) hud=" .. tostring(isvalid(self.energyHud)))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 연결한 이벤트 해제.
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		-- 이벤트 연결 + 해제용 기록.
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		-- 버튼 클릭 연결 (클릭음 포함).
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Roster()
+		-- 내 플레이어의 PlayerRoster (없으면 nil).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerRoster")
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Engrave()
+		-- 내 플레이어의 PlayerEngrave (에너지, 없으면 nil).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerEngrave")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		-- 창이 열려 있는지.
+		return self._T.open == true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		-- 창을 연다 (로비에서만). 팝업 열림 연출.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) or player.CurrentMap.Name ~= self.LobbyMapName then return end
+		if not isvalid(self.root) then return end
+		self._T.open = true
+		self._T.waiting = false
+		local r = self:Roster()
+		self._T.lastSeq = r ~= nil and r.EnergyBuySeq or nil
+		self.root:SetEnable(true)
+		_MainPanelLogic:PopupOpen(self.box)
+		self:Refresh()
+		log("[VRF] energy shop open")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 창을 닫는다.
+		self._T.open = false
+		_TooltipLogic:Hide()
+		if isvalid(self.root) then self.root:SetEnable(false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh()
+		-- 지급량·가격·오늘 횟수와 구매 버튼 상태(다이아 부족·가득 참·요청 중이면 비활성)를 갱신한다.
+		local r = self:Roster()
+		local eng = self:Engrave()
+		local ready = r ~= nil and r.RosterLoaded and eng ~= nil and eng.EnergyLoaded
+		local price = r ~= nil and r.EnergyBuyPrice or 0
+		local amount = r ~= nil and r.EnergyBuyAmount or 0
+		local enough = ready and r.Diamonds >= price
+		local full = ready and eng.Energy >= eng.EnergyMax
+		if isvalid(self.gainText) then self.gainText.Text = "+" .. tostring(amount) end
+		if isvalid(self.priceText) then
+			self.priceText.Text = tostring(price)
+			self.priceText.FontColor = (ready and not enough) and self.PriceShortColor or self.PriceColor
+		end
+		if isvalid(self.countText) then self.countText.Text = "오늘 " .. tostring(r ~= nil and r.EnergyBuyCount or 0) .. "회" end
+		local disabled = not ready or not enough or full or self._T.waiting == true
+		if isvalid(self.btnBuy) then _UIButtonLogic:SetDisabled(self.btnBuy.Entity, disabled) end
+		local sig = tostring(price) .. ":" .. tostring(r ~= nil and r.Diamonds or -1) .. ":" .. tostring(eng ~= nil and eng.Energy or -1) .. ":" .. tostring(disabled)
+		if self._T.sig ~= sig then
+			self._T.sig = sig
+			log("[VRF] energy shop refresh price=" .. tostring(price) .. " amount=" .. tostring(amount) .. " dia=" .. tostring(r ~= nil and r.Diamonds or -1) .. " energy=" .. tostring(eng ~= nil and eng.Energy or -1) .. " count=" .. tostring(r ~= nil and r.EnergyBuyCount or -1) .. " disabled=" .. tostring(disabled))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnBuy()
+		-- 구매 요청 (서버가 다이아·가득 참을 다시 검사한다).
+		local r = self:Roster()
+		if r == nil or self._T.waiting == true then return end
+		self._T.waiting = true
+		self._T.lastSeq = r.EnergyBuySeq
+		self:Refresh()
+		r:RequestEnergyBuy()
+		log("[VRF] energy shop buy request price=" .. tostring(r.EnergyBuyPrice))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnResult(string code)
+		-- 서버 결과: 성공이면 획득 연출, 실패면 짧은 안내.
+		self._T.waiting = false
+		if code == "ok" then
+			_MainPanelLogic:UiFx(self.fxGet, "fx_get")
+			log("[VRF] energy shop buy ok fx_get")
+		elseif code == "err_dia" then
+			self:Notice("다이아가 부족합니다")
+		elseif code == "err_full" then
+			self:Notice("에너지가 가득 찼습니다")
+		else
+			self:Notice("잠시 후 다시 시도해 주세요")
+		end
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Notice(string msg)
+		-- 창 안 짧은 안내.
+		if not isvalid(self.noticeText) then return end
+		self.noticeText.Text = msg
+		self.noticeText.Entity:SetEnable(true)
+		self._T.noticeT = self.NoticeDuration
+		log("[VRF] energy shop notice: " .. msg)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTip(Entity cell)
+		-- 지급·가격 칸 툴팁 (설명 문장은 화면 대신 여기).
+		local r = self:Roster()
+		local eng = self:Engrave()
+		if cell == self.gainCell then
+			local maxE = eng ~= nil and eng.EnergyMax or 30
+			_TooltipLogic:ShowText(cell, "입장 에너지", "다이아로 에너지를 충전합니다. 최대 " .. tostring(maxE) .. "개까지 채워집니다.")
+		else
+			_TooltipLogic:ShowText(cell, "다이아", "구매할 때마다 가격이 오르고, 매일 자정에 처음 가격으로 돌아갑니다.")
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 열려 있을 때만: 결과 신호 확인, 상태 갱신(0.2초), 안내 숨김. 로비를 떠나면 닫는다.
+		if self._T.open ~= true then return end
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) or player.CurrentMap.Name ~= self.LobbyMapName then
+			self:Close()
+			return
+		end
+		local r = self:Roster()
+		if r ~= nil and self._T.lastSeq ~= nil and r.EnergyBuySeq ~= self._T.lastSeq then
+			self._T.lastSeq = r.EnergyBuySeq
+			if self._T.waiting == true then self:OnResult(r.EnergyBuyMsg) end
+		elseif r ~= nil and self._T.lastSeq == nil then
+			self._T.lastSeq = r.EnergyBuySeq
+		end
+		self._T.tick = (self._T.tick or 0) - delta
+		if self._T.tick <= 0 then
+			self._T.tick = 0.2
+			self:Refresh()
+		end
+		if (self._T.noticeT or 0) > 0 then
+			self._T.noticeT = self._T.noticeT - delta
+			if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		end
+	end
+
+end

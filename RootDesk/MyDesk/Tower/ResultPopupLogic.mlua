@@ -14,8 +14,16 @@ script ResultPopupLogic extends Logic
 	property string ChestClaimed = "88bbe8bb3d9e4116868796ba3b2e34d8"
 	property string ChestLocked = "1cc85aefbfdb4f07b2b9d4da3e3a4fd2"
 	property string ChestReward = "7269636979ec41ebaf1828601e572c30"
-	property string TileNormal = "a88cfe62e8e64c39bf14d682a77ef4a0"
-	property string TileDisabled = "d262f8e8502e4b7b88f381a9b7a4e4fb"
+	-- 구간 상자 칸 = UI 키트 slot_normal / slot_disabled (Docs/UI/UI-Kit-Guide.md)
+	property string TileNormal = "530fe3f3426d4dac956ce77e4a3fa17f"
+	property string TileDisabled = "efc2bf1172f54fabb6bb64a094ea8d7b"
+	-- UI 키트 이펙트: 결과 팝업 열림 = fx_burst, 보상 공개·수령 = fx_get. 프레임 RUID는 쉼표 구분.
+	property string FxBurstFrames = "50eae5d4aaab460881bfe04d7961159d,b71f68eec03549ed8128e60716b70e55,86ada31023834c76b50c82b0d10189c8,3f78b037fd3242e3a08d5a3378c681b5"
+	property number FxBurstMs = 150
+	property string FxGetFrames = "7d72e09e5a56419e80096a6f0839b026,71f3b37e359e4bb68d78ad4a819be3e2,154f5f5e4da84959bcffc7fbde9f57a4,349b51e770524132bafb070cf7b81774"
+	property number FxGetMs = 165
+	property number LootFxDelay = 0.45
+	property number LootFxStep = 0.08
 	property string IconBook = "d0bb7509b8a54712ac2647d7ede2ad5f"
 	property string IconFeather = "804a3c5f7abe4ad48f6e428e112da0a5"
 	property string IconScroll = "d7d18132057f491181288c2b6038d32c"
@@ -64,6 +72,57 @@ script ResultPopupLogic extends Logic
 			if isvalid(r.e) then r.e:DisconnectEvent(ButtonClickEvent, r.h) end
 		end
 		self.handlers = {}
+		self:StopAllFx()
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Frames(string csv)
+		-- 쉼표 구분 RUID 문자열 → 배열.
+		local out = {}
+		for id in string.gmatch(csv, "[^,]+") do table.insert(out, id) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayFx(Entity fx, table frames, number frameMs, boolean loop)
+		-- 키트 이펙트 재생(가이드 §4 공통 패턴): 꺼진 스프라이트를 켜고 프레임 RUID를 차례로 넣은 뒤 1회면 끈다.
+		if not isvalid(fx) or frames == nil or #frames == 0 then return end
+		local spr = fx.SpriteGUIRendererComponent
+		if self._T.fxTimers == nil then self._T.fxTimers = {} end
+		local old = self._T.fxTimers[fx.Id]
+		if old ~= nil then _TimerService:ClearTimer(old) end
+		local i = 1
+		spr.ImageRUID = DataRef(frames[1])
+		spr.Color = Color(1, 1, 1, 1)
+		fx:SetEnable(true)
+		local id = 0
+		id = _TimerService:SetTimerRepeat(function()
+			i = i + 1
+			if i > #frames then
+				if loop then i = 1 else
+					_TimerService:ClearTimer(id)
+					self._T.fxTimers[fx.Id] = nil
+					if isvalid(fx) then fx:SetEnable(false) end
+					return
+				end
+			end
+			if isvalid(fx) then spr.ImageRUID = DataRef(frames[i]) end
+		end, frameMs / 1000)
+		self._T.fxTimers[fx.Id] = id
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StopAllFx()
+		-- 재생 중인 이펙트 타이머 해제 + 이펙트 노드 끄기 (결과 화면 닫힘·종료).
+		for _, id in pairs(self._T.fxTimers or {}) do _TimerService:ClearTimer(id) end
+		self._T.fxTimers = {}
+		local list = { "FxBurst" }
+		for k = 0, 7 do table.insert(list, "LootView/Loot" .. tostring(k) .. "/FxGet") end
+		for i = 0, 2 do table.insert(list, "resultChestTile" .. tostring(i) .. "/FxGet") end
+		for _, sub in ipairs(list) do
+			local e = self:E(sub)
+			if isvalid(e) and e.Enable then e:SetEnable(false) end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -181,10 +240,11 @@ script ResultPopupLogic extends Logic
 		for j = 0, 2 do
 			local b = 1 << j
 			local state = "미달성"
-			local color = Color(0.42, 0.46, 0.51, 1)
+			-- 팔레트: 보조 글자 text_2 / 유리 green_text
+			local color = Color(0.361, 0.400, 0.459, 1)
 			if gained & b ~= 0 then
 				state = "새로 달성"
-				color = Color(0.20, 0.48, 0.12, 1)
+				color = Color(0.204, 0.498, 0.141, 1)
 			elseif prev & b ~= 0 then
 				state = "기존 달성"
 			end
@@ -353,7 +413,8 @@ script ResultPopupLogic extends Logic
 			self:Show(p .. "/Ready" .. tostring(i), ready)
 			self:Show(p .. "/ClaimBody" .. tostring(i), ready)
 			local label = ready and "보상 받기" or (got and "수령 완료" or "잠김")
-			self:SetText(p .. "/resultClaimLabel" .. tostring(i), label, ready and Color(0.282, 0.157, 0.075, 1) or Color(0.42, 0.46, 0.51, 1))
+			-- 수령 가능 = 초록 판 위 흰 글자, 그 밖 = 보조 글자 text_2
+			self:SetText(p .. "/resultClaimLabel" .. tostring(i), label, ready and Color(1, 1, 1, 1) or Color(0.361, 0.400, 0.459, 1))
 		end
 		self._T.section = section
 	end
@@ -437,7 +498,12 @@ script ResultPopupLogic extends Logic
 			if show then
 				self._T.claiming = false
 				self:Fill(mgr)
-				log("[VRF] result screen shown floor=" .. tostring(mgr.ResultFloor))
+				-- 중요 결과 팝업 열림: 가운데 fx_burst 1회, 보상 칸 fx_get 은 등장 연출(revealT) 중에 차례로
+				self._T.lootFxNext = 0
+				self:PlayFx(self:E("FxBurst"), self:Frames(self.FxBurstFrames), self.FxBurstMs, false)
+				log("[VRF] result screen shown floor=" .. tostring(mgr.ResultFloor) .. " fx_burst")
+			else
+				self:StopAllFx()
 			end
 		end
 		if not show then return end
@@ -511,12 +577,32 @@ script ResultPopupLogic extends Logic
 					e.UITransformComponent.UIScale = Vector3(sc, sc, 1)
 				end
 			end
-			if t > 1.2 then self._T.revealT = nil end
+			-- 전투 보상 칸 공개: LootFxDelay 뒤 LootFxStep 간격으로 칸마다 fx_get 1회
+			local nextK = self._T.lootFxNext or 0
+			local shown = math.min(self._T.lootCount or 0, self.LootSlots)
+			if nextK < shown and t >= self.LootFxDelay + nextK * self.LootFxStep then
+				self:PlayFx(self:E("LootView/Loot" .. tostring(nextK) .. "/FxGet"), self:Frames(self.FxGetFrames), self.FxGetMs, false)
+				self._T.lootFxNext = nextK + 1
+				if nextK + 1 == shown then log("[VRF] result loot fx_get n=" .. tostring(shown)) end
+			end
+			if t > 1.2 and (self._T.lootFxNext or 0) >= shown then self._T.revealT = nil end
+		end
+		-- 수령 가능한 구간 상자: fx_select_loop 정지 그림 알파 맥동(720ms)
+		self._T.pulseT = (self._T.pulseT or 0) + delta
+		local pa = 0.7 + 0.3 * math.cos(self._T.pulseT * 2 * math.pi / 0.72)
+		for i = 0, 2 do
+			local rd = self:E("resultChestTile" .. tostring(i) .. "/Ready" .. tostring(i))
+			if isvalid(rd) and rd.EnabledInHierarchy then rd.SpriteGUIRendererComponent.Color = Color(1, 1, 1, pa) end
 		end
 		if self._T.claiming then
 			self._T.claimTimeout = (self._T.claimTimeout or 0) - delta
 			if eng ~= nil and eng.ClaimSeq ~= self._T.claimSeq then
 				self._T.claiming = false
+				-- 보상 수령 성공: 그 상자 칸 위에 fx_get 1회
+				if string.sub(eng.ClaimMsg, 1, string.len("보상 획득")) == "보상 획득" and self._T.claimTier ~= nil then
+					self:PlayFx(self:E("resultChestTile" .. tostring(self._T.claimTier - 1) .. "/FxGet"), self:Frames(self.FxGetFrames), self.FxGetMs, false)
+					log("[VRF] result claim fx_get tier=" .. tostring(self._T.claimTier))
+				end
 				self:Message(self:ClaimText(eng.ClaimMsg))
 				self:FillSection()
 			elseif self._T.claimTimeout <= 0 then

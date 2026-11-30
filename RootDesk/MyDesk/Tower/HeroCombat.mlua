@@ -490,6 +490,12 @@ script HeroCombat extends Component
 					-- 전투 개편 B: 원본 사거리 → 칸(1~3, 0 = 피해 구역 끝까지), 적중 이펙트 흔들기 px(randomHitOrigin)·무작위 회전(randomHitAngle)
 					rangeCells = math.floor(tonumber(at:GetCell(i, "RangeCells")) or 0), hitJitter = tonumber(at:GetCell(i, "HitJitterPx")) or 0,
 					hitAngle = (tonumber(at:GetCell(i, "HitAngle")) or 0) == 1 }
+				-- 2026-11-29 광역 판정: 원본 공격 범위 상자(앞·뒤 px, 시전 캐릭터 발밑 기준)와 원본 최대 대상 수. 범위가 있는 광역 스킬은 대상 수 = max(Targets, MobCount)
+				local aa = acts[at:GetCell(i, "SkillId")]
+				aa.hitFront = tonumber(at:GetCell(i, "HitFrontPx")) or 0
+				aa.hitBack = tonumber(at:GetCell(i, "HitBackPx")) or 0
+				aa.mobCount = math.floor(tonumber(at:GetCell(i, "MobCount")) or 0)
+				if aa.hitFront > 0 and aa.mobCount > 1 and aa.targets > 1 then aa.targets = math.max(aa.targets, aa.mobCount) end
 			end
 		end
 		local js = _DataService:GetTable("JobSkillTable")
@@ -1029,6 +1035,22 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PrimeCooldowns()
+		-- 2026-11-30 사용자 확정: 판에 들어가면 스킬 쿨타임부터 돈다 (입장 직후 바로 시전하지 않게).
+		-- 장착한 직접 시전(Skill)·쿨마다 자동(Cooldown) 스킬의 쿨타임을 가득 채운다. 궁극기·패시브·발동형은 그대로.
+		if self._T.cd == nil then self._T.cd = {} end
+		local n = 0
+		for _, id in ipairs(self._T.equip or {}) do
+			local sk = (self._T.skills or {})[id]
+			if sk ~= nil and (sk.trigger == "Skill" or sk.trigger == "Cooldown") then
+				self._T.cd[id] = self:Cooldown(sk)
+				n = n + 1
+			end
+		end
+		log("[VRF] prime cooldowns " .. tostring(self.Entity.Name) .. " n=" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
 	method number Cooldown(table sk)
 		-- 쿨타임 (돌파 단축 반영).
 		local cd = sk.cooldown or 0
@@ -1312,7 +1334,7 @@ script HeroCombat extends Component
 			fx = p.fx or "", fxScale = p.fxScale or 1, policy = p.policy or "per_hit", hitSound = p.hitSound or "", useSound = p.useSound or "",
 			gap = (p.hitGap or 0.12) / (1 + speed / 100), hitY = p.hitY or 0.45, mobFx = p.mobFx or "", targets = p.targets or 1,
 			actionFrames = self:ScaleFrames(p.actionFrames or "", speed), actionTime = (p.actionTime or 0.8) / (1 + speed / 100), casterFx = self:TagScale(p.casterFx or "", p.fxScale or 1),
-			rangeCells = p.rangeCells or 0, hitJitter = p.hitJitter or 0, hitAngle = p.hitAngle == true }
+			rangeCells = p.rangeCells or 0, hitJitter = p.hitJitter or 0, hitAngle = p.hitAngle == true, hitFront = p.hitFront or 0, hitBack = p.hitBack or 0 }
 		-- 스킬 V2: 타격 시각·간격은 원본 데이터에서 뽑은 ms (공격 속도 배율을 연출·동작·타격에 똑같이 곱한다)
 		local rate = 1 + speed / 100
 		if (p.hitMs or 0) > 0 then
@@ -1424,7 +1446,8 @@ script HeroCombat extends Component
 			local hit = false
 			-- 3칸 안에 들어오지 않은 몬스터는 맞히지 않는다 (화면 밖 몬스터 무적)
 			-- 전투 개편 B: 스킬 사거리 칸(RangeCells) 밖 몬스터도 맞히지 않는다
-			local inCell = alive and ((s.r.rangeCells or 0) <= 0 or mgr:CellAt(mon.TransformComponent.WorldPosition.x) <= s.r.rangeCells)
+			-- 2026-11-29: 화면에 보이면 맞는다 — 스킬 사거리 칸 제한 없음 (피해 구역 InHitZone 만)
+			local inCell = alive
 			if alive and inCell and not s.hitSet[mon] and mgr:InHitZone(mon) then
 				-- 2026-11-24 수정: 이번 프레임에 발사체가 실제로 지나간 구간이 몬스터 몸(±ShotReach)과 겹칠 때만 타격.
 				-- 예전 판정(s.x >= mx - reach)은 발사체가 이미 지나간 자리로 새로 나온 맨 앞 몬스터도 즉시 맞혀
@@ -1442,9 +1465,8 @@ script HeroCombat extends Component
 			if s.pierce and not hit and mgr ~= nil then
 				local lo = math.min(prevX, s.x)
 				local hi = math.max(prevX, s.x)
-				local cells = s.r.rangeCells or 0
-				if cells <= 0 then cells = 3 end
-				for _, q in ipairs(mgr:SplashTargetsIn(20, cells)) do
+				-- 2026-11-29: 관통 발사체도 같은 광역 판정(시전 캐릭터 x 기준 원본 범위 상자, 없으면 화면 안)
+				for _, q in ipairs(mgr:AoeTargets(self.Entity, 20, s.r.hitFront or 0, s.r.hitBack or 0)) do
 					if (s.left or 1) <= 0 then break end
 					if isvalid(q) and q ~= mon and not s.hitSet[q] then
 						local qb = mgr:MonBodyX(q)
@@ -2311,6 +2333,36 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void SplashOnlyHit(table r, integer h)
+		-- 2026-11-29 광역 판정: 단일 대상 없이 광역 타격 h 를 원본 공격 범위 안 몬스터(가까운 순, 대상 수까지)에게만 — 피격 이펙트·숫자·체력 감소·처치는 ApplySplashDamage.
+		local mgr = self._T.mgr
+		local dmg = r.hitDmg[h] or 0
+		if mgr == nil or dmg <= 0 then return end
+		local list = mgr:AoeTargets(self.Entity, r.targets or 1, r.hitFront or 0, r.hitBack or 0)
+		if #list == 0 then return end
+		local crit = r.hitCrit[h] == true
+		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
+		local ruid = ""
+		if r.fx ~= nil and r.fx ~= "" then
+			local fxs = {}
+			for x in string.gmatch(r.fx, "[^|]+") do table.insert(fxs, x) end
+			if #fxs > 0 then ruid = fxs[(h - 1) % #fxs + 1] end
+		end
+		if r.policy == "per_hit" or h == 1 then self:PlaySound(r.hitSound) end
+		for _, e in ipairs(list) do
+			if not isvalid(e) or e.TransformComponent == nil then continue end
+			if ruid ~= "" then
+				local j = (r.hitJitter or 0) / 100
+				_EffectService:PlayEffect(ruid, e, self:HitPos(e, (_UtilLogic:RandomDouble() * 2 - 1) * j, (_UtilLogic:RandomDouble() * 2 - 1) * j), self:HitRot(r), Vector3(r.fxScale, r.fxScale, 1), false, { FlipX = true })
+			end
+			mgr:ApplySplashDamage(e, dmg, crit, (h - 1) * self.HitNumGap)
+		end
+		mgr:ClearHitSrc(prevSrc)
+		self._T.splashOnlyLog = (self._T.splashOnlyLog or 0) + 1
+		if self._T.splashOnlyLog <= 20 then log("[VRF] aoe splash-only " .. tostring(r.id) .. " h=" .. tostring(h) .. " n=" .. tostring(#list)) end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyHit(table r, Entity target, integer h)
 		-- 타격 h: 피격 이펙트(긴 이펙트는 1회만, 짧으면 타마다 번갈아)·피격음·데미지 숫자·HP 감소.
 		-- 연타 중 대상이 죽으면 남은 타격은 다음 몬스터로 넘어간다 (이미 나와 있으면 바로, 아니면 등장할 때).
@@ -2318,11 +2370,16 @@ script HeroCombat extends Component
 			local mgr0 = self._T.mgr
 			local cur = nil
 			if mgr0 ~= nil and mgr0.RunState == "FIGHT" then cur = mgr0:HeroMonster() end
-			if isvalid(cur) and cur ~= target and self:Alive(cur) then
+			-- 2026-11-27 수정: 남은 타격은 이미 피해 구역 안에 들어온 다음 몬스터에게만 넘긴다.
+			-- 예전엔 아직 안 나온 몬스터 몫으로 모아 두었다가 등장 순간 넣어, 스킬이 끝난 뒤 새 몬스터가 갑자기 죽었다.
+			-- 전투 개편(칸 없애기): 피해 구역 = 파티 최장 사거리 (mgr:InHitZone). 단일 대상이 바뀐 경우도 같은 규칙.
+			if isvalid(cur) and cur ~= target and self:Alive(cur) and mgr0:InHitZone(cur) then
 				if r.carryFxHit == nil then r.carryFxHit = h end
 				target = cur
 			else
-				if (r.hitDmg[h] or 0) > 0 then table.insert(self._T.carry, { r = r, h = h }) end
+				-- 2026-11-29 광역 판정: 단일 대상이 아직 없어도(같은 공격의 기본 타격이 대상을 처치) 광역 스킬은 범위 안 다른 몬스터를 친다
+				-- 2026-11-29 화면 맞춤: 처치 직후 대기(CLEAR, 기본 타격이 대상을 처치한 순간)에도 광역 타격은 범위 안 몬스터에게 (브레이브 슬래시가 통째로 버려지던 문제)
+				if mgr0 ~= nil and (mgr0.RunState == "FIGHT" or mgr0.RunState == "CLEAR") and (r.targets or 1) > 1 and r.noSplash ~= true then self:SplashOnlyHit(r, h) end
 				return
 			end
 		end
@@ -2365,7 +2422,13 @@ script HeroCombat extends Component
 		if pc ~= nil then pc:ShowProcDamageAt(target, frontDmg, crit, (h - 1) * self.HitNumGap) end
 		-- 범위 스킬: 맨 앞 뒤로 줄 선 몬스터도 (최대 타격 수 - 1)마리까지 같은 피해 (앞 몬스터가 이 타격에 쓰러져도 맞음)
 		local splash = {}
-		if (r.targets or 1) > 1 and r.noSplash ~= true then splash = mgr:SplashTargetsIn(r.targets - 1, r.rangeCells or 0) end
+		-- 확인용 (광역 판정): 이 타격의 대상 수·범위 (개수 제한)
+		if h == 1 then
+			self._T.aoeHitLog = (self._T.aoeHitLog or 0) + 1
+			if self._T.aoeHitLog <= 30 then log("[VRF] aoe hit " .. tostring(r.id) .. " targets=" .. tostring(r.targets) .. " front=" .. tostring(r.hitFront) .. " noSplash=" .. tostring(r.noSplash)) end
+		end
+		-- 2026-11-29: 시전 캐릭터 x 기준 원본 공격 범위 상자 안 몬스터를 가까운 순으로 (원본 범위 없으면 화면 안 가까운 순)
+		if (r.targets or 1) > 1 and r.noSplash ~= true then splash = mgr:AoeTargets(self.Entity, r.targets - 1, r.hitFront or 0, r.hitBack or 0) end
 		if h == 1 then r.splashHit = splash end
 		mgr:ApplyRolledDamage(frontDmg)
 		if crit then mgr:OnPlayerCrit() end
@@ -2985,6 +3048,47 @@ script HeroCombat extends Component
 			table.insert(s.serials, _EffectService:PlayEffectAttached(ic.ruid, e, Vector3(x + ic.w / 2, top + ic.y, 0), 0, Vector3(ic.sc, ic.sc, 1), true))
 			x = x + ic.w + self.IconGap
 		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnMonsterDemote(Component mgr, Entity monster)
+		-- 전투 개편(칸 없애기): 단일 대상이던 몬스터가 다른 몬스터에게 대상을 넘김. 걸려 있던 자상·디버프·기절 표시를
+		-- 그 몬스터 몫(줄 선 몬스터 상태 QStat)으로 옮긴다 (LoadQStat의 반대). 다시 대상이 되면 OnMonsterSpawn이 이어받는다.
+		if self:MS() ~= self then
+			self:MS():OnMonsterDemote(mgr, monster)
+			return
+		end
+		self._T.mgr = mgr
+		if not isvalid(monster) then return end
+		local now = self:Now()
+		local s = self:QStat(monster)
+		local bleed = self._T.bleed or {}
+		if #bleed > 0 and now < (self._T.bleedUntil or 0) then
+			s.bleed = bleed
+			s.bleedUntil = self._T.bleedUntil
+		end
+		for id, till in pairs(self._T.debuff or {}) do
+			if till > now then
+				s.debuff[id] = till
+				if self._T.dotNext ~= nil and self._T.dotNext[id] ~= nil then s.dotNext[id] = self._T.dotNext[id] end
+			end
+		end
+		local mc = monster:GetComponent("script.TowerMonster")
+		if mc ~= nil and mc.StunUntil > now then s.stunFx = true end
+		-- 앞 몬스터 표시·상태는 비우고 (표 자체는 새 표로 바꿔 넘긴 표를 지우지 않게) 그 몬스터 머리 위 표시로 다시 그린다
+		self._T.bleed = {}
+		self.Bleed = 0
+		self._T.bleedMarkN = 0
+		self:ClearIcon("bleed")
+		for id, _ in pairs(self._T.debuff or {}) do self:ClearIcon("debuff_" .. id) end
+		self._T.debuff = {}
+		self._T.dotNext = {}
+		self:ClearIcon("stun")
+		self._T.iconTarget = nil
+		self._T.qstat[monster] = s
+		self:QRefreshIcons(monster, s)
+		self._T.demoteLogN = (self._T.demoteLogN or 0) + 1
+		if self._T.demoteLogN <= 10 then log("[VRF] nocell status demote " .. monster.Name .. " bleed=" .. tostring(#s.bleed) .. " stun=" .. tostring(s.stunFx == true)) end
 	end
 
 	@ExecSpace("ServerOnly")

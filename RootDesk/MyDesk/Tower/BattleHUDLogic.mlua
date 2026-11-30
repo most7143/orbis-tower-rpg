@@ -29,6 +29,17 @@ script BattleHUDLogic extends Logic
 	property TextGUIRendererComponent symbolTitle = "c2d56c73-1116-48f0-b103-132d67dcb556"
 	property TextGUIRendererComponent symbolSub = "924204c8-86cd-44de-a85d-301d634a9d30"
 	property number SymbolBannerTime = 3.0
+	-- 전투 화면 원본 교체(2026-11-26, Docs/UI/Battle-HUD-Orig-Plan.md): 진행 바 보스 아이콘 켬/끔, 보스 첫 등장 WARNING 6프레임, 보스 초상(MobGage/Mob)
+	property string BossIconOnRUID = "5c338d9d27f94ae7905dc7c1458516af"
+	property string BossIconOffRUID = "075894f2996c4133a8361ac9c55d5dfa"
+	property string BossWarningRUIDs = "2e31c8191b9a4aa18d5015f55919694c|75a3a791b7c144ae91913f8381fde97f|2595b5fa0d8646a896604cf4162b2907|7560bde2f2614e4cbb0a4eba3e3a6281|b6e94af205b94a348a49506df71a6cf3|57a6d3f456864f89ab28b5c2470db2d8"
+	property number BossWarningTime = 1.2
+	property number BossWarningFrame = 0.1
+	property string BossPortraitRUIDs = "머쉬맘=c9a9386c74d74ce787bb74062775125c|주니어 발록=a11cfa63768c4724b8d37def44fc1755|피아누스=0fb45995f5c34bd3b82996f5ac9fdef0|그리프=a1bdaa53afae47718ca0d2988cd7cdcb|마뇽=ba5f59bcb40c43718b77deeb3bd2eb23"
+	-- 카드 HP·MP 채움 최대 폭(홈 안쪽 162 − 좌우 1px), 보스 HP 채움 최대 폭(홈 880 − 좌우 4px), 예고 띠 폭
+	property number MemberBarWidth = 160
+	property number BossBarWidth = 872
+	property number WarnBarWidth = 580
 	property number BarWidth = 62
 	-- 몬스터 체력바 크기 배율 (캐릭터 체력은 하단 바로 옮겨 머리 위 바는 숨김)
 	property number MonsterBarScale = 1
@@ -153,6 +164,128 @@ script BattleHUDLogic extends Logic
 			table.insert(self._T.bossHandlers, { entity = aura, evt = UITouchDownEvent, fn = h })
 			_TooltipLogic:Register(aura, show)
 		end
+		-- 원본 교체: 스테이지 진행 바·구성원 자원 줄은 글자 대신 툴팁으로 수치를 보여 준다.
+		local prog = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress")
+		if isvalid(prog) then
+			local show = function() _TooltipLogic:ShowText(prog, "스테이지 진행", self._T.stageText or "") end
+			local h = prog:ConnectEvent(UITouchDownEvent, show)
+			table.insert(self._T.bossHandlers, { entity = prog, evt = UITouchDownEvent, fn = h })
+			_TooltipLogic:Register(prog, show)
+		end
+		for k = 1, 3 do
+			local ck = k
+			local res = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Res")
+			if isvalid(res) then
+				local show = function()
+					local t = (self._T.resTips or {})[ck]
+					if t == nil then _TooltipLogic:Hide() return end
+					_TooltipLogic:ShowText(res, t.title, t.body)
+				end
+				local h = res:ConnectEvent(UITouchDownEvent, show)
+				table.insert(self._T.bossHandlers, { entity = res, evt = UITouchDownEvent, fn = h })
+				_TooltipLogic:Register(res, show)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateFloorTitle(Component mgr)
+		-- 제목 글자에서 "스테이지 n/N"을 떼어 내고, 진행 바(원본 layer_progress_back)로 비율을 보여 준다. 보스전 제목처럼 스테이지가 없으면 진행 바를 숨기고 제목을 가운데로.
+		if not isvalid(self.floorText) then return end
+		local raw = mgr.FloorTitle or ""
+		local s, e = string.find(raw, "%s*스테이지%s*%d+%s*/%s*%d+")
+		local nRaw, totalRaw = string.match(raw, "스테이지%s*(%d+)%s*/%s*(%d+)")
+		local title = raw
+		if s ~= nil then title = string.sub(raw, 1, s - 1) .. string.sub(raw, e + 1) end
+		title = (string.gsub(title, "^%s+", ""))
+		title = (string.gsub(title, "%s+$", ""))
+		if self.floorText.Text ~= title then self.floorText.Text = title end
+		local show = s ~= nil
+		local align = show and TextHorizontalAlignmentOption.Left or TextHorizontalAlignmentOption.Center
+		if self.floorText.HorizontalAlignment ~= align then self.floorText.HorizontalAlignment = align end
+		local prog = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress")
+		if not isvalid(prog) then return end
+		if prog.Enable ~= show then prog:SetEnable(show) end
+		if not show then return end
+		local n = tonumber(nRaw) or 0
+		local total = math.max(1, tonumber(totalRaw) or 1)
+		self._T.stageText = "스테이지 " .. tostring(n) .. "/" .. tostring(total)
+		local fill = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress/Fill")
+		if isvalid(fill) then
+			local r = math.max(0, math.min(1, n / total))
+			if math.abs(fill.SpriteGUIRendererComponent.FillAmount - r) > 0.001 then fill.SpriteGUIRendererComponent.FillAmount = r end
+		end
+		local icon = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress/BossIcon")
+		if isvalid(icon) then
+			local want = mgr.MonsterBoss and self.BossIconOnRUID or self.BossIconOffRUID
+			if icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= want then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(want) end
+		end
+		if self._T.lastStageLog ~= self._T.stageText then
+			self._T.lastStageLog = self._T.stageText
+			log("[VRF] hud progress " .. self._T.stageText .. " title=" .. title)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBossWarning(Component mgr, number delta)
+		-- 보스가 처음 맨 앞에 나오면 원본 WARNING 6프레임을 약 1.2초 재생한다 (보스 이름이 바뀔 때마다 한 번).
+		local e = _EntityService:GetEntityByPath("/ui/BattleHUD/BossWarning")
+		if not isvalid(e) then return end
+		if self._T.warnFrames == nil then
+			self._T.warnFrames = {}
+			for id in string.gmatch(self.BossWarningRUIDs, "[^|]+") do table.insert(self._T.warnFrames, id) end
+		end
+		local bossNow = mgr ~= nil and mgr.MonsterBoss and mgr.MonsterName ~= "" and (mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR")
+		if bossNow and self._T.warnBoss ~= mgr.MonsterName then
+			self._T.warnBoss = mgr.MonsterName
+			self._T.warnT = 0
+			self._T.warnOn = true
+			log("[VRF] boss warning start boss=" .. mgr.MonsterName)
+		elseif not bossNow and mgr ~= nil and not mgr.MonsterBoss then
+			self._T.warnBoss = nil
+		end
+		if not self._T.warnOn then
+			if e.Enable then e:SetEnable(false) end
+			return
+		end
+		self._T.warnT = (self._T.warnT or 0) + delta
+		if self._T.warnT >= self.BossWarningTime then
+			self._T.warnOn = false
+			e:SetEnable(false)
+			log("[VRF] boss warning end")
+			return
+		end
+		if not e.Enable then e:SetEnable(true) end
+		local idx = math.floor(self._T.warnT / self.BossWarningFrame) % math.max(1, #self._T.warnFrames) + 1
+		local id = self._T.warnFrames[idx]
+		if id ~= nil and e.SpriteGUIRendererComponent.ImageRUID.DataId ~= id then e.SpriteGUIRendererComponent.ImageRUID = DataRef(id) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBossPortrait(Component mgr, string barLabel)
+		-- 보스 막대 왼쪽 초상: 원본 MobGage 틀 + 몹 얼굴(보스 5종). 얼굴 그림이 없는 보스(필드 보스·정예 등)는 숨긴다.
+		local p = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Portrait")
+		if not isvalid(p) then return end
+		if self._T.portraitMap == nil then
+			self._T.portraitMap = {}
+			for entry in string.gmatch(self.BossPortraitRUIDs, "[^|]+") do
+				local eq = string.find(entry, "=", 1, true)
+				if eq ~= nil then table.insert(self._T.portraitMap, { name = string.sub(entry, 1, eq - 1), ruid = string.sub(entry, eq + 1) }) end
+			end
+		end
+		local label = barLabel or ""
+		local ruid = ""
+		for _, rec in ipairs(self._T.portraitMap) do
+			if string.find(label, rec.name, 1, true) ~= nil then ruid = rec.ruid break end
+		end
+		local show = ruid ~= ""
+		if p.Enable ~= show then p:SetEnable(show) end
+		if not show then return end
+		local face = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Portrait/Face")
+		if isvalid(face) and face.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then
+			face.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			log("[VRF] boss portrait " .. label)
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -205,7 +338,8 @@ script BattleHUDLogic extends Logic
 		if isvalid(shield) then
 			local show = mech.ShieldRatio >= 0
 			if shield.Enable ~= show then shield:SetEnable(show) end
-			if show then shield.UITransformComponent.RectSize = Vector2(math.max(1, 880 * mech.ShieldRatio), 12) end
+			-- 원본 보호막 덮개(layer_barrier)를 HP 채움과 같은 기준점·높이로 덮는다
+			if show then shield.UITransformComponent.RectSize = Vector2(math.max(1, self.BossBarWidth * math.min(1, mech.ShieldRatio)), 13) end
 		end
 		self:SetOn(base .. "BossBar/Groggy", mech.Groggy)
 		self:SetOn(base .. "BossBar/Aura", mech.SummonAura)
@@ -243,18 +377,22 @@ script BattleHUDLogic extends Logic
 		self:SetOn(base .. "BossWarn", warnOn)
 		if warnOn then
 			local fill = _EntityService:GetEntityByPath(base .. "BossWarn/Fill")
-			if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(1, 580 * mech.WarnRatio), 14) end
+			-- 원본 layer_noticeMsg(좌우 Sliced) 폭을 줄인다. 16px 미만은 양끝 조각이 겹치므로 최소 16
+			if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(16, self.WarnBarWidth * mech.WarnRatio), 16) end
 			local gauge = _EntityService:GetEntityByPath(base .. "BossWarn/Gauge")
 			if isvalid(gauge) then
 				local gs = mech.GaugeRatio >= 0
 				if gauge.Enable ~= gs then gauge:SetEnable(gs) end
-				if gs then gauge.UITransformComponent.RectSize = Vector2(math.max(1, 580 * mech.GaugeRatio), 8) end
+				-- 원본 fatalGauge(노랑→빨강)를 가로 Filled로 채운다
+				if gs then gauge.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, mech.GaugeRatio)) end
 			end
 		end
 		-- 방어 버튼: 쿨타임 원형 채움, 예고 중(아직 안 씀) 테두리 빛남, 쿨타임 중 비활성(입력 차단)
 		local btn = _EntityService:GetEntityByPath(base .. "GuardBtn")
 		if isvalid(btn) then
 			local ready = mech.GuardCd <= 0
+			-- 원본 buffIconCover 4상태: 쿨타임 중에는 비활성 그림 + 입력 차단 (공통 버튼 로직이 Enable도 함께 바꾼다)
+			if btn.ButtonComponent.Enable ~= ready then _UIButtonLogic:SetDisabled(btn, not ready) end
 			if btn.ButtonComponent.Enable ~= ready then btn.ButtonComponent.Enable = ready end
 			local cd = _EntityService:GetEntityByPath(base .. "GuardBtn/Cd")
 			if isvalid(cd) then cd.SpriteGUIRendererComponent.FillAmount = ready and 0 or math.min(1, mech.GuardCd / math.max(1, mech.GuardCdMax)) end
@@ -460,6 +598,9 @@ script BattleHUDLogic extends Logic
 		self.procText.Entity.UITransformComponent.anchoredPosition = self:ToUI(screenPos)
 		local c = self.procText.FontColor
 		self.procText.FontColor = Color(c.r, c.g, c.b, math.min(1, t / 0.3))
+		-- 원본 알림 띠 바탕도 글자와 함께 사라진다
+		local spr = self.procText.Entity.SpriteGUIRendererComponent
+		if isvalid(spr) then spr.Color = Color(1, 1, 1, 0.9 * math.min(1, t / 0.3)) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -626,13 +767,14 @@ script BattleHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void UpdateQueueBars(Entity map, Entity front)
-		-- 맨 앞이 아닌 웨이브 몬스터마다 작은 체력바 (맨 앞 체력바를 복제해 재사용). 체력은 몬스터의 동기화 값.
+		-- 전투 개편(칸 없애기): 일반 몬스터마다 머리 위 얇은 체력바 (단일 대상 포함, 체력바를 복제해 재사용). 체력은 몬스터의 동기화 값.
+		-- 정예·보스(BigBar)는 상단 큰 체력바만 쓴다.
 		if self._T.qbars == nil then self._T.qbars = {} end
 		local mons = {}
 		if isvalid(map) then
 			local comps = map:GetChildComponentsByTypeName("script.TowerMonster", false)
 			for _, tm in ipairs(comps or {}) do
-				if isvalid(tm) and tm.Entity ~= front and tm.IsQueued and not tm.IsDead and tm.MaxHp > 0 then table.insert(mons, tm) end
+				if isvalid(tm) and not tm.IsDead and tm.MaxHp > 0 and not tm.BigBar then table.insert(mons, tm) end
 			end
 		end
 		local src = isvalid(self.monsterHpRoot) and self.monsterHpRoot.Entity or nil
@@ -711,21 +853,49 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method Component BigBarMonster(Entity monster)
+		-- 전투 개편(칸 없애기): 상단 큰 체력바를 쓸 정예·보스 몬스터 (단일 대상이면 그 몬스터 우선). 없으면 nil.
+		if isvalid(monster) then
+			local fc = monster:GetComponent("script.TowerMonster")
+			if fc ~= nil and fc.BigBar and not fc.IsDead and fc.MaxHp > 0 then return fc end
+		end
+		local player = _UserService.LocalPlayer
+		local map = isvalid(player) and player.CurrentMap or nil
+		if not isvalid(map) then return nil end
+		for _, tm in ipairs(map:GetChildComponentsByTypeName("script.TowerMonster", false) or {}) do
+			if isvalid(tm) and tm.BigBar and not tm.IsDead and tm.MaxHp > 0 then return tm end
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
 	method void UpdateBossBar(Component mgr, Entity monster)
-		-- 상단 보스 게이지: 맨 앞 몬스터가 보스이고 전투 중일 때만.
+		-- 상단 큰 체력바: 정예·보스 몬스터가 나와 있고 전투 중일 때만 (전투 개편: 일반 몬스터는 머리 위 얇은 바).
 		local root = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar")
 		if not isvalid(root) then return end
-		local show = mgr ~= nil and mgr.MonsterBoss and isvalid(monster) and (mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR")
+		local big = nil
+		if mgr ~= nil and (mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR") then big = self:BigBarMonster(monster) end
+		local show = big ~= nil
 		if root.Enable ~= show then root:SetEnable(show) end
 		if not show then return end
-		local ratio = 0
-		if mgr.MonsterMaxHp > 0 then ratio = math.max(0, math.min(1, mgr.MonsterHp / mgr.MonsterMaxHp)) end
+		if self._T.bigBarLog ~= big.Entity.Name then
+			self._T.bigBarLog = big.Entity.Name
+			log("[VRF] nocell big bar " .. big.Entity.Name .. " label=" .. big.BarLabel .. " hp=" .. tostring(math.ceil(big.Hp)) .. "/" .. tostring(math.ceil(big.MaxHp)))
+		end
+		local ratio = math.max(0, math.min(1, big.Hp / big.MaxHp))
 		local fill = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Fill")
-		if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(880 * ratio, 22) end
+		-- 원본 HP 게이지(좌우 2px Sliced): 홈 안쪽 기준점에서 폭만 줄인다. 4px 미만은 양끝 조각이 겹치므로 숨김
+		if isvalid(fill) then
+			local w = self.BossBarWidth * ratio
+			local on = w >= 4
+			if fill.Enable ~= on then fill:SetEnable(on) end
+			if on then fill.UITransformComponent.RectSize = Vector2(w, 13) end
+		end
+		self:UpdateBossPortrait(mgr, big.BarLabel)
 		local name = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Name")
-		if isvalid(name) and name.TextGUIRendererComponent.Text ~= mgr.MonsterLabel then name.TextGUIRendererComponent.Text = mgr.MonsterLabel end
+		if isvalid(name) and name.TextGUIRendererComponent.Text ~= big.BarLabel then name.TextGUIRendererComponent.Text = big.BarLabel end
 		local hp = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/HpText")
-		if isvalid(hp) then hp.TextGUIRendererComponent.Text = tostring(math.ceil(mgr.MonsterHp)) .. " / " .. tostring(math.ceil(mgr.MonsterMaxHp)) end
+		if isvalid(hp) then hp.TextGUIRendererComponent.Text = tostring(math.ceil(big.Hp)) .. " / " .. tostring(math.ceil(big.MaxHp)) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -763,6 +933,7 @@ script BattleHUDLogic extends Logic
 			if isvalid(self.monsterTagRoot) then self.monsterTagRoot.Entity:SetEnable(false) end
 			self:UpdateBossBar(nil, nil)
 			self:UpdateBossHud(nil, nil)
+			self:UpdateBossWarning(nil, 0)
 			for _, qb in ipairs(self._T.qbars or {}) do
 				if isvalid(qb) and qb.Enable then qb:SetEnable(false) end
 			end
@@ -778,7 +949,8 @@ script BattleHUDLogic extends Logic
 			return
 		end
 
-		if isvalid(self.floorText) and self.floorText.Text ~= mgr.FloorTitle then self.floorText.Text = mgr.FloorTitle end
+		self:UpdateFloorTitle(mgr)
+		self:UpdateBossWarning(mgr, delta)
 		self:UpdateSymbolBanner(mgr, delta)
 		-- 카드·거래 화면이 떠 있을 때는 층 이름을 숨겨 팝업 제목과 겹치지 않게
 		if isvalid(self.floorText) then
@@ -798,9 +970,10 @@ script BattleHUDLogic extends Logic
 		local monster = nil
 		if mgr.MonsterName ~= "" then monster = map:GetChildByName(mgr.MonsterName) end
 		-- 보스는 머리 위 막대·이름표 대신 상단 보스 게이지, 정예는 몬스터에 붙은 붉은 이름표가 있으므로 발밑 이름표를 숨긴다
-		local barTarget = monster
+		-- 전투 개편(칸 없애기): 대상 몬스터도 다른 일반 몬스터와 같은 얇은 바(UpdateQueueBars)를 쓰므로 큰 대상 막대는 끈다
+		local barTarget = nil
 		local tagTarget = monster
-		if mgr.MonsterBoss then barTarget = nil tagTarget = nil end
+		if mgr.MonsterBoss then tagTarget = nil end
 		if mgr.MonsterElite then tagTarget = nil end
 		self:PlaceMonsterBar(barTarget, mgr.MonsterHp, mgr.MonsterMaxHp)
 		self:PlaceNameTag(tagTarget, mgr.MonsterLabel, mgr.MonsterElite)
@@ -910,12 +1083,15 @@ script BattleHUDLogic extends Logic
 			if isvalid(e) and e.TextGUIRendererComponent.Text ~= txt then e.TextGUIRendererComponent.Text = txt end
 		end
 		local function setBar(path, ratio, full)
+			-- 원본 게이지(좌우 2px Sliced)는 홈 안쪽 왼쪽 기준점에서 폭만 줄인다. 4px 미만이면 양끝 조각이 겹쳐 튀므로 숨긴다.
 			local e = get(path)
 			if not isvalid(e) then return end
 			local r = math.max(0, math.min(1, ratio))
 			local size = e.UITransformComponent.RectSize
-			local w = full * r
-			if math.abs(size.x - w) > 0.5 then e.UITransformComponent.RectSize = Vector2(w, size.y) end
+			local w = math.floor(full * r + 0.5)
+			local on = w >= 4
+			if e.Enable ~= on then e:SetEnable(on) end
+			if on and math.abs(size.x - w) > 0.5 then e.UITransformComponent.RectSize = Vector2(w, size.y) end
 		end
 		if self._T.mateIcons == nil then
 			self._T.mateIcons = {}
@@ -943,25 +1119,38 @@ script BattleHUDLogic extends Logic
 			end
 		end
 		if lv <= 0 then lv = mgr.Level end
-		setText("Job", tostring(k) .. "  " .. label .. "  Lv." .. tostring(lv))
-		setBar("HpFill", hp / math.max(1, maxHp), 176)
+		-- 원본 교체: 카드 이름 줄은 "직업 Lv.n"만 (구성원 번호는 카드 위치로 구분)
+		setText("Job", label .. "  Lv." .. tostring(lv))
+		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
-		setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), 176)
-		local state = ""
-		if down then
-			state = "<color=#E5484D>쓰러짐</color>"
-		elseif cc.JobId == "Hero" then
-			state = "콤보 " .. tostring(cc.Combo)
+		setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), self.MemberBarWidth)
+		-- 자원 줄: 글자 대신 원본 칸(skillGauge, 10칸 이하) 또는 원본 보라 게이지(그 이상·에너지). 정확한 수치는 툴팁.
+		local resName, resCur, resMax = "", 0, 0
+		if cc.JobId == "Hero" then
+			resName = "콤보"
+			resCur = cc.Combo or 0
+			resMax = resCur > 10 and 15 or 10
 		elseif cc.JobId == "Bishop" then
-			state = "성수 " .. tostring(cc.HolyWater) .. "/" .. tostring(cc.HolyMaxNow)
+			resName = "성수"
+			resCur = cc.HolyWater or 0
+			resMax = cc.HolyMaxNow or 0
 		elseif cc.JobId == "NightLord" then
-			state = "표식 " .. tostring(cc.Res) .. "/" .. tostring(cc.ResMax)
+			resName = "표식"
+			resCur = cc.Res or 0
+			resMax = cc.ResMax or 0
 		elseif cc.JobId == "Bowmaster" then
-			state = "화살 " .. tostring(cc.Res) .. "/" .. tostring(cc.ResMax)
+			resName = "화살"
+			resCur = cc.Res or 0
+			resMax = cc.ResMax or 0
 		elseif cc.JobId == "Viper" then
-			state = "에너지 " .. tostring(cc.Res)
+			resName = "에너지"
+			resCur = cc.Res or 0
+			resMax = 100
 		end
-		setText("State", state)
+		self._T.resTips = self._T.resTips or {}
+		self._T.resTips[k] = resName ~= "" and { title = resName, body = tostring(resCur) .. " / " .. tostring(resMax) } or nil
+		setText("State", down and "<color=#E5484D>쓰러짐</color>" or "")
+		self:UpdateResRow(base, (not down) and resName ~= "" and resMax > 0, resCur, resMax, cc.JobId == "Viper")
 		local list = {}
 		for entry in string.gmatch(cc.SlotInfo or "", "[^|]+") do
 			local id, left, max, lvRaw = string.match(entry, "^([^:]+):([^:]+):([^:]+):?([^:]*)$")
@@ -999,10 +1188,20 @@ script BattleHUDLogic extends Logic
 				ratio = info.left / info.max
 				cdText = tostring(math.ceil(info.left))
 			end
+			-- 원본 잠김(빈 칸 = 아직 없는 스킬) / 궁극기 게이지가 가득 찬 칸 = 파란 선택 발광(원본 quickSlot selected, 파랑 수정)
+			local lock = get(slot .. "/Lock")
+			if isvalid(lock) and lock.Enable ~= (info == nil) then lock:SetEnable(info == nil) end
+			local glow = get(slot .. "/Glow")
+			local ultFull = info ~= nil and info.ult and info.max > 0 and info.left <= 0
+			if isvalid(glow) and glow.Enable ~= ultFull then
+				glow:SetEnable(ultFull)
+				log("[VRF] ult glow member=" .. tostring(k) .. " slot=" .. tostring(i) .. " on=" .. tostring(ultFull))
+			end
 			local cd = get(slot .. "/Cd")
 			if isvalid(cd) then
 				local box = get(slot)
-				local full = isvalid(box) and box.UITransformComponent.RectSize.x or 72
+				-- 원본 덮개(cover)는 칸 테두리(2px) 안쪽에만: 폭 = 칸 − 4, 아래 기준 y −20
+				local full = (isvalid(box) and box.UITransformComponent.RectSize.x or 44) - 4
 				local h = full * ratio
 				local sz = cd.UITransformComponent.RectSize
 				if math.abs(sz.y - h) > 0.5 or math.abs(sz.x - full) > 0.5 then cd.UITransformComponent.RectSize = Vector2(full, h) end
@@ -1011,6 +1210,65 @@ script BattleHUDLogic extends Logic
 			local lvText = ""
 			if info ~= nil and info.lv > 0 then lvText = "Lv." .. tostring(info.lv) end
 			setText(slot .. "/Lv", lvText)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateResRow(string base, boolean show, integer cur, integer maxVal, boolean energy)
+		-- 구성원 자원 줄: 최대 10 이하는 원본 칸(skillGauge 0 + gauge)을 폭 168 안에 같은 간격(2px)으로 나눠 그리고,
+		-- 그 이상이거나 에너지면 원본 보라 게이지(df layer_2)를 칸 테두리 안쪽(좌우·위아래 1px)에 채운다.
+		local row = _EntityService:GetEntityByPath(base .. "/Res")
+		if not isvalid(row) then return end
+		if row.Enable ~= show then row:SetEnable(show) end
+		if not show then return end
+		local useBar = energy or maxVal > 10
+		local bar = _EntityService:GetEntityByPath(base .. "/Res/Bar")
+		if isvalid(bar) and bar.Enable ~= useBar then bar:SetEnable(useBar) end
+		local key = (useBar and "B" or "C") .. tostring(maxVal) .. ":" .. tostring(cur)
+		if self._T.resKey == nil then self._T.resKey = {} end
+		if self._T.resKey[base] == key then return end
+		self._T.resKey[base] = key
+		local total = 168
+		if useBar then
+			for i = 1, 10 do
+				local c = _EntityService:GetEntityByPath(base .. "/Res/C" .. tostring(i))
+				if isvalid(c) and c.Enable then c:SetEnable(false) end
+			end
+			local f = _EntityService:GetEntityByPath(base .. "/Res/Bar/F")
+			if isvalid(f) then
+				local w = math.floor((total - 2) * math.max(0, math.min(1, cur / math.max(1, maxVal))) + 0.5)
+				local on = w >= 4
+				if f.Enable ~= on then f:SetEnable(on) end
+				if on then f.UITransformComponent.RectSize = Vector2(w, 8) end
+			end
+			local num = _EntityService:GetEntityByPath(base .. "/Res/Bar/Num")
+			if isvalid(num) then
+				local txt = energy and tostring(cur) or ""
+				if num.TextGUIRendererComponent.Text ~= txt then num.TextGUIRendererComponent.Text = txt end
+			end
+			return
+		end
+		local n = math.max(1, math.min(10, maxVal))
+		local gap = 2
+		local w = math.floor((total - gap * (n - 1)) / n)
+		local used = w * n + gap * (n - 1)
+		local left = -math.floor(total / 2) + math.floor((total - used) / 2)
+		for i = 1, 10 do
+			local c = _EntityService:GetEntityByPath(base .. "/Res/C" .. tostring(i))
+			if isvalid(c) then
+				local on = i <= n
+				if c.Enable ~= on then c:SetEnable(on) end
+				if on then
+					c.UITransformComponent.anchoredPosition = Vector2(left + (w + gap) * (i - 1), 0)
+					c.UITransformComponent.RectSize = Vector2(w, 6)
+					local f = c:GetChildByName("F")
+					if isvalid(f) then
+						local filled = i <= cur
+						if f.Enable ~= filled then f:SetEnable(filled) end
+						f.UITransformComponent.RectSize = Vector2(w - 2, 4)
+					end
+				end
+			end
 		end
 	end
 
@@ -1045,6 +1303,12 @@ script BattleHUDLogic extends Logic
 		if mgr.Companion2MaxHp > 0 and mgr.Companion2Down then table.insert(downs, "3번") end
 		if #downs > 0 then status = "<color=#FF7070>구성원 " .. table.concat(downs, "·") .. " 쓰러짐 (웨이브를 끝내면 일어남)</color>   " .. status end
 		setText("Status", status)
+		-- 원본 알림 띠(layer_noticeMsg)는 글자가 있을 때만
+		local se = _EntityService:GetEntityByPath("/ui/BattleHUD/HeroRes/Status")
+		if isvalid(se) then
+			local a = (status ~= nil and status ~= "") and 0.9 or 0
+			if math.abs(se.SpriteGUIRendererComponent.Color.a - a) > 0.01 then se.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a) end
+		end
 	end
 
 end

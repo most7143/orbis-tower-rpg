@@ -3,6 +3,7 @@ script RegionSelectLogic extends Logic
 
 	-- 지역 선택 화면 (LobbyUI Root/RegionSelect). 왼쪽 지역 목록(10층 구역 단위, 구역 넘김 ◀▶), 오른쪽 상세(몬스터·별 미션·보상), 아래 구간 보상, 입장(아래 에너지 한 줄), 오른쪽 위 X 닫기.
 	-- 선택만으로는 입장·에너지 소모가 없고 입장 버튼으로만 들어간다. 별·구간 수령 판정은 서버(PlayerEngrave)가 한다.
+	-- 3-B(2026-11-27): 줄·상자 칸 상태 그림을 공통 키트(row_* · slot_*)로 교체.
 	property string Base = "/ui/LobbyUI/Root/RegionSelect"
 	property number RowH = 48
 	property integer Slots = 10
@@ -11,22 +12,22 @@ script RegionSelectLogic extends Logic
 	property string SectionThresholds = "10|20|30"
 	property number StarTimeLimit = 600
 	-- 행 이미지 (기본·호버·누름·선택·선택 호버·선택 누름·비활성)
-	property string RowNormal = "a88cfe62e8e64c39bf14d682a77ef4a0"
-	property string RowHighlight = "e9f1678141ff4a57bf17d5cf52e0a27b"
-	property string RowPressed = "1ee26fe6cab54961b986f0c552838954"
-	property string RowSelected = "1e130afe90a842028aed70edadbfb9f1"
-	property string RowSelectedHighlight = "9c050999cae047ffb4181315d7f321af"
-	property string RowSelectedPressed = "0049a1c1e17e4ac29de951a509838cd4"
+	property string RowNormal = "30594a44bc494ed8bfc23af64dda9cc4"
+	property string RowHighlight = "70605ef871c44579afb2e7ef017657b9"
+	property string RowPressed = "5728ae7dae8f4cf0ac37fc0351e0f457"
+	property string RowSelected = "07a11ddb4e7f4de183012f1b3de02363"
+	property string RowSelectedHighlight = "07a11ddb4e7f4de183012f1b3de02363"
+	property string RowSelectedPressed = "07a11ddb4e7f4de183012f1b3de02363"
 	property string StarFilled = "7663f83992d3407483d59312eb12c578"
 	property string StarEmpty = "6e623646e78e4e208563425b937b5dda"
 	property string IconCheck = "f7edc578e4b84a40acac3264a277a3c9"
 	property string IconCheckSelected = "c31d3b5b5d5d4c868a6889c537fbfba8"
-	property string IconLock = "f190dca8fa0c4209b38eee869bd5e4ea"
+	property string IconLock = "3f96e5eb162048c98f7d16d129817d60"
 	property string ChestClaimed = "88bbe8bb3d9e4116868796ba3b2e34d8"
 	property string ChestLocked = "1cc85aefbfdb4f07b2b9d4da3e3a4fd2"
 	property string ChestReward = "7269636979ec41ebaf1828601e572c30"
-	property string CompactNormal = "a88cfe62e8e64c39bf14d682a77ef4a0"
-	property string CompactDisabled = "d262f8e8502e4b7b88f381a9b7a4e4fb"
+	property string CompactNormal = "530fe3f3426d4dac956ce77e4a3fa17f"
+	property string CompactDisabled = "efc2bf1172f54fabb6bb64a094ea8d7b"
 	-- 결과 화면 '지역 선택으로'에서 로비에 도착하면 이 층을 골라 연다 (0 = 없음)
 	property integer PendingOpenFloor = 0
 	-- 보스 개편 B7: 결과 화면에서 보스전으로 돌아오면 보스 탭으로 연다
@@ -551,16 +552,20 @@ script RegionSelectLogic extends Logic
 			if isvalid(btn) then
 				btn.ButtonComponent.Enable = ready and not self._T.claiming
 				btn.SpriteGUIRendererComponent.ImageRUID = DataRef(ready and self.CompactNormal or self.CompactDisabled)
+				-- 받을 수 있는 구간 상자: 키트 fx_notify 알림 펄스
+				local fx = btn:GetChildByName("FxNotify")
+				if isvalid(fx) and fx.Enable ~= ready then _MainPanelLogic:UiNotify(fx, ready) end
 			end
 			self:SetText(p .. "/sectionChestThreshold" .. tostring(i), tostring(need), nil)
 			self:SetImage(p .. "/sectionChestIcon" .. tostring(i), got and self.ChestClaimed or (ready and self.ChestReward or self.ChestLocked))
 			self:SetImage(p .. "/sectionChestStatus" .. tostring(i), got and self.IconCheck or (ready and "" or self.IconLock))
 		end
-		-- 입장 버튼: 잠김·에너지 부족·요청 중이면 비활성
+		-- 입장 버튼: 잠김·불러오는 중·요청 중이면 비활성. 에너지 부족은 누르면 다이아 에너지 구매 창이 열린다 (Enter)
 		local eng = self:Engrave()
 		local canPay = eng ~= nil and eng.Loaded and eng.EnergyLoaded and eng.Energy >= eng.EnergyCost
+		local ready = eng ~= nil and eng.Loaded and eng.EnergyLoaded
 		local enter = self:E("enter")
-		if isvalid(enter) then enter.ButtonComponent.Enable = not locked and canPay and not self._T.entering end
+		if isvalid(enter) then enter.ButtonComponent.Enable = not locked and ready and not self._T.entering end
 		local label = "입장"
 		if locked then label = "잠긴 지역" elseif eng ~= nil and eng.EnergyLoaded and not canPay then label = "에너지 부족" end
 		local textColor = (not locked and canPay) and Color(1, 0.957, 0.843, 1) or Color(0.42, 0.46, 0.51, 1)
@@ -628,7 +633,11 @@ script RegionSelectLogic extends Logic
 		if n > self:Unlocked() or self._T.entering then return end
 		local eng = self:Engrave()
 		if eng == nil or not eng.Loaded or not eng.EnergyLoaded then self:Hint("입장 에너지를 불러오는 중입니다") return end
-		if eng.Energy < eng.EnergyCost then self:Hint("입장 에너지가 부족합니다") return end
+		if eng.Energy < eng.EnergyCost then
+			_EnergyShopUILogic:Open()
+			log("[VRF] region enter energy short -> energy shop open")
+			return
+		end
 		local player = _UserService.LocalPlayer
 		if not isvalid(player) or not isvalid(player.CurrentMap) then return end
 		local lobby = player.CurrentMap:GetComponent("script.LobbyManager")

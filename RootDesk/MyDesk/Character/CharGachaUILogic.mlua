@@ -11,8 +11,10 @@ script CharGachaUILogic extends Logic
 	property number MsgDuration = 2.5
 	property Color TextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SubColor = Color(0.36, 0.40, 0.46, 1)
-	property Color GoodColor = Color(0.20, 0.48, 0.12, 1)
-	property Color BadColor = Color(0.78, 0.20, 0.20, 1)
+	property Color GoodColor = Color(0.204, 0.498, 0.141, 1)
+	property Color BadColor = Color(0.851, 0.271, 0.271, 1)
+	-- 결과 칸 등급 테두리(키트 grade_rare/epic/unique/legendary). 뽑기 등급 2~5 → 레어~레전더리, 1(경험의 서 1권)은 테두리 없음
+	property string GradeRingRUIDs = "0aacf0c90bbd46b4834d47782713f48b,01282a12c74443fba53c9d30aeee6154,e04b1be31b934305bf220a3074e3ecf4,d344afeb7a5746d99bb144c2bedec5b3"
 	property Color PointColor = Color(0.15, 0.45, 0.75, 1)
 
 	@HideFromInspector
@@ -256,6 +258,29 @@ script CharGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void Fx(string rel, string key)
+		-- 키트 이펙트 노드 재생 (공통 연출 _MainPanelLogic, 가이드 §4).
+		local e = self:E(rel)
+		if isvalid(e) then _MainPanelLogic:UiFx(e, key) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GradeFx(string rel, integer grade)
+		-- 결과 칸 등급 연출: 등급 테두리 + 공개 이펙트(3 에픽 · 4 유니크 · 5 레전더리, 그 아래는 일반 획득 fx_get).
+		local ring = self:E(rel .. "/Ring")
+		local rings = {}
+		for id in string.gmatch(self.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
+		local rid = rings[grade - 1]
+		if isvalid(ring) then
+			if rid ~= nil then ring.SpriteGUIRendererComponent.ImageRUID = DataRef(rid) end
+			if ring.Enable ~= (rid ~= nil) then ring:SetEnable(rid ~= nil) end
+		end
+		local key = "fx_get"
+		if grade >= 5 then key = "fx_reveal_legendary" elseif grade == 4 then key = "fx_reveal_unique" elseif grade == 3 then key = "fx_reveal_epic" end
+		if key == "fx_get" then self:Fx(rel .. "/FxGet", key) else self:Fx(rel .. "/FxReveal", key) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetIcon(string rel, string ruid)
 		-- 아이콘 이미지 (직업 초상: 칸 안에서 비율 유지·가운데).
 		local e = self:E(rel)
@@ -434,6 +459,10 @@ script CharGachaUILogic extends Logic
 			self:SetText(rel .. "/Label", label, color)
 			self:SetText(rel .. "/Name", name, self.TextColor)
 		end
+		local grade = 1
+		if row ~= nil then grade = math.floor(tonumber(row.grade) or 1) end
+		self:SetShown(rel, true)
+		self:GradeFx(rel, grade)
 		if kind == "U" then
 			self:SetText(rel .. "/Tag", "해금!", self.GoodColor)
 		elseif kind == "X" then
@@ -451,6 +480,7 @@ script CharGachaUILogic extends Logic
 		-- 1회·10회 뽑기 요청.
 		local roster = self:Roster()
 		if roster == nil or self:IsBusy() then return end
+		if count == 1 then self:Fx("Result/BtnOne/FxExec", "fx_execute") else self:Fx("Result/BtnTen/FxExec", "fx_execute") end
 		roster:RequestGachaDraw(count)
 		self._T.pendingAt = self._T.clock
 		log("[VRF] chargacha request draw " .. tostring(count))
@@ -567,6 +597,7 @@ script CharGachaUILogic extends Logic
 		self:SetShown("Modal", true)
 		self:SetShown("Modal/Exchange", false)
 		self:SetShown("Modal/Rate", true)
+		_MainPanelLogic:PopupOpen(self:E("Modal/Rate"))
 		log("[VRF] chargacha rates banner=" .. roster.GachaBanner)
 	end
 
@@ -598,6 +629,7 @@ script CharGachaUILogic extends Logic
 		self:SetShown("Modal", true)
 		self:SetShown("Modal/Rate", false)
 		self:SetShown("Modal/Exchange", true)
+		_MainPanelLogic:PopupOpen(self:E("Modal/Exchange"))
 		self:RefreshExchange(roster)
 		log("[VRF] chargacha exchange open sel=" .. sel)
 	end
@@ -634,6 +666,8 @@ script CharGachaUILogic extends Logic
 					self:SetText(rel .. "/Sub", "전용 카드 " .. tostring(cards[j.id] or 0) .. "장", nil)
 				end
 				_UIButtonLogic:SetSelected(self:E(rel), j.id == self._T.exSel)
+				local sel = self:E(rel .. "/Sel")
+				if isvalid(sel) then _MainPanelLogic:UiPulse(sel, j.id == self._T.exSel) end
 			end
 		end
 		local sj = self:JobById(self._T.exSel)

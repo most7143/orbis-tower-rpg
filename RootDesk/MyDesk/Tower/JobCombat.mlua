@@ -120,6 +120,12 @@ script JobCombat extends Component
 					-- 전투 개편 B: 원본 사거리 칸·적중 흔들기 px·무작위 회전·발사체 그림(ball/shootobj, "default" = 직업 기본 발사체)
 					rangeCells = math.floor(tonumber(at:GetCell(i, "RangeCells")) or 0), hitJitter = tonumber(at:GetCell(i, "HitJitterPx")) or 0,
 					hitAngle = (tonumber(at:GetCell(i, "HitAngle")) or 0) == 1, ballClip = at:GetCell(i, "BallClip") or "" }
+				-- 2026-11-29 광역 판정: 원본 공격 범위 상자(앞·뒤 px, 시전 캐릭터 발밑 기준)와 원본 최대 대상 수. 범위가 있는 광역 스킬은 대상 수 = max(Targets, MobCount)
+				local aa = acts[at:GetCell(i, "SkillId")]
+				aa.hitFront = tonumber(at:GetCell(i, "HitFrontPx")) or 0
+				aa.hitBack = tonumber(at:GetCell(i, "HitBackPx")) or 0
+				aa.mobCount = math.floor(tonumber(at:GetCell(i, "MobCount")) or 0)
+				if aa.hitFront > 0 and aa.mobCount > 1 and aa.targets > 1 then aa.targets = math.max(aa.targets, aa.mobCount) end
 			end
 		end
 		local js = _DataService:GetTable("JobSkillTable")
@@ -694,6 +700,8 @@ script JobCombat extends Component
 			end
 		end
 		-- 콘센트레이션: 범위 공격 대상 +1 (돌파 3: +2)
+		-- 2026-11-29 광역 판정: 직업 표·돌파가 정한 대상 수보다 원본 최대 대상 수(MobCount, 원본 범위가 있는 광역 스킬만)가 크면 원본 값
+		if p.targets ~= nil and p.targets > 1 and (sk.a.hitFront or 0) > 0 and (sk.a.mobCount or 0) > p.targets then p.targets = sk.a.mobCount end
 		if p.targets ~= nil and p.targets > 1 and self:On("A11") then p.targets = p.targets + (self._T.concTargets or 1) end
 		return p
 	end
@@ -724,6 +732,22 @@ script JobCombat extends Component
 	method number ManaCost(table sk)
 		-- 마나 비용 (돌파 반영).
 		return math.ceil(self:Params(sk).mana or 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PrimeCooldowns()
+		-- 2026-11-30 사용자 확정: 판에 들어가면 스킬 쿨타임부터 돈다 (입장 직후 바로 시전하지 않게).
+		-- 장착한 직접 시전(Skill)·쿨마다 자동(Cooldown) 스킬의 쿨타임을 가득 채운다. 궁극기·패시브·발동형은 그대로.
+		if self._T.cd == nil then self._T.cd = {} end
+		local n = 0
+		for _, id in ipairs(self._T.equip or {}) do
+			local sk = (self._T.skills or {})[id]
+			if sk ~= nil and (sk.trigger == "Skill" or sk.trigger == "Cooldown") then
+				self._T.cd[id] = self:Cooldown(sk)
+				n = n + 1
+			end
+		end
+		log("[VRF] prime cooldowns " .. tostring(self.Entity.Name) .. " n=" .. tostring(n))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1005,8 +1029,9 @@ script JobCombat extends Component
 		local n = t4 and 3 or 2
 		local pct = t4 and 130 or 100
 		local list = { e }
-		-- 전투 개편 B2: 표식을 터뜨린 스킬의 칸(RangeCells) 안 몬스터만 (써든레이드 2칸이 3칸까지 맞던 문제)
-		for _, x in ipairs(mgr:SplashTargetsIn(n - 1, self._T.lastCells or 0)) do table.insert(list, x) end
+		-- 2026-11-29: 표식을 터뜨린 스킬의 원본 공격 범위 상자 안 몬스터만 (원본 범위 없으면 화면 안)
+		local box = self._T.lastBox or {}
+		for _, x in ipairs(mgr:AoeTargets(self.Entity, n - 1, box.front or 0, box.back or 0)) do table.insert(list, x) end
 		for k = 1, n do
 			local s = self:Strike("", pct, 0)
 			local tgt = list[((k - 1) % #list) + 1]
@@ -1212,6 +1237,7 @@ script JobCombat extends Component
 			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = p.targets or 1,
 			actionFrames = a.actionFrames, actionTime = a.actionTime * p.actionMul * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
 			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(string.match(a.ballClip or "", "^([^;]*)") or ""),
+			hitFront = a.hitFront or 0, hitBack = a.hitBack or 0,
 			-- BallClip "몸통;적중;끝" (원본 shootobj b1·c1·e1)
 			ballHitFx = string.match(a.ballClip or "", "^[^;]*;([^;]*)") or "", ballEndFx = string.match(a.ballClip or "", "^[^;]*;[^;]*;([^;]*)") or "" }
 		-- 스킬 V2: 원본에서 뽑은 타격 시각(서버가 직접 타격)·타 간격·시전 연출 시간표 (공격 속도 배율을 같이 곱함)
@@ -1344,7 +1370,7 @@ script JobCombat extends Component
 		if p.recast > 0 and _UtilLogic:RandomDouble() * 100 < p.recast then r.recast = true end
 		if sk.id == "N01" and self:Flag("N01", "jackpot") and _UtilLogic:RandomDouble() < 0.07 then r.jackpot = true end
 		r.total = total
-		log("[VRF] jobcombat cast " .. sk.id .. " hits=" .. tostring(#r.hitDmg) .. " dmg1=" .. tostring(r.hitDmg[1] or 0) .. " res=" .. tostring(self.Res) .. " mana=" .. tostring(math.floor(self.Mana)))
+		log("[VRF] jobcombat cast " .. sk.id .. " hits=" .. tostring(#r.hitDmg) .. " tg=" .. tostring(r.targets) .. " front=" .. tostring(r.hitFront) .. " dmg1=" .. tostring(r.hitDmg[1] or 0) .. " res=" .. tostring(self.Res) .. " mana=" .. tostring(math.floor(self.Mana)))
 		return r
 	end
 
@@ -1626,7 +1652,7 @@ script JobCombat extends Component
 			return
 		end
 		-- 전투 개편 B2: 이 시전의 칸 (표식 터뜨리기 등 추가타가 따름)
-		if not r.extra then self._T.lastCells = r.rangeCells or 0 end
+		if not r.extra then self._T.lastBox = { front = r.hitFront or 0, back = r.hitBack or 0 } end
 		if r.secretBook then
 			self:StartSecretBook(mgr, r.sk)
 			return
@@ -1832,10 +1858,18 @@ script JobCombat extends Component
 	method void ApplyHit(table r, Entity target, integer h)
 		-- 타격 h: 이펙트·소리·숫자·피해 후 맞은 몬스터마다 효과.
 		local mgr = self._T.mgr
-		if mgr == nil or mgr.RunState ~= "FIGHT" then return end
+		-- 2026-11-29 화면 맞춤: 처치 직후 대기(CLEAR)에도 광역 타격은 범위 안 다른 몬스터에게 그 순간 들어간다 (단일 대상은 아래에서 버림)
+		if mgr == nil or (mgr.RunState ~= "FIGHT" and mgr.RunState ~= "CLEAR") then return end
 		if not isvalid(target) or target ~= mgr:HeroMonster() then
+			-- 2026-11-27 수정: 남은 타격은 피해 구역(파티 최장 사거리) 안에 들어온 다음 몬스터에게만 (막 등장한 몬스터가 갑자기 죽던 문제)
 			target = mgr:HeroMonster()
-			if not isvalid(target) then return end
+			if not isvalid(target) or not mgr:InHitZone(target) then
+				-- 2026-11-29 광역 판정: 단일 대상이 아직 없으면(같은 공격의 기본 타격이 대상을 처치) 광역 스킬은
+				-- 원본 공격 범위 안(피해 구역 안)에서 가장 가까운 몬스터부터 친다. 단일 대상 스킬은 그대로 버린다.
+				target = nil
+				if (r.targets or 1) > 1 and not r.ballOne then target = mgr:AoeTargets(self.Entity, 1, r.hitFront or 0, r.hitBack or 0)[1] end
+				if not isvalid(target) then return end
+			end
 		end
 		local p = r.p or {}
 		local dmg = r.hitDmg[h] or 0
@@ -1851,8 +1885,8 @@ script JobCombat extends Component
 		-- 전투 개편: 이 타격의 스킬 (스킬 표 DmgType·Element)
 		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
 		-- 전투 개편 B: 스킬 사거리 칸·적중 흔들기·회전 (DealTo가 읽음), 발사체 적중이면 범위 없이 이 몬스터만
-		self._T.hitOpt = { cells = r.rangeCells or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
-		self._T.lastCells = r.rangeCells or 0
+		self._T.hitOpt = { front = r.hitFront or 0, back = r.hitBack or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
+		self._T.lastBox = { front = r.hitFront or 0, back = r.hitBack or 0 }
 		local tg = r.targets or 1
 		if r.ballOne then tg = 1 end
 		local list = self:DealTo(target, dmg, r.hitCrit[h] == true, fx, tg, ((h - 1) % 4) * self.HitNumGap)
@@ -1898,7 +1932,9 @@ script JobCombat extends Component
 		table.insert(list, target)
 		local opt = self._T.hitOpt or {}
 		if targets > 1 then
-			for _, e in ipairs(mgr:SplashTargetsIn(targets - 1, opt.cells or 0)) do table.insert(list, e) end
+			for _, e in ipairs(mgr:AoeTargets(self.Entity, targets, opt.front or 0, opt.back or 0)) do
+				if e ~= target and #list < targets then table.insert(list, e) end
+			end
 		end
 		local markPer = 1.2 + 0.2 * math.max(0, self.PassiveLv - 1)
 		for i, e in ipairs(list) do
@@ -2050,7 +2086,8 @@ script JobCombat extends Component
 	method void ApplyShowdown(Component mgr, table r, Entity target)
 		-- 스킬 V2 쇼다운 챌린지: 맞은 적(최대 6) 8초 공격력 −15%·받는 피해 +10%, 0.33초 뒤 어둠의 수리검 3개 × 40%×2.
 		local list = { target }
-		for _, e in ipairs(mgr:SplashTargets(math.max(0, (r.targets or 1) - 1))) do table.insert(list, e) end
+		-- 2026-11-29: 원본 공격 범위 상자 기준 (TowerRunManager.AoeTargets)
+		for _, e in ipairs(mgr:AoeTargets(self.Entity, math.max(0, (r.targets or 1) - 1), r.hitFront or 0, r.hitBack or 0)) do table.insert(list, e) end
 		for _, e in ipairs(list) do
 			local tm = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
 			if tm ~= nil and not tm.IsDead then
@@ -2172,10 +2209,11 @@ script JobCombat extends Component
 							local bclip = self:BallClipOf(sk.a.ballClip or "")
 							if bclip ~= "" and tpl ~= nil then
 								local br = { id = id, sk = sk, p = p, hitDmg = { hit.dmg }, hitCrit = { hit.crit }, fx = sk.a.fx, policy = "per_hit", hitSound = "", mobFx = "",
-									targets = tg, rangeCells = sk.a.rangeCells or 0, hitJitter = sk.a.hitJitter or 0, hitAngle = sk.a.hitAngle == true, ballClip = bclip, ballFrom = Vector2(0.3, 0.5) }
+									targets = tg, rangeCells = sk.a.rangeCells or 0, hitJitter = sk.a.hitJitter or 0, hitAngle = sk.a.hitAngle == true, ballClip = bclip, ballFrom = Vector2(0.3, 0.5),
+									hitFront = sk.a.hitFront or 0, hitBack = sk.a.hitBack or 0 }
 								tpl:LaunchBall(self, mgr, br, 1)
 							else
-								self._T.hitOpt = { cells = sk.a.rangeCells or 0, jitter = sk.a.hitJitter or 0, angle = sk.a.hitAngle == true }
+								self._T.hitOpt = { front = sk.a.hitFront or 0, back = sk.a.hitBack or 0, jitter = sk.a.hitJitter or 0, angle = sk.a.hitAngle == true }
 								local list = self:DealTo(tgt, hit.dmg, hit.crit, sk.a.fx, tg, 0.2 * hh)
 								self._T.hitOpt = nil
 								for _, e in ipairs(list) do self:ApplyEffects(p, e, false) end

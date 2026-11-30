@@ -110,7 +110,7 @@ script TowerRunManager extends Component
 	property number EliteChance = 50
 	property number MysteryChance = 25
 	property number DealChance = 10
-	property string ShopAfterStages = "3,6,9"
+	property string ShopAfterStages = "2,5"
 	-- 포탈까지 걷는 속도 (구성원 2·3번), 조작 캐릭터 걷기 속도
 	property number PortalWalkSpeed = 2.2
 	property number WalkInputSpeed = 1.2
@@ -307,10 +307,18 @@ script TowerRunManager extends Component
 	-- 스킬석 (판 안 재화, 사용자 확정 2026-11-21): 전투 스테이지 클리어 1개 + 처치 시 낮은 확률. 마법의 서에서 돌파 추가 획득.
 	@Sync
 	property integer SkillStone = 0
-	-- 마법의 서 사용 비용 (판 전체 공용, 쓸 때마다 +StoneCostStep)
+	-- (2026-11-29 폐지) 예전 마법의 서 판 전체 공용 비용. 키만 남기고 쓰지 않는다 — 리롤 비용은 BookReroll* 참고
 	@Sync
 	property integer StoneCost = 1
 	property integer StoneCostStart = 1
+	-- 마법의 서 리롤 비용 (사용자 확정 2026-11-29): 휴식 스테이지에 들어갈 때마다 BookRerollStart로 초기화, 리롤마다 +BookRerollStep (직업을 바꿔도 이어짐)
+	property integer BookRerollStart = 1
+	property integer BookRerollStep = 1
+	@Sync
+	property integer BookRerollCost = 1
+	-- 마법의 서 2단계(돌파 카드)에서 고른 직업 Id. 1단계(직업 선택)·그 밖에는 ""
+	@Sync
+	property string BookJob = ""
 	-- 층 클리어 시 탑의 열쇠 지급 확률(%) · 이번 판에 얻은 열쇠
 	property number KeyDropChance = 50
 	@Sync
@@ -493,7 +501,12 @@ script TowerRunManager extends Component
 	property number AttackCooldown = 3
 	property number CellWidth = 1.0
 	-- 피해 받는 구역: 몬스터 칸 1~HitZoneCells칸 안(경계 = HitZoneCells칸 바깥 반 칸). 이보다 멀면 무적 (2026-11-25 사용자 확정: 3칸)
+	-- 전투 개편(칸 없애기, Docs/Combat-NoCell-Plan.md): 실제 피해 구역 = 파티에서 가장 긴 캐릭터 사거리 칸 (HitZoneCells는 상한)
 	property number HitZoneCells = 3
+	-- 같은 사거리 몬스터가 서는 자리 흩어짐 폭 (칸 기준 위치에서 오른쪽으로 0~MonsterSpread, 겹쳐 서도 됨)
+	property number MonsterSpread = 0.4
+	-- 단일 대상 바꾸기: 다른 몬스터가 지금 대상보다 이만큼 더 가까우면 그 몬스터로 바꾼다
+	property number RetargetMargin = 0.3
 	-- 전투 개편 B: 발사체 공용 속도 (월드 단위/초, 12 = 초당 1200px). 원본에 탄속 값이 없어 모든 직업 공용
 	property number BallSpeed = 12
 	-- 스테이지 입장: 파티가 자리보다 EntryDist 왼쪽에서 걸어 들어와 자리를 잡은 뒤 몬스터가 나온다
@@ -585,7 +598,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method Entity HeroMonster()
-		-- 히어로 전투 로직용: 지금 싸우는 몬스터.
+		-- 히어로 전투 로직용: 단일 대상 = 가장 가까운 살아 있는 몬스터 (RetargetFocus가 매 0.2초 다시 고른다).
 		return self._T.monster
 	end
 
@@ -741,16 +754,21 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void PullQueued(integer n)
 		-- 끌어당김 (바이퍼): 가장 먼 줄 선 몬스터 n마리를 대기열 앞쪽으로 옮겨 가까운 자리로 걸어오게 한다.
+		-- 전투 개편(칸 없애기): 줄 순서가 없으므로 가장 멀리 선 몬스터 n마리를 자기 사거리 칸의 가장 가까운 자리(흩어짐 0)로 당긴다.
 		local q = self._T.queue or {}
 		if #q <= 1 or n <= 0 then return end
+		local list = {}
+		for _, e in ipairs(q) do
+			local mc = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+			if mc ~= nil and not mc.IsDead and mc.SlotJitter > 0 then table.insert(list, e) end
+		end
+		table.sort(list, function(a, b) return a.TransformComponent.WorldPosition.x > b.TransformComponent.WorldPosition.x end)
 		local moved = 0
-		for k = 1, n do
-			if #q <= 1 then break end
-			local last = table.remove(q, #q)
-			table.insert(q, 1, last)
+		for k = 1, math.min(n, #list) do
+			local mc = list[k]:GetComponent("script.TowerMonster")
+			mc.SlotJitter = 0
 			moved = moved + 1
 		end
-		self._T.queue = q
 		self:LayoutWave()
 		log("[VRF] pull queued n=" .. tostring(moved))
 	end
@@ -1543,6 +1561,8 @@ script TowerRunManager extends Component
 		self.ScrollBossMax = i("ScrollBossMax", self.ScrollBossMax)
 		self.ScrollStageShift = n("ScrollStageShift", self.ScrollStageShift)
 		self.SlotStatStep = n("SlotStatStep", self.SlotStatStep)
+		self.BookRerollStart = i("BookRerollStart", self.BookRerollStart)
+		self.BookRerollStep = i("BookRerollStep", self.BookRerollStep)
 		-- 전투 능력치 개편: 속성 배율·마법 방어 비율·빗나감 상한 (속성 선언 없이 _T.cm에 보관)
 		self._T.cm = { weak = n("ElemWeakMul", 1.5), resist = n("ElemResistMul", 0.5), immune = n("ElemImmuneMul", 0.1), magicDef = n("MagicDefRatio", 0.5),
 			missCap = n("MissCap", 60), evadeCap = n("PlayerEvadeCap", 50), missTotalCap = n("PlayerMissTotalCap", 75), magicNeverMiss = n("MagicNeverMiss", 1) == 1 }
@@ -1730,20 +1750,72 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method table SplashTargetsIn(integer n, integer cells)
-		-- 전투 개편 B: 스킬 사거리 칸(RangeCells) 안의 대기열 몬스터만 범위 대상 (0 이하 = 예전 SplashTargets와 같음). 피해 구역(3칸)이 항상 우선.
-		if cells == nil or cells <= 0 then return self:SplashTargets(n) end
+	method table AoeTargets(Entity caster, integer n, number frontPx, number backPx)
+		-- 2026-11-29 광역 판정 (세 전투 컴포넌트·발사체 공용): 시전한 캐릭터의 실제 x 기준 원본 공격 범위 상자
+		-- [x - 뒤/100, x + 앞/100] (원본은 왼쪽을 볼 때 값이라 오른쪽으로 뒤집음)에 몸 범위(MonBodyX)가 걸친 살아 있는 몬스터를
+		-- 가까운 순으로 n마리 (단일 대상 _T.monster 는 따로 맞으므로 뺀다). 피해 구역(화면, HitZoneX) 밖은 맞지 않는다.
+		-- 원본 범위가 없는 스킬(앞 거리 0)은 예전처럼 화면 안 가까운 순 (SplashTargets).
 		local list = {}
-		if n <= 0 then return list end
-		local reach = math.min(self.MonsterPos.x + self.CellWidth * (math.min(3, cells) - 0.5), self:HitZoneX())
+		if n == nil or n <= 0 then return list end
+		if frontPx == nil or frontPx <= 0 or not isvalid(caster) or caster.TransformComponent == nil then return self:SplashTargets(n) end
+		local cx = caster.TransformComponent.WorldPosition.x
+		local lo = cx - math.max(0, backPx or 0) / 100
+		local hi = cx + frontPx / 100
+		local zone = self:HitZoneX()
+		local focus = self._T.monster
 		local cands = {}
 		for _, q in ipairs(self._T.queue or {}) do
-			if isvalid(q) and q.TransformComponent ~= nil then
+			if isvalid(q) and q ~= focus and q.TransformComponent ~= nil then
 				local mc = q:GetComponent("script.TowerMonster")
-				if mc ~= nil and not mc.IsDead and q.TransformComponent.Position.x <= reach then table.insert(cands, q) end
+				if mc ~= nil and not mc.IsDead and q.TransformComponent.WorldPosition.x <= zone then
+					local bx = self:MonBodyX(q)
+					if bx.y >= lo and bx.x <= hi then table.insert(cands, q) end
+				end
 			end
 		end
-		table.sort(cands, function(a, b) return a.TransformComponent.Position.x < b.TransformComponent.Position.x end)
+		table.sort(cands, function(a, b) return a.TransformComponent.WorldPosition.x < b.TransformComponent.WorldPosition.x end)
+		for k = 1, math.min(n, #cands) do table.insert(list, cands[k]) end
+		-- 확인용 (발사체가 매 프레임 부르는 n=20 은 빼고, 개수 제한)
+		if n < 20 then self._T.aoeLogN = (self._T.aoeLogN or 0) + 1 end
+		if n < 20 and self._T.aoeLogN <= 40 then
+			local xs = {}
+			for _, e in ipairs(list) do table.insert(xs, string.format("%.2f", e.TransformComponent.WorldPosition.x)) end
+			log("[VRF] aoe box caster=" .. caster.Name .. " x=" .. string.format("%.2f", cx) .. " box=" .. string.format("%.2f", lo) .. "~" .. string.format("%.2f", hi)
+				.. " want=" .. tostring(n) .. " inBox=" .. tostring(#cands) .. " got=" .. tostring(#list) .. " xs=" .. table.concat(xs, ","))
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table AoeTargetsAt(number cx, integer n, number frontPx, number backPx, Entity skip)
+		-- 2026-11-29 화면 맞춤: 기준 x(cx)의 원본 범위 상자 [cx - 뒤/100, cx + 앞/100]에 몸이 걸친 살아 있는 몬스터를 가까운 순으로 n마리.
+		-- AoeTargets와 달리 단일 대상도 포함하고 skip만 뺀다 (대상 기준 범위 rectBasedOnTarget 발사체가 첫 충돌 몬스터 기준으로 같이 칠 때).
+		-- 원본 범위가 없으면(앞 거리 0) 피해 구역(화면) 안 가까운 순.
+		local list = {}
+		if n == nil or n <= 0 then return list end
+		local lo = cx - math.max(0, backPx or 0) / 100
+		local hi = cx + math.max(0, frontPx or 0) / 100
+		local zone = self:HitZoneX()
+		local cands = {}
+		local seen = {}
+		local pool = {}
+		if isvalid(self._T.monster) then table.insert(pool, self._T.monster) end
+		for _, q in ipairs(self._T.queue or {}) do table.insert(pool, q) end
+		for _, q in ipairs(pool) do
+			if isvalid(q) and q ~= skip and not seen[q] and q.TransformComponent ~= nil then
+				seen[q] = true
+				local mc = q:GetComponent("script.TowerMonster")
+				if mc ~= nil and not mc.IsDead and q.TransformComponent.WorldPosition.x <= zone then
+					local ok = true
+					if (frontPx or 0) > 0 then
+						local bx = self:MonBodyX(q)
+						ok = bx.y >= lo and bx.x <= hi
+					end
+					if ok then table.insert(cands, q) end
+				end
+			end
+		end
+		table.sort(cands, function(a, b) return a.TransformComponent.WorldPosition.x < b.TransformComponent.WorldPosition.x end)
 		for k = 1, math.min(n, #cands) do table.insert(list, cands[k]) end
 		return list
 	end
@@ -2514,6 +2586,7 @@ script TowerRunManager extends Component
 			-- 히어로: 장착 스킬 5종은 레벨업 카드 후보일 뿐 입장 직후에는 아무 스킬도 없다 (BeginRun이 SkillLv를 0으로 정함).
 			-- 시작 기본 카드 1장은 빼고 레벨업 때 배운다 (각인 '선행 학습'으로 오른 시작 레벨만큼의 카드는 유지).
 			for _, h in ipairs(self:Heroes()) do h:BeginRun(self) end
+			for _, h in ipairs(self:Heroes()) do h:PrimeCooldowns() end
 			self:LinkStatusOwner()
 			-- 3인 파티: 돌파는 전투 스테이지가 끝날 때마다 1번 (설계 문서 2-10)
 			-- 4단계: 각인 '선행 학습'(StartLevel) = 판 시작 돌파 선택 +v회
@@ -3034,6 +3107,7 @@ script TowerRunManager extends Component
 	method void TickSkills(number delta)
 		-- 전투 중 매 프레임: 쿨타임·버프 시간, 화상, 기절 종료 피해, 셀프 리커버리 회복.
 		self:TickBurn(delta)
+		self:TickQueuedBurns(delta)
 		if self.RunState ~= "FIGHT" then
 			if self:IsHeroRun() then
 				for _, h in ipairs(self:Heroes()) do h:PauseClock(delta) end
@@ -3115,7 +3189,7 @@ script TowerRunManager extends Component
 			end
 			if r.heal > 0 then self:HealPlayer(r.heal) end
 			-- 기절: 몬스터 다음 공격까지 최소 freeze초 (중첩되지 않음)
-			if r.freeze > 0 and self.RunState == "FIGHT" then
+			if r.freeze > 0 and self.RunState == "FIGHT" and isvalid(target) and target == self._T.monster then
 				local sec = r.freeze
 				if self.MonsterElite then sec = sec + (r.m.EliteStun or 0) end
 				self.MonsterAttackTimer = math.max(self.MonsterAttackTimer, sec)
@@ -3206,12 +3280,15 @@ script TowerRunManager extends Component
 			end
 			if (m.BuffBurst or 0) > 0 then self:AddBuff(sk.id .. "Burst", "", 0, dur, m.BuffBurst) end
 		end
-		if r.burn ~= nil then self:ApplyBurn(r.burn, target) end
+		-- 2026-11-27 수정: 몬스터 상태(화상·약화)는 맞은 대상이 아직 맨 앞 몬스터일 때만 건다.
+		-- 늦게 실행된 발동(잔상 재발동 등)이 쓰러진 몬스터 대신 새로 나온 몬스터에게 디버프를 묻히던 문제.
+		local onFront = self.RunState == "FIGHT" and isvalid(target) and target == self._T.monster
+		if r.burn ~= nil and onFront then self:ApplyBurn(r.burn, target) end
 		if (m.HealCast or 0) > 0 then self:HealPlayer(self.PlayerMaxHp * m.HealCast / 100) end
 		if (m.PostSpeed or 0) > 0 then self:AddBuff(r.id .. "PostSpeed", "Speed", m.PostSpeed, 4, 0) end
 		if (m.PostSpeedShort or 0) > 0 then self:AddBuff(r.id .. "PostSpeedShort", "Speed", m.PostSpeedShort, 2, 0) end
 		if (m.PostAtk or 0) > 0 then self:AddBuff(r.id .. "PostAtk", "AtkPct", m.PostAtk, 5, 0) end
-		if (m.Vuln or 0) > 0 then
+		if (m.Vuln or 0) > 0 and onFront then
 			self._T.vulnUntil = _UtilLogic.ElapsedSeconds + 5
 			self._T.vulnPct = m.Vuln
 		end
@@ -3537,6 +3614,7 @@ script TowerRunManager extends Component
 		if comp:GetComponent("script.HeroCombat") == nil then return end
 		-- 서버에서 GetEquip은 비어 있으므로 Custom*Equip 값을 그대로 옮긴다
 		dst.CustomBodyEquip = src.CustomBodyEquip
+		dst.CustomHeadEquip = src.CustomHeadEquip
 		dst.CustomHairEquip = src.CustomHairEquip
 		dst.CustomFaceEquip = src.CustomFaceEquip
 		dst.CustomCapEquip = src.CustomCapEquip
@@ -3985,7 +4063,8 @@ script TowerRunManager extends Component
 		self:FullHealParty()
 		self._T.needEntry = true
 		self.SkillStone = math.floor(self:Bonus("StartStone") + 0.5)
-		self.StoneCost = self.StoneCostStart
+		self.BookRerollCost = self.BookRerollStart
+		self.BookJob = ""
 		log("[VRF] run start stage=" .. tostring(self.StageNo) .. " floor=" .. tostring(self.Floor) .. " lv=" .. tostring(self.Level) .. " meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(self.Rerolls) .. " atk=" .. tostring(self.PlayerAtk) .. " hp=" .. tostring(self.PlayerHp) .. " stars=" .. tostring(self._T.startStars))
 		-- 2026-11-24: 탑 입장(판 시작) 화면이 검은 동안 이 층 배경·타일셋으로 바꿔 둔다
 		self:ApplyFloorLook()
@@ -4134,17 +4213,13 @@ script TowerRunManager extends Component
 		local monster = nil
 		local queue = self._T.queue or {}
 		if #queue > 0 then
-			-- 다음 맨 앞 = 가장 가까운 칸(사거리가 짧은) 몬스터, 같은 칸이면 먼저 온 몬스터
-			local pick = 1
-			local best = 99
+			-- 전투 개편(칸 없애기): 다음 단일 대상 = 가장 가까운 살아 있는 몬스터 (RetargetFocus가 정한 몬스터가 있으면 그 몬스터)
+			local pick = nil
 			for qi, q in ipairs(queue) do
-				local qc = isvalid(q) and q:GetComponent("script.TowerMonster") or nil
-				if qc ~= nil and self:MonRange(qc) < best then
-					best = self:MonRange(qc)
-					pick = qi
-				end
+				if q == self._T.forceFocus then pick = qi end
 			end
-			monster = table.remove(queue, pick)
+			if pick == nil then pick = self:NearestQueueIndex(queue) end
+			if pick ~= nil then monster = table.remove(queue, pick) end
 		end
 		if isvalid(monster) and self._T.infoOf ~= nil and self._T.infoOf[monster] ~= nil then
 			info = self._T.infoOf[monster]
@@ -4189,7 +4264,10 @@ script TowerRunManager extends Component
 		self:ClearBurn()
 		self._T.stunUntil = 0
 		self._T.stunBurst = 0
+		self._T.stunVuln = 0
 		self._T.vulnUntil = 0
+		-- 전투 개편(칸 없애기): 대상이 아니던 동안 몬스터에게 남아 있던 상태(화상·약화·기절)를 이어받는다
+		self:LoadMonStat(monster)
 		-- 등급 기본 배율 (공격·방어·체력). 방어는 접두사 '단단한'이 붙으면 그 값에 배율을 곱한다
 		local rankAtk, rankDef = 1, 1
 		if willBoss then
@@ -4249,16 +4327,18 @@ script TowerRunManager extends Component
 		local walkTime = 0
 		if mc ~= nil then
 			mc.IsQueued = false
-			-- 대기열에서 범위 스킬에 맞아 깎인 체력은 그대로 이어받는다
+			-- 대상이 아니던 동안 범위 스킬에 맞아 깎인 체력은 그대로 이어받는다
 			if mc.MaxHp > 0 and mc.Hp > 0 then self.MonsterHp = math.min(self.MonsterMaxHp, mc.Hp) end
-			-- 맨 앞 몬스터 체력은 매니저 값(MonsterHp)으로 그리므로 몬스터 자기 체력바는 끈다
-			mc.MaxHp = 0
+			-- 전투 개편(칸 없애기): 대상 몬스터도 자기 머리 위 얇은 체력바를 쓴다 (매니저 체력을 매 프레임 SyncFocusHp로 비춰 줌)
+			mc.MaxHp = self.MonsterMaxHp
+			mc.Hp = self.MonsterHp
 			local sprite = monster.SpriteRendererComponent
 			if isvalid(sprite) then sprite.OrderInLayer = 2 end
-			local slotX = self:CellX(self:MonRange(mc))
+			-- 자리는 LayoutWave가 정한다 (사거리 칸 + 흩어짐). 걷는 데 남은 시간만 잰다
+			local slotX = self:CellX(self:MonRange(mc)) + mc.SlotJitter
+			if mc.Moving then slotX = mc.MoveTargetX end
 			local dist = math.abs(monster.TransformComponent.Position.x - slotX)
 			walkTime = dist / math.max(0.1, self.MonsterWalkSpeed * mc.SpeedMul)
-			mc:WalkTo(slotX, self.MonsterWalkSpeed * mc.SpeedMul)
 		end
 		-- 대기열 없이 바로 나온 정예·보스도 같은 표시 (정예 이름표, 보스 1.5배)
 		if willBoss then
@@ -4276,6 +4356,11 @@ script TowerRunManager extends Component
 			end
 		end
 		self._T.pendingPrefix = nil
+		-- 전투 개편(칸 없애기): 정예·보스는 상단 큰 체력바 (이름 = 접두사 붙은 이름 / 보스 이름)
+		if mc ~= nil then
+			mc.BigBar = willBoss or self.MonsterElite
+			if mc.BigBar then mc.BarLabel = self.MonsterLabel end
+		end
 		-- 남은 웨이브 몬스터로 대기열을 채우고 한 칸씩 앞으로
 		self._T.waveInfo = info
 		self:FillQueue(info)
@@ -4285,8 +4370,18 @@ script TowerRunManager extends Component
 			if extra ~= nil then extra:OnMonsterSpawn(self, monster, info.stand) end
 		end
 		-- 우리 편 공격은 사거리·쿨타임으로 판단 (ActorTryAttack). 몬스터는 걸어 들어오는 동안 공격하지 않는다
-		self.MonsterAttackTimer = interval + walkTime
+		-- 전투 개편(칸 없애기): 이미 자리에서 싸우던 몬스터는 자기 공격 타이머를 이어 쓴다 (몬스터마다 각자 공격 간격)
+		local atkWait = interval + walkTime
+		if mc ~= nil and mc.AtkTimer >= 0 and not mc.Moving then atkWait = mc.AtkTimer end
+		if self:IsStunned() then atkWait = math.max(atkWait, self._T.stunUntil - _UtilLogic.ElapsedSeconds) end
+		self.MonsterAttackTimer = atkWait
 		self.RunState = "FIGHT"
+		self._T.frontSpawnAt = _UtilLogic.ElapsedSeconds
+		self._T.frontLogN = (self._T.frontLogN or 0) + 1
+		if self._T.frontLogN <= 20 then
+			local fx = isvalid(monster) and monster.TransformComponent.WorldPosition.x or 0
+			log("[VRF] new front monster=" .. (isvalid(monster) and monster.Name or "nil") .. " x=" .. string.format("%.2f", fx) .. " cell=" .. tostring(self:CellAt(fx)) .. " hp=" .. tostring(self.MonsterHp) .. "/" .. tostring(self.MonsterMaxHp) .. " burn=" .. tostring(self._T.burn ~= nil) .. " stun=" .. tostring(self:IsStunned()) .. " vuln=" .. tostring(_UtilLogic.ElapsedSeconds < (self._T.vulnUntil or 0)))
+		end
 		log("[VRF] " .. self.FloorTitle .. " wave left=" .. tostring(self._T.waveLeft) .. " queue=" .. tostring(#(self._T.queue or {})) .. " monster " .. self.MonsterLabel .. " lv=" .. tostring(info.level) .. " statLv=" .. string.format("%.1f", statLv) .. " (" .. info.type .. ") elite=" .. tostring(self.MonsterElite) .. " hp=" .. tostring(self.MonsterMaxHp) .. " atk=" .. tostring(self.MonsterAtk) .. " def=" .. tostring(def) .. " defM=" .. tostring(defM) .. " elem=" .. self:ElemTableText(info.elem) .. " crit=" .. tostring(crit) .. " interval=" .. tostring(interval) .. " evade=" .. tostring(evade))
 	end
 
@@ -4387,7 +4482,18 @@ script TowerRunManager extends Component
 			mc.AttackRange = info.range or 1
 			mc:ApplyLook(info.stand, info.attack, info.hit, info.die, info.hitSound, info.dieSound)
 			mc.SpeedMul = 1 + (_UtilLogic:RandomDouble() * 2 - 1) * self.WalkSpeedRand / 100
-			mc.SlotJitter = (_UtilLogic:RandomDouble() * 2 - 1) * self.SlotJitter
+			-- 전투 개편(칸 없애기): 자기 사거리 칸 기준 위치에서 오른쪽으로 0~MonsterSpread 흩어져 선다 (같은 사거리끼리 겹쳐도 됨)
+			mc.SlotJitter = _UtilLogic:RandomDouble() * self.MonsterSpread
+			-- 정예·보스 = 상단 큰 체력바 (머리 위 얇은 바는 일반 몬스터만)
+			local isBoss = self._T.bossOf ~= nil and self._T.bossOf[monster] == true
+			local isElite = self._T.eliteOf ~= nil and self._T.eliteOf[monster] == true
+			mc.BigBar = isBoss or isElite
+			if isBoss then
+				mc.BarLabel = "보스 " .. tostring(info.name)
+			elseif isElite then
+				local p = self._T.prefixOf ~= nil and self._T.prefixOf[monster] or nil
+				mc.BarLabel = (p ~= nil and (p.name .. " ") or "") .. tostring(info.name)
+			end
 		end
 		return monster
 	end
@@ -4507,14 +4613,214 @@ script TowerRunManager extends Component
 			for _, q in ipairs(qcells[r]) do table.insert(queue, q) end
 		end
 		self._T.queue = queue
+		-- 전투 개편(칸 없애기, 2026-11-27 사용자 확정): 줄 서기 없음. 몬스터마다 자기 사거리만큼 떨어진 곳
+		-- (사거리 칸 기준 위치 + 자기 흩어짐 0~MonsterSpread)에 멈춘다. 같은 사거리끼리 겹쳐 서도 된다.
 		for r = 1, 3 do
-			for k, e in ipairs(cells[r]) do
+			for _, e in ipairs(cells[r]) do
 				local c = e:GetComponent("script.TowerMonster")
-				local x = self:CellX(r) + self.MeleeGap * (k - 1)
-				if k > 1 then x = x + c.SlotJitter end
-				-- 닿지 않아 1칸으로 당겨진 맨 앞 몬스터는 그 자리에 둔다
+				local x = self:CellX(r) + c.SlotJitter
+				-- 닿지 않아 1칸으로 당겨진 대상 몬스터·넉백 중인 몬스터는 그 걸음을 그대로 둔다
 				if e == front and c.MoveTargetX < x - 0.01 and self:CellAt(c.MoveTargetX) < r then x = c.MoveTargetX end
+				if c.KnockBack then continue end
 				if math.abs(c.MoveTargetX - x) > 0.01 or (not c.Moving and math.abs(e.TransformComponent.Position.x - x) > 0.01) then c:WalkTo(x, self.MonsterWalkSpeed * c.SpeedMul) end
+			end
+		end
+		self._T.layoutLogN = (self._T.layoutLogN or 0) + 1
+		if self._T.layoutLogN <= 8 then
+			local parts = {}
+			for r = 1, 3 do
+				for _, e in ipairs(cells[r]) do
+					local c = e:GetComponent("script.TowerMonster")
+					table.insert(parts, e.Name .. "@r" .. tostring(r) .. "x" .. string.format("%.2f", c.MoveTargetX))
+				end
+			end
+			log("[VRF] nocell layout " .. table.concat(parts, " "))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer NearestQueueIndex(table queue)
+		-- 전투 개편(칸 없애기): 대기 목록에서 다음 단일 대상 고르기. 피해 구역 안 몬스터 중 지금 가장 가까운(x가 작은) 몬스터,
+		-- 구역 안에 아무도 없으면 멈출 자리가 가장 가까운 몬스터. 보스 소환물은 단일 대상이 되지 않는다. 없으면 nil.
+		local pick = nil
+		local bestIn = 999
+		local pickOut = nil
+		local bestOut = 999
+		for qi, q in ipairs(queue) do
+			local qc = isvalid(q) and q:GetComponent("script.TowerMonster") or nil
+			local summon = self._T.summonOf ~= nil and self._T.summonOf[q] == true
+			if qc ~= nil and not qc.IsDead and not summon then
+				local x = q.TransformComponent.WorldPosition.x
+				if self:InHitZone(q) then
+					if x < bestIn then
+						bestIn = x
+						pick = qi
+					end
+				else
+					local dest = x
+					if qc.Moving then dest = qc.MoveTargetX end
+					if dest < bestOut then
+						bestOut = dest
+						pickOut = qi
+					end
+				end
+			end
+		end
+		if pick ~= nil then return pick end
+		return pickOut
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncFocusHp()
+		-- 전투 개편(칸 없애기): 단일 대상 몬스터의 체력(매니저 MonsterHp)을 그 몬스터 자기 체력에 비춘다 (머리 위 바·상단 큰 바·대상 교체용).
+		local m = self._T.monster
+		local mc = isvalid(m) and m:GetComponent("script.TowerMonster") or nil
+		if mc == nil or mc.IsDead then return end
+		if mc.MaxHp ~= self.MonsterMaxHp then mc.MaxHp = self.MonsterMaxHp end
+		if mc.Hp ~= self.MonsterHp then mc.Hp = self.MonsterHp end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RefreshHitZone()
+		-- 전투 개편(칸 없애기): 피해 구역 = 파티에서 가장 긴 캐릭터 사거리 칸 (HitZoneCells 상한). 그 밖의 몬스터는 맞지 않는다.
+		local best = 1
+		for _, a in ipairs(self:Actors()) do
+			if isvalid(a) then best = math.max(best, self:ActorRange(a)) end
+		end
+		best = math.min(best, math.max(1, math.floor(self.HitZoneCells)))
+		if self._T.zoneCells ~= best then
+			self._T.zoneCells = best
+			log("[VRF] nocell hit zone cells=" .. tostring(best) .. " x=" .. string.format("%.2f", self:HitZoneX()))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method table MonStat(Entity e)
+		-- 전투 개편(칸 없애기): 단일 대상이 아닌 몬스터의 상태 이상 기록 (화상·약화·기절 부가 효과). 없으면 nil.
+		if not isvalid(e) or self._T.mstat == nil then return nil end
+		return self._T.mstat[e]
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadMonStat(Entity monster)
+		-- 새 단일 대상: 대상이 아니던 동안 쌓아 둔 상태를 매니저 대상 상태로 옮긴다 (기절은 몬스터 StunUntil).
+		if not isvalid(monster) then return end
+		local rec = self:MonStat(monster)
+		if rec ~= nil then
+			self._T.mstat[monster] = nil
+			self._T.burn = rec.burn
+			self._T.vulnUntil = rec.vulnUntil or 0
+			self._T.vulnPct = rec.vulnPct
+			self._T.stunVuln = rec.stunVuln or 0
+			self._T.stunBurst = rec.stunBurst or 0
+		end
+		local mc = monster:GetComponent("script.TowerMonster")
+		if mc ~= nil and mc.StunUntil > _UtilLogic.ElapsedSeconds then self._T.stunUntil = mc.StunUntil end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DemoteFocus(Entity old)
+		-- 전투 개편(칸 없애기): 지금 대상을 일반 몬스터로 돌린다. 체력·공격 타이머·상태 이상은 그 몬스터가 들고 간다.
+		local mc = isvalid(old) and old:GetComponent("script.TowerMonster") or nil
+		if mc == nil then return end
+		local now = _UtilLogic.ElapsedSeconds
+		mc.IsQueued = true
+		mc.MaxHp = self.MonsterMaxHp
+		mc.Hp = self.MonsterHp
+		mc.AtkTimer = math.max(0, self.MonsterAttackTimer)
+		if (self._T.stunUntil or 0) > now then mc.StunUntil = math.max(mc.StunUntil, self._T.stunUntil) end
+		if self._T.mstat == nil then self._T.mstat = {} end
+		self._T.mstat[old] = {
+			burn = self._T.burn,
+			vulnUntil = self._T.vulnUntil or 0,
+			vulnPct = self._T.vulnPct,
+			stunVuln = self._T.stunVuln or 0,
+			stunBurst = self._T.stunBurst or 0,
+		}
+		-- 화상 그림은 몬스터에 붙어 있으므로 지우지 않고 기록만 넘긴다
+		self._T.burn = nil
+		self._T.stunUntil = 0
+		self._T.vulnUntil = 0
+		local sprite = old.SpriteRendererComponent
+		if isvalid(sprite) then sprite.OrderInLayer = 1 end
+		-- 히어로 자상·디버프(상태 담당)도 그 몬스터 몫으로 옮긴다
+		local sh = self:StatusHero()
+		if sh ~= nil then sh:OnMonsterDemote(self, old) end
+		local queue = self._T.queue or {}
+		table.insert(queue, old)
+		self._T.queue = queue
+		self._T.monster = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RetargetFocus(number delta)
+		-- 전투 개편(칸 없애기): 0.2초마다 단일 대상을 다시 고른다. 피해 구역 안에 지금 대상보다 RetargetMargin 이상 가까운 몬스터가 있으면 바꾼다.
+		-- 보스는 기믹이 대상 기준이라 바꾸지 않는다. 넉백 중인 대상도 그대로 둔다.
+		self._T.retargetT = (self._T.retargetT or 0) - delta
+		if self._T.retargetT > 0 then return end
+		self._T.retargetT = 0.2
+		local cur = self._T.monster
+		local cmc = isvalid(cur) and cur:GetComponent("script.TowerMonster") or nil
+		if cmc == nil or cmc.IsDead or cmc.KnockBack or self.MonsterBoss then return end
+		local limit = cur.TransformComponent.WorldPosition.x - self.RetargetMargin
+		local best = nil
+		for _, q in ipairs(self._T.queue or {}) do
+			local qc = isvalid(q) and q:GetComponent("script.TowerMonster") or nil
+			local summon = self._T.summonOf ~= nil and self._T.summonOf[q] == true
+			if qc ~= nil and not qc.IsDead and not qc.KnockBack and not summon and self:InHitZone(q) then
+				local x = q.TransformComponent.WorldPosition.x
+				if x < limit then
+					limit = x
+					best = q
+				end
+			end
+		end
+		if best == nil then return end
+		self._T.swapLogN = (self._T.swapLogN or 0) + 1
+		if self._T.swapLogN <= 20 then
+			log("[VRF] nocell focus swap from=" .. cur.Name .. " x=" .. string.format("%.2f", cur.TransformComponent.WorldPosition.x) .. " hp=" .. tostring(math.ceil(self.MonsterHp)) .. " to=" .. best.Name .. " x=" .. string.format("%.2f", best.TransformComponent.WorldPosition.x))
+		end
+		self:DemoteFocus(cur)
+		self._T.forceFocus = best
+		self:SpawnMonster()
+		self._T.forceFocus = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickQueuedBurns(number delta)
+		-- 전투 개편(칸 없애기): 단일 대상이 아닌 몬스터에게 남은 화상도 1초마다 그 몬스터 체력으로 피해, 끝나면 연소 폭발.
+		if self._T.mstat == nil or self.RunState ~= "FIGHT" then return end
+		local list = {}
+		for e, rec in pairs(self._T.mstat) do
+			if rec.burn ~= nil then table.insert(list, e) end
+		end
+		for _, e in ipairs(list) do
+			local rec = self._T.mstat[e]
+			local mc = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+			if rec == nil or rec.burn == nil then continue end
+			if mc == nil or mc.IsDead then
+				if rec.burn.serial ~= 0 then _EffectService:RemoveEffect(rec.burn.serial) end
+				self._T.mstat[e] = nil
+				continue
+			end
+			local b = rec.burn
+			b.t = b.t - delta
+			b.tick = b.tick - delta
+			if b.tick <= 0 then
+				b.tick = b.tick + 1
+				local dmg = math.max(1, math.floor(self.PlayerAtk * b.pct / 100 + 0.5))
+				local prevSrc = self:SetHitSrc(nil, "", true)
+				self._T.hitSrc.elemId = "Fire"
+				self._T.dmgCtx = { dot = true, elem = true, elemId = "Fire", noAoeBonus = true }
+				self:ApplySplashDamage(e, dmg, false, 0)
+				self._T.dmgCtx = nil
+				self:ClearHitSrc(prevSrc)
+				if self.RunState ~= "FIGHT" then return end
+			end
+			if b.t <= 0 and self._T.mstat[e] ~= nil then
+				rec.burn = nil
+				if b.serial ~= 0 then _EffectService:RemoveEffect(b.serial) end
+				if b.burst > 0 then self:ApplySplashDamage(e, math.floor(self.PlayerAtk * b.burst / 100 + 0.5), false, 0) end
 			end
 		end
 	end
@@ -4552,6 +4858,11 @@ script TowerRunManager extends Component
 		local range = self:MonRange(mc)
 		local player = self:PickTarget(range)
 		if not isvalid(player) then return end
+		self._T.matkLogN = (self._T.matkLogN or 0) + 1
+		if self._T.matkLogN <= 40 then
+			local mx = m.TransformComponent.WorldPosition.x
+			log("[VRF] nocell monster attack m=" .. m.Name .. " focus=" .. tostring(front) .. " x=" .. string.format("%.2f", mx) .. " range=" .. tostring(range) .. " target=" .. player.Name)
+		end
 		local toComp = self:IsCompanion(player)
 		local missUid = self._T.player.PlayerComponent.UserId
 		-- 히어로 디버프 '암흑' 등: 몬스터가 공격 동작을 하지만 빗나간다 (MISS)
@@ -4631,7 +4942,7 @@ script TowerRunManager extends Component
 		-- 범위 스킬 추가 대상: 맨 앞 뒤로 줄 선 몬스터 중 가까운 순서로 n마리 (자리 근처까지 걸어온 몬스터만).
 		local list = {}
 		if n <= 0 then return list end
-		local reach = math.min(self.MonsterPos.x + self.SplashReach, self:HitZoneX())
+		local reach = self:HitZoneX()
 		local cands = {}
 		for _, q in ipairs(self._T.queue or {}) do
 			if isvalid(q) and q.TransformComponent ~= nil then
@@ -4641,7 +4952,21 @@ script TowerRunManager extends Component
 		end
 		table.sort(cands, function(a, b) return a.TransformComponent.Position.x < b.TransformComponent.Position.x end)
 		for k = 1, math.min(n, #cands) do table.insert(list, cands[k]) end
+		self:LogSplash(n, list)
 		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LogSplash(integer n, table list)
+		-- 확인용(전투 개편 칸 없애기): 범위 대상이 가까운 순인지 (단일 대상 x + 추가 대상 x 순서, 개수 제한).
+		if #list == 0 then return end
+		self._T.splashLogN = (self._T.splashLogN or 0) + 1
+		if self._T.splashLogN > 25 then return end
+		local parts = {}
+		local f = self._T.monster
+		if isvalid(f) then table.insert(parts, "focus=" .. string.format("%.2f", f.TransformComponent.WorldPosition.x)) end
+		for _, e in ipairs(list) do table.insert(parts, string.format("%.2f", e.TransformComponent.WorldPosition.x)) end
+		log("[VRF] nocell aoe want=" .. tostring(n) .. " got=" .. tostring(#list) .. " " .. table.concat(parts, " "))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4651,7 +4976,9 @@ script TowerRunManager extends Component
 		if isvalid(m) then
 			if self:CellAt(m.TransformComponent.WorldPosition.x) >= 2 then total = total + self:Bonus("FarDmg") else total = total + self:Bonus("NearDmg") end
 			local mc = m:GetComponent("script.TowerMonster")
+			local rec = self:MonStat(m)
 			local status = (m == self._T.monster and (self:IsStunned() or self._T.burn ~= nil or _UtilLogic.ElapsedSeconds < (self._T.vulnUntil or 0)))
+				or (rec ~= nil and (rec.burn ~= nil or _UtilLogic.ElapsedSeconds < (rec.vulnUntil or 0)))
 				or (mc ~= nil and (_UtilLogic.ElapsedSeconds < mc.SlowUntil or _UtilLogic.ElapsedSeconds < mc.StunUntil or _UtilLogic.ElapsedSeconds < mc.AtkDownUntil))
 			if status then total = total + self:Bonus("StatusDmg") end
 		end
@@ -4702,7 +5029,15 @@ script TowerRunManager extends Component
 		-- 유물: 대기열 몬스터가 맞는 범위 피해는 광역 (칸·상태 이상 보너스 포함)
 		local relicPct = self:RelicDamageBonus(e)
 		local ctx = self._T.dmgCtx
-		if ctx == nil or not ctx.aoe then relicPct = relicPct + self:Bonus("AoeDmg") end
+		if (ctx == nil or not ctx.aoe) and not (ctx ~= nil and ctx.noAoeBonus) then relicPct = relicPct + self:Bonus("AoeDmg") end
+		-- 전투 개편(칸 없애기): 대상이었다가 돌아간 몬스터에게 남은 약화·화상·기절 받는 피해 증가 (몬스터마다 따로)
+		local rec = self:MonStat(e)
+		if rec ~= nil then
+			local now = _UtilLogic.ElapsedSeconds
+			if now < (rec.vulnUntil or 0) then relicPct = relicPct + (rec.vulnPct or 0) end
+			if rec.burn ~= nil then relicPct = relicPct + (rec.burn.vuln or 0) end
+			if now < mc.StunUntil then relicPct = relicPct + (rec.stunVuln or 0) end
+		end
 		if relicPct ~= 0 then dmg = math.max(1, math.floor(dmg * (1 + relicPct / 100) + 0.5)) end
 		-- 각인 핵심 '섬멸': 숫자를 띄우기 전에 판정 (전투 개편: 이 대기열 몬스터의 속성 상성으로 CombatMul)
 		self._T.cmTarget = e
@@ -4726,6 +5061,17 @@ script TowerRunManager extends Component
 		local queue = self._T.queue or {}
 		for i = #queue, 1, -1 do
 			if queue[i] == e then table.remove(queue, i) end
+		end
+		-- 전투 개편(칸 없애기): 이 몬스터에게 남은 상태 기록·화상 그림 정리
+		local rec = self:MonStat(e)
+		if rec ~= nil then
+			if rec.burn ~= nil and rec.burn.serial ~= 0 then _EffectService:RemoveEffect(rec.burn.serial) end
+			self._T.mstat[e] = nil
+		end
+		self._T.qkillLogN = (self._T.qkillLogN or 0) + 1
+		if self._T.qkillLogN <= 20 and isvalid(e) then
+			local qx = e.TransformComponent.WorldPosition.x
+			log("[VRF] nocell kill non-focus monster=" .. e.Name .. " x=" .. string.format("%.2f", qx) .. " cell=" .. tostring(self:CellAt(qx)) .. " waveLeft=" .. tostring(math.max(0, (self._T.waveLeft or 1) - 1)))
 		end
 		-- 보스 개편 B6: 보스 소환물은 웨이브 수·보상과 무관 (사망 연출만)
 		if self._T.summonOf ~= nil and self._T.summonOf[e] then
@@ -4797,6 +5143,8 @@ script TowerRunManager extends Component
 			if isvalid(q) then q:Destroy() end
 		end
 		self._T.queue = {}
+		-- 전투 개편(칸 없애기): 몬스터별 상태 기록 비우기
+		self._T.mstat = {}
 		self.MonsterName = ""
 		self.MonsterLabel = ""
 		self.MonsterElite = false
@@ -5139,7 +5487,20 @@ script TowerRunManager extends Component
 		self._T.preRolled = nil
 		if self.RunState ~= "FIGHT" then return end
 		-- 3칸 안에 들어오기 전 몬스터는 무적
-		if not self:InHitZone(self._T.monster) then return end
+		if not self:InHitZone(self._T.monster) then
+			self._T.zoneMissN = (self._T.zoneMissN or 0) + 1
+			if self._T.zoneMissN <= 10 and isvalid(self._T.monster) then log("[VRF] dmg blocked outside zone x=" .. string.format("%.2f", self._T.monster.TransformComponent.WorldPosition.x)) end
+			return
+		end
+		-- 확인용(2026-11-27): 몬스터별 첫 피해 위치 (개수 제한)
+		if self._T.firstDmgOf ~= self._T.monster then
+			self._T.firstDmgOf = self._T.monster
+			self._T.firstDmgN = (self._T.firstDmgN or 0) + 1
+			if self._T.firstDmgN <= 20 then
+				local mx = self._T.monster.TransformComponent.WorldPosition.x
+				log("[VRF] first dmg monster=" .. self._T.monster.Name .. " x=" .. string.format("%.2f", mx) .. " cell=" .. tostring(self:CellAt(mx)) .. " zoneX=" .. string.format("%.2f", self:HitZoneX()) .. " dmg=" .. tostring(damage))
+			end
+		end
 		-- 몬스터 약화·기절 중 받는 피해 증가
 		local takenMul = 1
 		if _UtilLogic.ElapsedSeconds < (self._T.vulnUntil or 0) then takenMul = takenMul + (self._T.vulnPct or 0) / 100 end
@@ -5194,6 +5555,12 @@ script TowerRunManager extends Component
 		self.RunState = "CLEAR"
 		self.StateTimer = self.NextSpawnDelay
 		local monster = self._T.monster
+		-- 확인용(2026-11-27): 등장 후 몇 초 만에 어디서 쓰러졌는지 (개수 제한)
+		self._T.killLogN = (self._T.killLogN or 0) + 1
+		if self._T.killLogN <= 20 and isvalid(monster) then
+			local mx = monster.TransformComponent.WorldPosition.x
+			log("[VRF] front killed monster=" .. monster.Name .. " life=" .. string.format("%.2f", _UtilLogic.ElapsedSeconds - (self._T.frontSpawnAt or 0)) .. " x=" .. string.format("%.2f", mx) .. " cell=" .. tostring(self:CellAt(mx)) .. " lastDmg=" .. tostring(damage))
+		end
 		if isvalid(monster) then
 			local dieDur = 0
 			local mc = monster:GetComponent("script.TowerMonster")
@@ -6230,7 +6597,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void OfferRoute()
 		-- 갈림길 포탈 배치 (설계 문서 4장):
-		-- 비전투 다음은 전투만 / 정비소는 전투 3·6·9번 뒤 확정 / 특별 포탈은 각각 확률 / 남은 자리는 일반(보스 직전엔 보스)
+		-- 비전투 다음은 전투만 / 정비소는 ShopAfterStages(전투 2·5번) 뒤 확정 / 특별 포탈은 각각 확률 / 남은 자리는 일반(보스 직전엔 보스)
 		self:ClearPortals()
 		local done = self.Stage
 		local bossNext = done >= self.StagesPerFloor - 1
@@ -6242,6 +6609,11 @@ script TowerRunManager extends Component
 			local fixed = {}
 			for v in string.gmatch(self.ShopAfterStages, "[^,]+") do
 				if tonumber(v) == done then table.insert(fixed, "shop") end
+			end
+			-- 휴식 차례(사용자 확정 2026-11-29): 휴식(정비소 → 마법의 서) 포탈 하나만, 다른 포탈은 섞지 않는다
+			if #fixed > 0 then
+				self:PlaceRoutePortals({ "shop" })
+				return
 			end
 			local rolled = {}
 			if not bossNext and roll(self.EliteChance) then table.insert(rolled, "elite") end
@@ -6260,6 +6632,12 @@ script TowerRunManager extends Component
 		elseif #kinds < 3 then
 			table.insert(kinds, "normal")
 		end
+		self:PlaceRoutePortals(kinds)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PlaceRoutePortals(table kinds)
+		-- 정해진 포탈 종류(kinds)를 맵에 놓고 ROUTE 상태로.
 		local xs = {}
 		-- 상점 스테이지처럼 파티가 앞으로 걸어 나와 있으면, 포탈을 맨 앞 구성원보다 오른쪽 구간에 고르게 다시 놓는다 (포탈로는 오른쪽으로만 걸어감)
 		local lead = self._T.player
@@ -6288,7 +6666,7 @@ script TowerRunManager extends Component
 		end
 		self._T.portals = portals
 		self.RunState = "ROUTE"
-		log("[VRF] route offer done=" .. tostring(done) .. " lastNonCombat=" .. tostring(self._T.lastNonCombat) .. " portals=" .. table.concat(kinds, ","))
+		log("[VRF] route offer done=" .. tostring(self.Stage) .. " lastNonCombat=" .. tostring(self._T.lastNonCombat) .. " portals=" .. table.concat(kinds, ","))
 	end
 
 	@ExecSpace("Server")
@@ -6528,11 +6906,13 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void OpenBook()
-		-- 마법의 서 화면: 구성원별 장착 스킬과 얻은/남은 돌파 수를 알려 주고 BOOK 상태로.
+		-- 마법의 서 1단계(사용자 확정 2026-11-29): 구성원 직업 카드 3장. 구성원별 장착 스킬과 얻은/남은 돌파 수를 알려 주고 BOOK 상태로.
+		-- 고를 돌파가 남은 구성원이 없으면(또는 이번 휴식의 무료 돌파를 이미 받았으면) 바로 포탈로 넘어간다.
 		local parts = {}
+		local any = false
 		for _, h in ipairs(self:Heroes()) do
 			local skills = {}
-			-- 4-E/4-F: 칸 순서(주력·보조·기술·하이퍼·궁극기) 다음 패시브 숨은 스킬 순서 (4-G 보완: 화면 줄 7개 = 칸 5 + 숨은 2)
+			-- 4-E/4-F: 칸 순서(주력·보조·기술·하이퍼·궁극기) 다음 패시브 숨은 스킬 순서
 			local ordered = {}
 			for _, id in ipairs(h._T.equip or {}) do
 				local s = self._T.skillById[id]
@@ -6540,66 +6920,115 @@ script TowerRunManager extends Component
 			end
 			for _, sk in ipairs(ordered) do
 				if h:Equipped(sk.id) then
-					-- 4-F: 얻은 수는 그 스킬이 든 칸에 붙은 돌파 수
+					-- 4-F: 얻은 수는 그 스킬이 든 칸에 붙은 돌파 수 / 남은 수는 RemainingBreaks(히어로 스킬당 최대 3개 포함)
 					local taken = self:BreakCountFor(sk.id)
 					local rem = #self:RemainingBreaks(sk)
-					-- 히어로 돌파는 스킬당 최대 3개
-					if sk.pool == "HeroStar" then rem = math.min(rem, math.max(0, 3 - taken)) end
+					if rem > 0 then any = true end
 					table.insert(skills, sk.id .. ":" .. tostring(taken) .. ":" .. tostring(rem))
 				end
 			end
 			table.insert(parts, h.JobId .. "=" .. table.concat(skills, ","))
 		end
+		self._T.bookBreak = false
+		self.BookJob = ""
+		if not any or self._T.bookFree == false then
+			log("[VRF] book skip any=" .. tostring(any) .. " free=" .. tostring(self._T.bookFree))
+			self:CloseBook()
+			return
+		end
 		self.BookInfo = table.concat(parts, "/")
 		self.BookSeq = self.BookSeq + 1
 		self.RunState = "BOOK"
-		log("[VRF] book open stone=" .. tostring(self.SkillStone) .. " cost=" .. tostring(self.StoneCost) .. " info=" .. self.BookInfo)
+		log("[VRF] book open stone=" .. tostring(self.SkillStone) .. " rerollCost=" .. tostring(self.BookRerollCost) .. " info=" .. self.BookInfo)
+	end
+
+	@ExecSpace("ServerOnly")
+	method table BookPool(integer who)
+		-- 그 구성원(1~3)이 장착한 스킬들의 남은 돌파 전체.
+		local h = self:Heroes()[who]
+		local list = {}
+		if h == nil then return list end
+		for _, sk in ipairs(self._T.jobSkills[h.JobId] or {}) do
+			if h:Equipped(sk.id) then
+				for _, b in ipairs(self:RemainingBreaks(sk)) do table.insert(list, b) end
+			end
+		end
+		return list
 	end
 
 	@ExecSpace("Server")
-	method void RequestBookUse(string skillId)
-		-- 마법의 서 사용: 스킬석을 내고 그 스킬의 남은 돌파 중 무작위 2개를 카드로 보여 준다.
+	method void RequestBookJob(integer who)
+		-- 마법의 서 1단계 → 2단계: 고른 구성원 직업의 남은 돌파 중 무작위 카드.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
-		if self.RunState ~= "BOOK" or self.SkillStone < self.StoneCost then return end
-		local sk = self._T.skillById[skillId]
-		if sk == nil then return end
-		local owner = self:CombatForSkill(sk.id)
-		if owner == nil or not owner:Equipped(sk.id) then return end
-		local rest = self:RemainingBreaks(sk)
-		if #rest == 0 then return end
-		self.SkillStone = self.SkillStone - self.StoneCost
-		-- 각인 돌파 루트 '학자': 확률로 낸 스킬석 반환 / 핵심 '깨달음': 비용이 오르지 않음
-		if _UtilLogic:RandomDouble() * 100 < self:Bonus("BookRefund") then
-			self.SkillStone = self.SkillStone + self.StoneCost
-			log("[VRF] talent book refund stone=" .. tostring(self.SkillStone))
-		end
-		if self:Bonus("BookNoStep") <= 0 then self.StoneCost = self.StoneCost + self.StoneCostStep end
+		if self.RunState ~= "BOOK" then return end
+		local h = self:Heroes()[who]
+		if h == nil or #self:BookPool(who) == 0 then return end
+		self._T.bookMember = who
+		self.BookJob = h.JobId
+		log("[VRF] book job " .. tostring(who) .. " " .. h.JobId)
+		self:RollBookBreaks()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RollBookBreaks()
+		-- 마법의 서 2단계 돌파 카드: 기본 3장, 유물 'Book3'(확률 %)이 터지면 4장 (TarotUI 는 지금 3장까지만 그림).
+		local rest = self:BookPool(self._T.bookMember or 0)
+		local cardN = 3
+		if _UtilLogic:RandomDouble() * 100 < self:Bonus("Book3") then cardN = 4 end
 		local picks = {}
-		local cardN = 2
-		if _UtilLogic:RandomDouble() * 100 < self:Bonus("Book3") then cardN = 3 end
 		for k = 1, math.min(cardN, #rest) do
-			local idx = _UtilLogic:RandomIntegerRange(1, #rest)
-			table.insert(picks, table.remove(rest, idx))
+			table.insert(picks, table.remove(rest, _UtilLogic:RandomIntegerRange(1, #rest)))
 		end
-		for i = 1, 3 do
+		for i = 1, 4 do
 			local key = tostring(i)
 			self.ChoiceIds[key] = picks[i] ~= nil and picks[i].id or ""
 			self.ChoiceOpts[key] = "option"
 		end
-		self.BreakSkill = sk.id
+		self.BreakSkill = ""
 		self._T.partyBreak = false
 		self._T.bookBreak = true
 		self.ChoiceSeq = self.ChoiceSeq + 1
 		self.RunState = "BREAK"
-		log("[VRF] book use " .. sk.id .. " cards=" .. tostring(#picks) .. " stone=" .. tostring(self.SkillStone) .. " nextCost=" .. tostring(self.StoneCost))
+		log("[VRF] book cards job=" .. self.BookJob .. " n=" .. tostring(#picks) .. " " .. tostring(self.ChoiceIds["1"]) .. " " .. tostring(self.ChoiceIds["2"]) .. " " .. tostring(self.ChoiceIds["3"]) .. " " .. tostring(self.ChoiceIds["4"]))
+	end
+
+	@ExecSpace("Server")
+	method void RequestBookReroll()
+		-- 마법의 서 리롤: 스킬석 BookRerollCost개로 같은 직업의 카드를 다시 뽑는다. 비용은 +BookRerollStep (휴식 입장 때 초기화).
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		if self.RunState ~= "BREAK" or not self._T.bookBreak then return end
+		local cost = self.BookRerollCost
+		if self.SkillStone < cost then return end
+		self.SkillStone = self.SkillStone - cost
+		-- 각인 돌파 루트 '학자': 확률로 낸 스킬석 반환 / 핵심 '깨달음': 비용이 오르지 않음
+		if _UtilLogic:RandomDouble() * 100 < self:Bonus("BookRefund") then
+			self.SkillStone = self.SkillStone + cost
+			log("[VRF] talent book refund stone=" .. tostring(self.SkillStone))
+		end
+		if self:Bonus("BookNoStep") <= 0 then self.BookRerollCost = cost + self.BookRerollStep end
+		log("[VRF] book reroll paid=" .. tostring(cost) .. " stone=" .. tostring(self.SkillStone) .. " next=" .. tostring(self.BookRerollCost))
+		self:RollBookBreaks()
+	end
+
+	@ExecSpace("Server")
+	method void RequestBookBack()
+		-- 마법의 서 2단계 → 1단계(직업 선택)로 돌아간다. 리롤 비용은 그대로 이어진다.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		if self.RunState ~= "BREAK" or not self._T.bookBreak then return end
+		log("[VRF] book back")
+		self:OpenBook()
 	end
 
 	@ExecSpace("ServerOnly")
 	method void PickBookBreak(table b)
-		-- 마법의 서 돌파 선택 적용 후 마법의 서 화면으로 돌아간다.
+		-- 마법의 서 돌파 선택(휴식마다 1개 무료) 적용 → 마법의 서를 닫고 포탈.
 		local sk = self._T.skillById[b.skill]
-		if sk == nil or b.skill ~= self.BreakSkill then return end
+		if sk == nil then return end
+		local owner = self:CombatForSkill(sk.id)
+		if owner == nil or owner.JobId ~= self.BookJob or not owner:Equipped(sk.id) then return end
 		-- 4-F: 칸 키 + 번호로 저장
 		if self:BreakTakenFor(sk.id, b.id) then return end
 		self:MarkBreakTaken(sk.id, b.id)
@@ -6607,23 +7036,31 @@ script TowerRunManager extends Component
 		local prev = self.SkillBreaks[sk.id] or ""
 		if prev ~= "" then prev = prev .. "," end
 		self.SkillBreaks[sk.id] = prev .. b.id
-		self._T.bookBreak = false
-		self.BreakSkill = ""
 		self:UpdateSkillInfo(sk)
 		self:SetEnhanceMsg(sk.name .. " 돌파! [" .. b.name .. "]")
 		self:RecalcStats()
-		log("[VRF] book break " .. sk.id .. " " .. b.id)
-		self:OpenBook()
+		self._T.bookFree = false
+		log("[VRF] book break " .. sk.id .. " " .. b.id .. " job=" .. self.BookJob)
+		self:CloseBook()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CloseBook()
+		-- 마법의 서를 닫고(상인·마법의 서 지움) 다음 스테이지 포탈.
+		self._T.bookBreak = false
+		self.BookJob = ""
+		self.BreakSkill = ""
+		self:ClearNpcs()
+		self:OfferRoute()
 	end
 
 	@ExecSpace("Server")
 	method void RequestBookClose()
-		-- 마법의 서 닫기 → 다음 스테이지 포탈.
+		-- 마법의 서 닫기(화면에는 버튼 없음, 시험용) → 다음 스테이지 포탈.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
 		if self.RunState ~= "BOOK" then return end
-		self:ClearNpcs()
-		self:OfferRoute()
+		self:CloseBook()
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6735,6 +7172,11 @@ script TowerRunManager extends Component
 		elseif choice == "shop" then
 			self._T.lastNonCombat = true
 			self._T.routePending = true
+			-- 휴식 스테이지 입장: 마법의 서 리롤 비용 초기화
+			self.BookRerollCost = self.BookRerollStart
+			self.BookJob = ""
+			self._T.bookFree = true
+			log("[VRF] rest enter rerollCost=" .. tostring(self.BookRerollCost))
 			self:SpawnShopNpcs()
 			-- 왼쪽에서 걸어 들어와 장신구 상인 앞에 선다
 			self:PlacePartyAtEntry()
@@ -6987,6 +7429,12 @@ script TowerRunManager extends Component
 
 			self:TickSkills(delta)
 			self:CleanupStrays(delta)
+			-- 전투 개편(칸 없애기): 피해 구역(파티 최장 사거리)·단일 대상(가장 가까운 몬스터) 다시 고르기·대상 체력 비추기
+			self:RefreshHitZone()
+			if self.RunState == "FIGHT" then self:RetargetFocus(delta) end
+			if self.RunState ~= "FIGHT" or not isvalid(self._T.monster) then return end
+			monster = self._T.monster
+			self:SyncFocusHp()
 			-- 보스 개편 B3·B6: 맨 앞이 보스면 예고·기믹·제한 시간
 			if self.MonsterBoss and self.RunState == "FIGHT" then
 				local mech = self:GetMech()
@@ -7048,6 +7496,11 @@ script TowerRunManager extends Component
 				if self._T.waveInfo ~= nil then self:FillQueue(self._T.waveInfo) end
 			end
 		elseif self.RunState == "CLEAR" then
+			-- 2026-11-29 화면 맞춤: 처치 직후 대기(NextSpawnDelay) 동안에도 날아가는 검기·발사체 판정은 계속 움직인다
+			-- (예전엔 이 동안 서버 판정만 멈춰, 화면의 검기가 지나간 뒤에야 다음 몬스터가 맞았다)
+			if self:IsHeroRun() then
+				for _, h in ipairs(self:Heroes()) do h:PauseClock(delta) end
+			end
 			self.StateTimer = self.StateTimer - delta
 			if self.StateTimer <= 0 then
 				-- 보스 개편 B5: 보스전은 보스 처치 = 클리어 (다음 웨이브·층·포탈 없음)
@@ -7277,13 +7730,15 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number HitZoneX()
-		-- 피해 받는 구역의 오른쪽 끝 x (HitZoneCells칸 바깥 반 칸).
-		return self.MonsterPos.x + self.CellWidth * (self.HitZoneCells - 0.5)
+		-- 피해 받는 구역의 오른쪽 끝 x (구역 칸 바깥 반 칸). 전투 개편(칸 없애기): 구역 칸 = 파티 최장 사거리 (RefreshHitZone).
+		-- 2026-11-29 사용자 확정: 화면에 보이면 맞는다. 피해 구역 = 몬스터가 나타나는 화면 오른쪽 끝(등장 자리 + 여유 0.3).
+		-- (캐릭터가 공격을 시작하는 거리는 여전히 사거리 칸 CanReach 로 정한다)
+		return self.MonsterPos.x + self.SpawnOffsetX + 0.3
 	end
 
 	@ExecSpace("ServerOnly")
 	method boolean InHitZone(Entity e)
-		-- 몬스터가 피해 받는 구역(3칸) 안에 들어왔는지. 그 전에는 무적.
+		-- 몬스터가 피해 받는 구역(파티 최장 사거리) 안에 들어왔는지. 그 전에는 무적.
 		if not isvalid(e) or e.TransformComponent == nil then return false end
 		return e.TransformComponent.WorldPosition.x <= self:HitZoneX()
 	end
@@ -7363,7 +7818,18 @@ script TowerRunManager extends Component
 		if self._T.arrivedAt == nil then self._T.arrivedAt = {} end
 		if self._T.arrivedAt[actor] ~= monster then
 			self._T.arrivedAt[actor] = monster
-			if timer > 0 then
+			-- 전투 개편(칸 없애기): 단일 대상이 바뀌어 같은 몬스터로 돌아온 경우엔 대기를 다시 비우지 않는다 (몬스터마다 첫 도달 1번)
+			if self._T.reachedOnce == nil then self._T.reachedOnce = {} end
+			local rk = actor.Id .. "|" .. monster.Id
+			local firstReach = not self._T.reachedOnce[rk]
+			self._T.reachedOnce[rk] = true
+			-- 확인용(2026-11-27): 맨 앞 몬스터가 이 캐릭터 사거리에 처음 닿은 위치 (개수 제한)
+			self._T.reachLogN = (self._T.reachLogN or 0) + 1
+			if self._T.reachLogN <= 30 then
+				local mx = monster.TransformComponent.WorldPosition.x
+				log("[VRF] reach first actor=" .. actor.Name .. " monster=" .. monster.Name .. " x=" .. string.format("%.2f", mx) .. " cell=" .. tostring(self:CellAt(mx)) .. " range=" .. tostring(self:ActorRange(actor)) .. " busy=" .. tostring(self:ActorBusy(actor)) .. " cd=" .. string.format("%.2f", timer))
+			end
+			if timer > 0 and firstReach then
 				self._T.arriveLogN = (self._T.arriveLogN or 0) + 1
 				if self._T.arriveLogN <= 12 then log("[VRF] arrive basic attack actor=" .. actor.Name .. " monster=" .. monster.Name .. " cdLeft=" .. string.format("%.2f", timer)) end
 				timer = 0

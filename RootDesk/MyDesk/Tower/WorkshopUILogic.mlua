@@ -100,7 +100,24 @@ script WorkshopUILogic extends Logic
 		if on then
 			self._T.sel = nil
 			self._T.key = nil
+			-- 키트 공통 팝업 열림 연출
+			_MainPanelLogic:PopupOpen(self:Find("Win"))
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotFx(integer m, integer s)
+		-- 구성원 칸 안착 연출(fx_get): 구매·바꿔 끼기·판매.
+		_MainPanelLogic:UiFx(self:Find("Win/Party/Row" .. m .. "/Slot" .. s .. "/FxGet"), "fx_get")
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer SlotIndex(string slot)
+		-- 장신구 종류 → 칸 번호(1~3).
+		for i, n in ipairs(self._T.slots) do
+			if n == slot then return i end
+		end
+		return 1
 	end
 
 	@ExecSpace("ClientOnly")
@@ -270,6 +287,7 @@ script WorkshopUILogic extends Logic
 		local sel = self._T.sel
 		if sel ~= nil and sel.kind == "shop" and sel.idx == i then self._T.sel = nil else self._T.sel = { kind = "shop", idx = i } end
 		self._T.key = nil
+		log("[VRF] workshop pick shop idx=" .. tostring(i) .. " slot=" .. tostring(it.slot) .. " selected=" .. tostring(self._T.sel ~= nil))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -283,10 +301,21 @@ script WorkshopUILogic extends Logic
 			local it = self._T.shop[sel.idx]
 			if it ~= nil and it.slot == slot and mgr.Meso >= it.price then
 				mgr:RequestShopBuy(sel.idx, m)
+				self:SlotFx(m, s)
 				self._T.sel = nil
+				log("[VRF] workshop buy request idx=" .. tostring(sel.idx) .. " who=" .. tostring(m) .. " slot=" .. slot)
+			else
+				-- 막힌 이유를 아래 안내 줄에 붉게 보여 준다 (종류가 다르거나 메소 부족)
+				local why = "같은 종류 칸(깜빡이는 칸)을 누르세요"
+				if it ~= nil and it.slot == slot then why = "메소가 부족합니다" end
+				local detail = self:Find("Win/Detail/Text")
+				if isvalid(detail) then detail.TextGUIRendererComponent.Text = "<color=#C0392B>" .. why .. "</color>" end
+				log("[VRF] workshop buy blocked idx=" .. tostring(sel.idx) .. " itemSlot=" .. tostring(it and it.slot) .. " clicked=" .. slot .. " meso=" .. tostring(mgr.Meso) .. " price=" .. tostring(it and it.price))
+				return
 			end
 		elseif sel ~= nil and sel.kind == "own" and sel.slot == slot and sel.m ~= m then
 			mgr:RequestAccMove(sel.m, m, slot)
+			self:SlotFx(m, s)
 			self._T.sel = nil
 		elseif self._T.own[m][slot] ~= nil then
 			if sel ~= nil and sel.kind == "own" and sel.m == m and sel.slot == slot then self._T.sel = nil else self._T.sel = { kind = "own", m = m, slot = slot } end
@@ -301,6 +330,7 @@ script WorkshopUILogic extends Logic
 		local sel = self._T.sel
 		if mgr == nil or sel == nil or sel.kind ~= "own" then return end
 		mgr:RequestAccUnequip(sel.m, sel.slot)
+		self:SlotFx(sel.m, self:SlotIndex(sel.slot))
 		self._T.sel = nil
 		self._T.key = nil
 	end
@@ -310,7 +340,10 @@ script WorkshopUILogic extends Logic
 		-- 다시 뽑기·나가기 요청.
 		local mgr = self:GetManager()
 		if mgr == nil then return end
-		if what == "reroll" then mgr:RequestShopReroll() end
+		if what == "reroll" then
+			mgr:RequestShopReroll()
+			_MainPanelLogic:UiFx(self:Find("Win/Shop/FxReroll"), "fx_execute")
+		end
 		if what == "leave" then mgr:RequestShopLeave() end
 		self._T.sel = nil
 		self._T.key = nil
@@ -327,6 +360,40 @@ script WorkshopUILogic extends Logic
 		if self._T.key ~= key then
 			self._T.key = key
 			self:Refresh(mgr)
+		end
+		self:TickBlink(delta)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickBlink(number delta)
+		-- 놓을 수 있는 칸 깜빡임: 진열 카드를 고르면 세 구성원의 같은 종류 칸, 끼운 장신구를 고르면 다른 구성원의 같은 종류 칸.
+		self._T.blinkT = (self._T.blinkT or 0) + delta
+		local sel = self._T.sel
+		local slotName = nil
+		local skipM = 0
+		if sel ~= nil and sel.kind == "shop" then
+			local it = (self._T.shop or {})[sel.idx]
+			if it ~= nil and not it.sold then slotName = it.slot end
+		elseif sel ~= nil and sel.kind == "own" then
+			slotName = sel.slot
+			skipM = sel.m
+		end
+		-- 깜빡임 그림 = 키트 선택 루프(fx_select_loop), 알파 맥동은 공통 UiPulse 가 맡는다
+		local count = 0
+		for m = 1, 3 do
+			for s = 1, 3 do
+				local e = self:Find("Win/Party/Row" .. m .. "/Slot" .. s .. "/Blink")
+				if isvalid(e) then
+					local on = slotName ~= nil and self._T.slots[s] == slotName and m ~= skipM
+					if e.Enable ~= on then _MainPanelLogic:UiPulse(e, on) end
+					if on then count = count + 1 end
+				end
+			end
+		end
+		local logKey = tostring(slotName) .. ":" .. tostring(count)
+		if self._T.blinkLog ~= logKey then
+			self._T.blinkLog = logKey
+			log("[VRF] workshop blink slot=" .. tostring(slotName) .. " targets=" .. tostring(count))
 		end
 	end
 

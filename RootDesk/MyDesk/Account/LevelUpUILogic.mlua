@@ -18,6 +18,15 @@ script LevelUpUILogic extends Logic
 	property number FadeIn = 0.25
 	property number ClickDelay = 0.5
 	property number FadeOut = 0.2
+	-- UI 키트 이펙트(Docs/UI/UI-Kit-Guide.md §4): 레벨업 = fx_levelup, 보상 = fx_get. 프레임 RUID는 쉼표 구분.
+	property Entity fxLevelUp = "90bc5b63-776d-4b68-aba7-f805022c538e"
+	property Entity fxMeso = "7ddd6ada-9256-4522-9922-d0f476a00a5d"
+	property Entity fxDia = "6efe4dcd-7374-4257-8167-46072ae88fcd"
+	property string FxLevelUpFrames = "0f532700a7864b90b30ecaf1767a1c2c,e7403855482e458186cdb6df76909dab,465e46bae3cc4c22b6ebd3aeb6280e5a,c37979c415954864ac52e596a67ddaa1,65786a97c18f4bb09b7a4c0a331206a8"
+	property number FxLevelUpMs = 300
+	property string FxGetFrames = "7d72e09e5a56419e80096a6f0839b026,71f3b37e359e4bb68d78ad4a819be3e2,154f5f5e4da84959bcffc7fbde9f57a4,349b51e770524132bafb070cf7b81774"
+	property number FxGetMs = 165
+	property number FxGetDelay = 0.3
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -38,6 +47,53 @@ script LevelUpUILogic extends Logic
 		-- 입력 차단 판 연결 해제.
 		if self._T.blockHandler ~= nil and isvalid(self.blocker) then self.blocker:DisconnectEvent(UITouchDownEvent, self._T.blockHandler) end
 		self._T.blockHandler = nil
+		self:StopAllFx()
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Frames(string csv)
+		-- 쉼표 구분 RUID 문자열 → 배열.
+		local out = {}
+		for id in string.gmatch(csv, "[^,]+") do table.insert(out, id) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayFx(Entity fx, table frames, number frameMs, boolean loop)
+		-- 키트 이펙트 재생(가이드 §4 공통 패턴): 꺼진 스프라이트를 켜고 프레임 RUID를 차례로 넣은 뒤 1회면 끈다.
+		if not isvalid(fx) or frames == nil or #frames == 0 then return end
+		local spr = fx.SpriteGUIRendererComponent
+		if self._T.fxTimers == nil then self._T.fxTimers = {} end
+		local old = self._T.fxTimers[fx.Id]
+		if old ~= nil then _TimerService:ClearTimer(old) end
+		local i = 1
+		spr.ImageRUID = DataRef(frames[1])
+		spr.Color = Color(1, 1, 1, 1)
+		fx:SetEnable(true)
+		local id = 0
+		id = _TimerService:SetTimerRepeat(function()
+			i = i + 1
+			if i > #frames then
+				if loop then i = 1 else
+					_TimerService:ClearTimer(id)
+					self._T.fxTimers[fx.Id] = nil
+					if isvalid(fx) then fx:SetEnable(false) end
+					return
+				end
+			end
+			if isvalid(fx) then spr.ImageRUID = DataRef(frames[i]) end
+		end, frameMs / 1000)
+		self._T.fxTimers[fx.Id] = id
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StopAllFx()
+		-- 재생 중인 이펙트 타이머를 모두 해제하고 노드를 끈다.
+		for _, id in pairs(self._T.fxTimers or {}) do _TimerService:ClearTimer(id) end
+		self._T.fxTimers = {}
+		for _, fx in ipairs({ self.fxLevelUp, self.fxMeso, self.fxDia }) do
+			if isvalid(fx) and fx.Enable then fx:SetEnable(false) end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -67,8 +123,16 @@ script LevelUpUILogic extends Logic
 			if #self._T.queue > 0 then self:Show(table.remove(self._T.queue, 1)) end
 			return
 		end
+		local prevT = self._T.t
 		self._T.t = self._T.t + delta
 		local t = self._T.t
+		-- 보상 획득 이펙트: 등장 FxGetDelay초 뒤 메소·다이아 아이콘 위에 fx_get 1회
+		if prevT < self.FxGetDelay and t >= self.FxGetDelay and self._T.closing < 0 then
+			local frames = self:Frames(self.FxGetFrames)
+			self:PlayFx(self.fxMeso, frames, self.FxGetMs, false)
+			self:PlayFx(self.fxDia, frames, self.FxGetMs, false)
+			log("[VRF] levelup fx_get play")
+		end
 		local a = math.min(1, t / self.FadeIn)
 		if self._T.closing >= 0 then
 			self._T.closing = self._T.closing + delta
@@ -91,6 +155,7 @@ script LevelUpUILogic extends Logic
 			self._T.t = -1
 			self._T.closing = -1
 			if isvalid(self.root) then self.root:SetEnable(false) end
+			self:StopAllFx()
 			log("[VRF] levelup banner hide")
 		end
 	end
@@ -146,6 +211,8 @@ script LevelUpUILogic extends Logic
 		self._T.t = 0
 		self._T.closing = -1
 		self:SetAlpha(0)
+		-- 레벨업 이펙트(원본 LEVEL UP 연출) 1회
+		self:PlayFx(self.fxLevelUp, self:Frames(self.FxLevelUpFrames), self.FxLevelUpMs, false)
 		log("[VRF] levelup banner show lv=" .. tostring(newLv) .. " meso=" .. tostring(meso) .. " dia=" .. tostring(dia) .. " unlock=" .. unlocks)
 	end
 

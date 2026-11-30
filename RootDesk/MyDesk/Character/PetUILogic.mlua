@@ -10,6 +10,8 @@ script PetUILogic extends Logic
 	-- 펫 아이콘 원본 크기(px, 리소스 조회값). 아이콘 피벗이 그림 모서리 밖이라 원본 피벗을 쓰지 않고(PreserveSprite None) 이 비율로 칸 중앙에 그린다.
 	property string IconSizes = "P01:32x28|P02:32x28|P03:36x24|P04:36x28|P05:32x20|P06:36x32|P07:32x28|P08:36x28|P09:36x28|P10:36x24|P11:32x32|P12:24x32|P13:36x36|P14:32x32|P15:32x32|P16:36x36|P17:32x36|P18:40x32|P19:36x32|P20:36x28|P21:32x36|P22:36x36|P23:32x32"
 
+	-- 등급 테두리(키트 grade_rare/epic/unique/legendary): 펫 등급 레어·에픽·유니크·레전더리(초월도 레전더리 테두리)
+	property string GradeRingRUIDs = "0aacf0c90bbd46b4834d47782713f48b,01282a12c74443fba53c9d30aeee6154,e04b1be31b934305bf220a3074e3ecf4,d344afeb7a5746d99bb144c2bedec5b3"
 	@HideFromInspector
 	property table handlers = {}
 
@@ -189,6 +191,29 @@ script PetUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void Fx(string sub, string key)
+		-- 키트 이펙트 노드 재생 (공통 연출 _MainPanelLogic, 가이드 §4).
+		local e = self:Find(sub)
+		if isvalid(e) then _MainPanelLogic:UiFx(e, key) end
+	end
+	@ExecSpace("ClientOnly")
+	method void Pulse(string sub, boolean on)
+		-- 선택·장착 대상 칸 강조(fx_select_loop 맥동).
+		local e = self:Find(sub)
+		if isvalid(e) then _MainPanelLogic:UiPulse(e, on) end
+	end
+	@ExecSpace("ClientOnly")
+	method void SetRing(string sub, integer grade)
+		-- 등급 테두리 그림 지정·표시.
+		local e = self:Find(sub)
+		if not isvalid(e) then return end
+		local rings = {}
+		for id in string.gmatch(self.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
+		local rid = rings[math.max(1, math.min(4, grade))]
+		if rid ~= nil and e.SpriteGUIRendererComponent.ImageRUID.DataId ~= rid then e.SpriteGUIRendererComponent.ImageRUID = DataRef(rid) end
+		if not e.Enable then e:SetEnable(true) end
+	end
+	@ExecSpace("ClientOnly")
 	method void SetColor(string sub, Color c)
 		-- 스프라이트 색 바꾸기.
 		local e = self:Find(sub)
@@ -313,10 +338,14 @@ script PetUILogic extends Logic
 			local before = tonumber(f[4]) or 0
 			local after = tonumber(f[5]) or 0
 			self._T.msg = "펫 " .. tostring(f[2] or "") .. "회 뽑기 완료"
-			if after > before then self._T.msg = self._T.msg .. " · 뽑기 Lv." .. tostring(after) .. " 달성!" end
+			if after > before then
+				self._T.msg = self._T.msg .. " · 뽑기 Lv." .. tostring(after) .. " 달성!"
+				self:Fx("GachaBg/FxLevel", "fx_levelup")
+			end
 			self:ShowResult(tokens)
 		elseif f[1] == "buy" then
 			self._T.msg = "뽑기권 " .. tostring(f[2] or "") .. "장 구매 완료"
+			self:Fx("GachaBg/FxGet", "fx_get")
 		elseif f[1] == "equip" then
 			local slot = f[2] or ""
 			local pid = f[3] or ""
@@ -373,10 +402,18 @@ script PetUILogic extends Logic
 				end
 				self:SetText(base .. "/Tag", tag)
 				self:SetTextColor(base .. "/Tag", tc)
+				-- 등급 테두리 + 공개 연출: 에픽·유니크·레전더리 이상은 등급 공개, 레어는 일반 획득
+				self:SetRing(base .. "/Ring", rec.p.grade)
+				local g = rec.p.grade
+				if g >= 4 then self:Fx(base .. "/FxReveal", "fx_reveal_legendary")
+				elseif g == 3 then self:Fx(base .. "/FxReveal", "fx_reveal_unique")
+				elseif g == 2 then self:Fx(base .. "/FxReveal", "fx_reveal_epic")
+				else self:Fx(base .. "/FxGet", "fx_get") end
 			end
 		end
 		self:SetText("Result/Box/Head/Title", "뽑기 결과 (" .. tostring(n) .. "마리)")
 		self:Show("Result", n > 0)
+		if n > 0 then _MainPanelLogic:PopupOpen(self:Find("Result/Box")) end
 		log("[VRF] pet ui result shown n=" .. tostring(n) .. " tokens=" .. tokens)
 	end
 
@@ -454,6 +491,7 @@ script PetUILogic extends Logic
 		if n ~= 1 and n ~= 10 then return end
 		local pp = pet
 		self:BeginRequest(pet, "draw")
+		if n == 10 then self:Fx("GachaBg/Draw10/FxExec", "fx_execute") else self:Fx("GachaBg/Draw1/FxExec", "fx_execute") end
 		pp:RequestPetDraw(n)
 	end
 
@@ -540,6 +578,7 @@ script PetUILogic extends Logic
 				self:SetText(base .. "/Lv", has and ("Lv." .. tostring(lv)) or "미보유")
 				self:SetTextColor(base .. "/Lv", has and Color(0.14, 0.17, 0.21, 1) or Color(0.90, 0.92, 0.95, 1))
 				_UIButtonLogic:SetSelected(self:Find(base), i == self._T.sel)
+				self:Pulse(base .. "/Sel", i == self._T.sel)
 			end
 		end
 		self:SetText("ListBg/Owned", "보유 " .. tostring(ownedN) .. " / " .. tostring(totalN))
@@ -551,6 +590,7 @@ script PetUILogic extends Logic
 			local has = lv ~= nil
 			self:SetIcon(self:Find("DetailBg/IconBg/Icon"), p, has and Color(1, 1, 1, 1) or self.LockedIconTint, 104)
 			self:SetColor("DetailBg/IconBg/Grade", self:GradeColor(p.grade))
+			self:SetRing("DetailBg/IconBg/Ring", p.grade)
 			self:SetText("DetailBg/Name", p.name)
 			self:SetText("DetailBg/Grade", p.gradeName)
 			self:SetTextColor("DetailBg/Grade", self:GradeColor(p.grade))
@@ -610,6 +650,7 @@ script PetUILogic extends Logic
 				_UIButtonLogic:SetDisabled(slotE, not open or busy)
 				local selected = open and ((p ~= nil and equipped[p.id] == s) or (target == s))
 				_UIButtonLogic:SetSelected(slotE, selected)
+				self:Pulse(base .. "/Sel", selected and not busy)
 			end
 		end
 		local nextNeed = 0

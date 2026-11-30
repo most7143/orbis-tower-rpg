@@ -1,18 +1,24 @@
 @Logic
 script MainNavUILogic extends Logic
 
-	-- 로비 공통 하단 탭. 고정 회색 발판 4개와 이동하는 선택 Sprite 1개를 분리한다.
+	-- 로비 공통 하단 탭. 고정 발판 4개와 이동하는 선택 Sprite 1개를 분리한다.
+	-- 3-B(2026-11-27): 발판·선택판을 공통 키트 탭 그림(tab_*)으로, 잠김·NEW·알림을 키트 표식(lock_small·new·fx_notify)으로 통일.
 	property string RootPath = "/ui/MainNavUI/Bar"
 	property string LobbyMapName = "Lobby"
 	property number SlideDuration = 0.36
 	property number BottomBleed = 64
 	property number SelectorY = 32
-	property string PlatformNormal = "3237c8459578444da8e28ac88875e77b"
-	property string PlatformHover = "17d114e8afa44912b525d4dd876d5fdc"
-	property string PlatformPressed = "404512066de0498aaef6fe3524bcba94"
-	property string SelectorNormal = "96d00a4b5e4148c4a81c05a47727567b"
-	property string SelectorHover = "e83aed93796640c4ac42e46382040271"
-	property string SelectorPressed = "e0eba98c86bc4a29abc68321543dabd5"
+	property string PlatformNormal = "5ddd85123e8340dda81e6ddbb480827f"
+	property string PlatformHover = "022e70f151e04e0a870ac60fbfc78069"
+	property string PlatformPressed = "1cf452d4d9c34b5a8901d5e2cd683829"
+	property string PlatformDisabled = "3053fcd322d64223a7e5c4f06db8148d"
+	property string SelectorNormal = "c82a79157f994050b02f2fe84c48174a"
+	property string SelectorHover = "c82a79157f994050b02f2fe84c48174a"
+	property string SelectorPressed = "c82a79157f994050b02f2fe84c48174a"
+	-- 키트 탭 글자색: 선택 흰색 · 기본 #D5DAE0 · 잠김 #8C949C
+	property Color LabelSelected = Color(1, 1, 1, 1)
+	property Color LabelNormal = Color(0.835, 0.855, 0.878, 1)
+	property Color LabelLocked = Color(0.549, 0.580, 0.612, 1)
 	property integer CurrentTab = 1
 
 	@HideFromInspector
@@ -43,10 +49,12 @@ script MainNavUILogic extends Logic
 			local button = _EntityService:GetEntityByPath(self.RootPath .. "/Controls/Tab" .. tostring(i))
 			local plate = _EntityService:GetEntityByPath(self.RootPath .. "/Bases/Plate" .. tostring(i))
 			if not isvalid(button) or not isvalid(plate) then return false end
-			tabs[i] = { entity = button, plate = plate, content = button:GetChildByName("Content"), title = titles[i], hover = false, pressed = false, disabled = false }
+			tabs[i] = { entity = button, plate = plate, content = button:GetChildByName("Content"), title = titles[i], hover = false, pressed = false, disabled = false,
+				lock = button:GetChildByName("Lock"), newMark = button:GetChildByName("New"), notifyFx = button:GetChildByName("FxNotify"), isNew = false, notify = false }
 		end
 		self._T.bar = bar
 		self._T.selector = selector
+		self._T.flash = selector:GetChildByName("Flash")
 		self._T.tabs = tabs
 		self._T.pages = {
 			_EntityService:GetEntityByPath("/ui/CharacterUI/Root"),
@@ -72,7 +80,13 @@ script MainNavUILogic extends Logic
 			end)
 			self:Bind(rec.entity, UITouchEnterEvent, function() if index == self.CurrentTab then return end rec.hover = true self:ApplyState(index) end)
 			self:Bind(rec.entity, UITouchExitEvent, function() rec.hover = false rec.pressed = false self:ApplyState(index) end)
-			self:Bind(rec.entity, UITouchDownEvent, function() if not rec.entity.ButtonComponent.Enable then return end rec.pressed = true self:ApplyState(index) end)
+			self:Bind(rec.entity, UITouchDownEvent, function()
+				-- 잠긴 탭은 글자 대신 툴팁으로 해금 조건을 보여 준다.
+				if rec.locked then self:ShowLockTip(index) return end
+				if not rec.entity.ButtonComponent.Enable then return end
+				rec.pressed = true
+				self:ApplyState(index)
+			end)
 			self:Bind(rec.entity, UITouchUpEvent, function() rec.pressed = false self:ApplyState(index) end)
 		end
 		self:ApplyLayout()
@@ -98,6 +112,7 @@ script MainNavUILogic extends Logic
 		self._T.bar.UITransformComponent.RectSize = Vector2(width, 92 + self.BottomBleed)
 		self._T.bar.UITransformComponent.anchoredPosition = Vector2(0, -self.BottomBleed)
 		self._T.selector.UITransformComponent.RectSize = Vector2(width / 4, 92)
+		if isvalid(self._T.flash) then self._T.flash.UITransformComponent.RectSize = Vector2(width / 4 + 28, 92 + 28) end
 		for i, rec in ipairs(self._T.tabs) do
 			local x = self:TabX(i)
 			rec.entity.UITransformComponent.anchoredPosition = Vector2(x, 0)
@@ -182,6 +197,9 @@ script MainNavUILogic extends Logic
 		elseif index == 3 then _GrowthUILogic:Open()
 		elseif index == 4 then _CharGachaUILogic:Open() end
 		local actual = self:VisibleTab()
+		-- 새로 열린 탭(NEW)은 한 번 열면 표식을 지운다.
+		local opened = self._T.tabs[actual]
+		if opened ~= nil and opened.isNew then opened.isNew = false end
 		self:SetSelected(actual, true)
 		log("[VRF] mainnav page=" .. tostring(actual) .. " requested=" .. tostring(index))
 	end
@@ -199,6 +217,8 @@ script MainNavUILogic extends Logic
 		self._T.move = nil
 		if animate and math.abs(current - target) > 0.1 then
 			self._T.move = { from = current, target = target, elapsed = 0 }
+			-- 선택 강조 순간: 선택판 둘레 fx_select_loop 가 0.4초 동안 사라진다.
+			if isvalid(self._T.flash) then _MainPanelLogic:UiFlash(self._T.flash, 0.4) end
 			log("[VRF] mainnav slide from=" .. tostring(current) .. " to=" .. tostring(target))
 		else
 			selector.UITransformComponent.anchoredPosition = Vector2(target, self.SelectorY)
@@ -214,6 +234,8 @@ script MainNavUILogic extends Logic
 			local locked = not self:CanOpen(i)
 			local disabled = locked or modal
 			if rec.locked ~= locked or rec.disabled ~= disabled or rec.initialized ~= true then
+				-- 플레이 중 잠김→열림으로 바뀐 탭은 NEW 표식(처음 상태는 제외, 저장하지 않는 표시 전용)
+				if rec.initialized == true and rec.locked == true and not locked then rec.isNew = true log("[VRF] mainnav new tab=" .. tostring(i)) end
 				rec.locked = locked
 				rec.disabled = disabled
 				rec.initialized = true
@@ -230,7 +252,9 @@ script MainNavUILogic extends Logic
 		local rec = self._T.tabs[index]
 		if rec == nil then return end
 		local bg = self.PlatformNormal
-		if not rec.disabled then
+		if rec.locked then
+			bg = self.PlatformDisabled
+		elseif not rec.disabled then
 			if rec.pressed then bg = self.PlatformPressed elseif rec.hover then bg = self.PlatformHover end
 		end
 		if rec.bg ~= bg then rec.plate.SpriteGUIRendererComponent.ImageRUID = DataRef(bg) rec.bg = bg end
@@ -243,14 +267,19 @@ script MainNavUILogic extends Logic
 			local glow = content:GetChildByName("Glow")
 			local icon = content:GetChildByName("Icon")
 			local title = rec.title
-			if rec.locked then title = title .. " · " .. _UnlockRules:LockText(index == 4 and "CharGacha" or "Slot") end
-			if isvalid(label) then label.TextGUIRendererComponent.Text = title end
+			if isvalid(label) then
+				label.TextGUIRendererComponent.Text = title
+				local col = self.LabelNormal
+				if rec.locked then col = self.LabelLocked elseif self.CurrentTab == index or rec.hover then col = self.LabelSelected end
+				label.TextGUIRendererComponent.FontColor = col
+			end
 			if isvalid(glow) then
 				glow.TextGUIRendererComponent.Text = title
 				glow:SetEnable(rec.hover and not rec.disabled and not rec.pressed)
 			end
 			if isvalid(icon) then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, self.CurrentTab == index and 1 or 0.74) end
 		end
+		self:ApplyMarks(rec)
 		if index == self.CurrentTab then
 			local selected = self.SelectorNormal
 			if not rec.disabled then
@@ -258,6 +287,36 @@ script MainNavUILogic extends Logic
 			end
 			self._T.selector.SpriteGUIRendererComponent.ImageRUID = DataRef(selected)
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyMarks(table rec)
+		-- 키트 표식: 잠김 = 자물쇠, 새로 열림 = NEW, 알림 = fx_notify 펄스. 한 탭에 하나만 보인다(잠김 > NEW > 알림).
+		local showLock = rec.locked == true
+		local showNew = not showLock and rec.isNew
+		local showNotify = not showLock and not showNew and rec.notify
+		if isvalid(rec.lock) and rec.lock.Enable ~= showLock then rec.lock:SetEnable(showLock) end
+		if isvalid(rec.newMark) and rec.newMark.Enable ~= showNew then rec.newMark:SetEnable(showNew) end
+		if isvalid(rec.notifyFx) and rec.notifyFx.Enable ~= showNotify then _MainPanelLogic:UiNotify(rec.notifyFx, showNotify) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetTabNotify(integer index, boolean on)
+		-- 다른 화면이 하단 탭 알림(수령 가능·새 항목)을 켜고 끈다. 표시 전용이며 저장하지 않는다.
+		if not self:Setup() then return end
+		local rec = self._T.tabs[index]
+		if rec == nil or rec.notify == on then return end
+		rec.notify = on
+		self:ApplyState(index)
+		log("[VRF] mainnav notify tab=" .. tostring(index) .. " on=" .. tostring(on))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowLockTip(integer index)
+		-- 잠긴 탭 누름: 해금 조건 툴팁(기존 잠금 문구 그대로).
+		local rec = self._T.tabs[index]
+		if rec == nil then return end
+		_TooltipLogic:ShowText(rec.entity, rec.title, _UnlockRules:LockText(index == 4 and "CharGacha" or "Slot"))
 	end
 
 	@ExecSpace("ClientOnly")

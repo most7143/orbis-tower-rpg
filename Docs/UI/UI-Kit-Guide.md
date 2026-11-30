@@ -1,0 +1,433 @@
+# 공통 UI 키트 가이드 (원본 메이플 리소스)
+
+> 작성 2026-11-27 · 단계 1·2 결과물. 새 화면을 만들거나 기존 화면을 교체할 때 **이 문서 + `output/ui/kit/manifest.json` + `ui_kit.cjs`** 만 보면 되도록 정리했다.
+> 우선순위: CLAUDE.md 사용자 확정 규칙 > 이 문서 > [UI-Design-System.md](../UI-Design-System.md)(색 의미·버튼 4상태 원칙은 그대로 이어받음).
+
+## 0. 폴더 구조
+
+| 위치 | 내용 | 범위 |
+|---|---|---|
+| `output/ui/kit/manifest.json` | 부품 키 → RUID·원본 경로·수정 여부·크기·9-slice·상태 그림·팔레트·규칙·창 골격·이펙트 | 키트 전체의 기준표 |
+| `output/ui/kit/common/frame/` | 창 틀·판(window_light, window_titled, panel_dark, panel_inner, toast) | common |
+| `output/ui/kit/common/control/` | 탭·닫기·칸·목록 줄·스크롤·체크·토글·입력·구분선·재화 칩·게이지 | common |
+| `output/ui/kit/common/mark/` | 등급 테두리·알림 점·자물쇠·NEW·쿨타임 덮개·선택 테두리 | common |
+| `output/ui/kit/common/button/` | 승인 공용 버튼 36장(초록·파랑·회색 × 3길이 × 4상태, `common_buttons`와 같은 파일·같은 RUID) | common |
+| `output/ui/kit/common/fx/<키>/NN.png` | UI 이펙트 프레임 | common |
+| `output/ui/kit/screen/<화면>/` | 한 화면에서만 쓰는 그림(3단계에서 화면별로 추가) | screen |
+| `output/ui/battle_hud_orig/` | 전투 HUD 전용 원본 그림(다른 에이전트 작업). 게이지·홈·재화판 4종은 키트 공용으로 승격 | screen(BattleHUD) |
+| `/Volumes/P7/MapleStoryWorld/수정한리소스/ui_kit_common/<분류>/` | 위 common 과 같은 파일(SSD 보관본). 원본 경로 대응은 `수정한리소스/README.txt` 2026-11-27 항목 | common |
+| `output/preview/ui_kit/kit_sheet.png` | 모든 부품·상태·팔레트·이펙트 대조표(원본 / MSW 등록본 나란히) | 미리보기 |
+| `.claude/skills/msw-ui-system/scripts/ui_kit.cjs` | UIBuilder 를 감싼 키트 도우미 | 도구 |
+
+옛 위치(파일은 지우지 않음, manifest `legacy` 에 '이전됨' 표시):
+- `output/ui/growth_neutral/` → 키트 키로 대체(panel_* → window_light/panel_inner, tab_* → tab_*, card_*/slot_* → slot_*/row_*, close_* → close_*, outline_selected → select_ring).
+- `output/ui/common_buttons/`, `수정한리소스/common_buttons/` → `kit/common/button/` 로 복사, RUID 동일.
+
+미리보기: ![키트 대조표](../../output/preview/ui_kit/kit_sheet.png)
+
+## 1. 팔레트 (모든 부품을 이 색으로 맞춘다)
+
+| 키 | 색 | 쓰임 |
+|---|---|---|
+| charcoal | `#2E353D`(알파 0.9) | 창 외곽·머리띠·어두운 판 (원본 신형 창 차콜 그대로) |
+| charcoal_line / charcoal_hi | `#242C34` / `#475460` | 차콜 판 바깥선 / 안쪽 밝은 윤곽, 비선택 탭(#6C7785 계열) |
+| body / inner / slot | `#EEEEEE` / `#DCDFE0` / `#C4C4C4` | 밝은 본문 / 정보 묶음 판 / 칸 면 |
+| line | `#C9CED4` | 밝은 면 구분선 |
+| blue / blue_soft | `#3A9CDD` / `#A5D4F4` | 탭 선택·선택 테두리·탐색 / 선택된 줄·칸의 옅은 면 |
+| green_action / green_text | `#99B80E` / `#347F24` | 성장 실행 버튼 / 유리한 수치 |
+| red / red_dot | `#D94545` / `#E4293F` | 부족·오류·불리한 수치 / 알림 점 |
+| gray | `#878787` | 취소·보조 버튼 |
+| text_1 / text_2 / text_3 | `#242B36` / `#5C6675` / `#A7AEB6` | 밝은 면 기본 / 보조 / 비활성 글자 |
+| text_on_dark | `#FFFFFF` | 차콜·파랑·초록 위 글자 |
+
+**보정 규칙**: 원본 그림의 색이 팔레트와 다르면 **색상(Hue)만** 바꾼다(밝기·음영·알파·형태 유지). 이번 키트에서 청록(#33BBCC 부근)→파랑 `#3A9CDD`, 노랑 발광→파랑, 청록 닫기→차콜로 보정했다.
+
+**의미 색 예외(보정하지 않음)**
+
+| 예외 | 색 | 이유 |
+|---|---|---|
+| 등급 테두리 rare / epic / unique / legendary | `#74AFFF` / `#D189FF` / `#FFCC00` / `#00FF00` | 등급 의미색 |
+| 공용 파랑 버튼 B04 | `#37A6C4`(청록 기운) | 사용자 승인본. 특수 기능 버튼에만 쓰므로 그대로 둔다 |
+| HP / MP 게이지 | 분홍빨강 / 청록 | 체력·마나 의미색 |
+| fx_success 금빛, fx_levelup 원본, 등급 공개 연출 | 원본 | 성공·레벨업·등급 의미 |
+| 직업·스킬·아이템 아이콘, 일러스트 | 원본 | 콘텐츠 그림 |
+| star_full 노랑 별 (3-E) | `#FFD800` | 별 단계(스타포스) 의미색 |
+| 계정 꾸미기 테두리 색 (4.5 확인) | 금 `#E3C276` · 파랑 · 보라 · 은 · 초록 · 분홍 · 주황 · 빨강 · 프리즘 | 계정 프레임 아이템 색(콘텐츠). `AccountUILogic.SquareFrame` 이 칠한다 |
+| 펫 등급 막대 (4.5 확인) | `PetUILogic.GradeColor` | 펫 등급 의미색. `.ui` 의 회색 `#808080` 은 자리표시 |
+| 슬롯 강화 부위 실루엣 (4.5 확인) | `#404A57` | UI-Design-System 실루엣 규칙. `SlotUILogic.SlotSilhouetteColor` |
+| 지역·보스 파노라마 대체 하늘색 (4.5 확인) | `#5475B8` | 캡처 그림이 없을 때만 쓰는 바탕(로직이 칠함) |
+
+> 팔레트에 아직 없는 색(4.5 점검에서 발견, 사용자 결정 대기): 어두운 판·툴팁 위 유리/불리 수치(현재 `GoddessStatusUILogic` 이 `#A6E885` / `#FF9196` 사용), 보스 그로기 노랑(`#FFE14D`). 새 화면은 쓰지 말고, 필요하면 팔레트에 `good_on_dark` / `bad_on_dark` 를 먼저 정한 뒤 쓴다.
+
+## 2. 부품 목록
+
+배율: 원본 픽셀을 nearest **2배**(체크·토글·닫기 3배, 게이지 채움 1배), 필터 Point, 피벗 (0.5, 0.5). 9-slice 값은 업로드 그림 기준(px)이며 MSW 저장소에 등록해 두었다. 모든 렌더러 Color 흰색·PreserveSprite None.
+
+### 2-1. 창 틀·판
+
+| 키 | 원본 | 수정 | 크기 | 9-slice L/B/R/T | 쓰임 |
+|---|---|---|---|---|---|
+| window_titled | `UIWindow8.img/Title/backgrnd` | 영문 제목 지움, 머리띠 100→32px·아래 띠 축소 | 96×148 | 36/52/36/80 | 팝업·전체 페이지(머리띠 64 + 밝은 본문) |
+| window_light | `UIEquip.img/Equip/Symbol/backgrnd` | 가운데만 잘라 줄임 | 80×80 | 28/28/28/28 | 확인창·카드·제목 없는 창 |
+| panel_dark | `StatusBar3.img/mainBar/submenu/backgrnd/0+2` | 두 장 이어 붙임 | 80×92 | 16/28/16/16 | HUD 판·어두운 정보 판 |
+| panel_inner | `UISettings.img/settings/searchResultBox/Top+1px+bottom` | 세 조각 이어 붙임 | 64×48 | 12/12/12/12 | 본문 안 정보 묶음 |
+| toast | `UIMapleHome.img/mapleHomeToast/backgrnd` | `!` 아이콘·점 지움 | 48×48 | 12/12/12/12 | 토스트 |
+| tooltip_frame / tooltip_line | `UIToolTip.img/Item/Equip/frame/common` | 기존 업로드 재사용 | 648×120 / 648×6 | 16/24/16/60 · 32/0/32/0 | 툴팁 |
+| (dim) | — | 흰 사각 + 검정 0.55 | — | — | 팝업 뒤 어둡게(원본 그림 불필요) |
+
+### 2-2. 컨트롤 (상태 그림 = SpriteSwap)
+
+| 그룹 | 상태 키 | 원본 | 수정 | 크기 / 9-slice |
+|---|---|---|---|---|
+| tab | normal, hover, pressed, disabled, selected | `UINpcShop.img/Shop/tab_npc/normal·selected` | 선택 청록→파랑, 호버·눌림·비활성 새로 만듦 | 48×44 / 12,16,12,8 |
+| close | normal, hover, pressed, disabled | `UIWindow4.img/invadeSetting/btClose/4상태` | 청록 몸체→차콜, 22×22 맞춤 | 66×66 Simple(터치 88 확장) |
+| arrow_left, arrow_right (3-D 추가) | normal, hover, pressed, disabled | `UIBoss.img/Main/Recruit_wnd/button_Prev·button_Next/4상태` | 색 보정 없음(원본 차콜이 팔레트와 같은 계열), nearest 3배 | 78×48 Simple(터치 96×88 확장) |
+| slot | normal, hover, pressed, disabled, selected | `UIEquip.img/Equip/EquipTab/Slots/1` | 상태 새로 만듦, 선택=옅은 파랑+파랑 테두리 | 84×84 / 12 |
+| row | normal, hover, pressed, disabled, selected | `UIParty.img/mainUI/partyWnd/entity/back/normal·selected` | 선택 청록→옅은 파랑, 나머지 새로 만듦 | 64×78 / 8 |
+| scroll_thumb, scroll_track | normal, hover, pressed (+disabled=알파 0.4) | `UIInventory.img/Bag/New/Bag_wnd/scroll_slot/enabled/thumb0~2, base` | 원본 그대로(홈만 줄임) | 18×52, 18×80 / 0,8,0,8 |
+| check | off, on (+disabled=알파 0.45) | `Basic.img/CheckBox49/0·1` | 체크 청록→파랑 | 36×36 |
+| toggle | off, on (+disabled=알파 0.45) | `Basic.img/CheckBox52/0·1` | 켬 청록→파랑 | 75×39 |
+| input | — | `UISettings…/layer_editbg_burstShotCount` | 줄임 | 48×48 / 8 |
+| divider | — | `UISettings.img/settings/divider` | 줄임 | 120×4 / 4,0,4,0 |
+| chip(재화) | — | `UISettings.img/settings/layer_searchBg` | 줄임 | 64×48 / 24,0,24,0 |
+| gauge_track / gauge_fill_green / gauge_fill_blue | — | `UICashShop.img/mvpView/gradeWnd/gaugeBar_next·now/gauge` | 회색 바탕(기존), 파랑은 청록→파랑 | 1배, 6,0,6,0 |
+| gauge_groove / gauge_fill_hp / gauge_fill_mp / currency_plate | — | `StatusBar3.img/mainBar/status…`, `main/namePlate` | 전투 HUD 작업분 승격(1배) | battle manifest |
+| button | normal, hover, pressed, disabled × green/blue/gray × short/medium/long | 승인 공용 버튼 | 그대로 | 160/280/426×80 / 16,12,16,12 |
+
+### 2-3. 표식
+
+| 키 | 원본 | 크기 | 쓰임 |
+|---|---|---|---|
+| grade_rare/epic/unique/legendary | `IdleStoryUI.img/fusion/potentialBorder/*` | 40×40 / 16(Sliced) | 칸 위 등급 테두리 |
+| reddot | `UIWindowEvent5.img/2606eterion/layer_redDot` | 40×40(표시 24) | 정적 알림 점 |
+| lock / lock_small | `IdleStoryUI.img/map/buttons/lock`, `character/skillIcon/locked` | 72×72 / 40×46 | 잠긴 메뉴·층 / 잠긴 칸 |
+| new | `UIEventList.img/UIList/flags/new` | 58×32 | 새 항목 |
+| cooldown_cover | `IdleStoryUI.img/character/skillIcon/cover` | 72×72 / 12 | 쿨타임·사용 불가 덮개 |
+| select_ring | `StatusBar3.img/mainBar/quickSlot/selected/0`(노랑→파랑) | 80×80 / 16 | 칸 선택 테두리(얹기) |
+| star_full / star_empty (3-E 추가) | `Enchant.img/starForce/summaryStar/normal·empty` | 44×40(nearest 4배) | 별 단계 표시(채운 별 / 빈 별, 다음에 채울 칸 = 채운 별 + 알파 0.45) |
+
+## 3. 공통 규칙
+
+| 항목 | 규칙 |
+|---|---|
+| 여백 단위 | 8px. 창 안쪽 24, 묶음 사이 16, 컨트롤 사이 12, 머리띠 64, 목록 줄 64, 칸 88/112/132 |
+| 제목 글자 | Maple 30 흰색(차콜 머리띠 위), 외곽선 없음, 왼쪽 정렬 여백 24 |
+| 본문 글자 | Default 24 `#242B36` / 보조 20 `#5C6675` / 유리 `#347F24` / 불리 `#D94545` |
+| 탭 글자 | Maple, 크기 = 탭 높이 × 0.4 안팎(20~30, 기본 24 · 숫자만 있는 단계 탭은 40까지), 선택 흰색 · 기본 `#D5DAE0` · 비활성 `#8C949C` |
+| 버튼 글자 | `common_buttons/IMPLEMENTATION.md` 구조(Labels/Glow/Front, 외곽선·그림자, 호버 발광, 눌림 Y−2, 비활성 알파 0.35 + 입력 차단). 글자는 **Labels/Front**(버튼 자체 글자는 꺼진 원본이며 로직이 쓰는 곳). 크기 = 버튼 높이 × 0.4(높이 80 → 32, 최대 36). 4.5 점검 실측: 83개 중 대부분이 이 비율 |
+| 글꼴 | `Default`(본문·숫자) 또는 `Maple`(제목·탭·버튼)만 쓴다. `Dotum` 등 다른 이름은 쓰지 않는다(4.5 에서 전투 HUD 10곳 고침) |
+| 글자 크기 하한 | 본문 20 이상 권장. 18 미만은 전투 HUD 숫자·칸 안 작은 수량처럼 공간이 없는 곳만 |
+| 상태 전환 | 글자 버튼: 공용 버튼 구조(UIButtonLogic 이 RUID로 자동 인식). 그 밖의 클릭 부품: ButtonComponent Transition=SpriteSwap(2) + ImageRUIDs(Highlighted/Pressed/Disabled), Selectable=false — UIButtonLogic 이 키트 역할(kit_tab·row·slot·close·check·toggle, §9)로 자동 인식해 팔레트 글자색을 쓴다. 영구 선택은 기본 그림을 selected 로 교체(UIButtonLogic.SetSelected). 비활성은 ButtonComponent.Enable=false + CanvasGroup.Interactable=false(UIButtonLogic.SetDisabled 가 둘 다 처리) |
+| 색 의미 | 파랑=탭·선택·탐색 / 초록=성장 실행·유리 / 빨강=부족·오류·알림 / 회색=보조·취소 / 차콜+밝은 회색=모든 창 골격 |
+| 글자 최소화 | 칸 종류·안내 문장은 화면에 쓰지 않는다. 구분은 아이콘·테두리·색, 설명은 툴팁(`kit.tooltip`) |
+| 섞지 않기 | 한 판 안에서 2배 키트 부품과 1배 전투 HUD 그림, 구 `growth_neutral` 그림을 섞지 않는다 |
+| 금지 영역 | 화면 오른쪽 위 x≥740, y≥410(PC 기본 메뉴)에 클릭 UI 금지. 닫기 X 는 그 왼쪽 |
+
+### 창 종류별 골격
+
+| 종류 | 바탕 | 기본 크기 | 앵커 | 닫기 X | 어둡게 | 구성 |
+|---|---|---|---|---|---|---|
+| fullpage | window_titled | 1920×988 | 위 가운데 | 없음(하단 탭 이동) | 없음 | 머리띠(제목) + 탭 줄 + 본문 |
+| popup | window_titled | 880×640 | 가운데 | 있음 | 0.55 | 머리띠(제목·X) + 본문 + 아래 버튼 줄 |
+| confirm | window_light | 640×360 | 가운데 | 없음 | 0.55 | 한두 줄 + 회색 취소 / 초록 확인 |
+| toast | toast | 640×88 | 위 가운데 | 없음 | 없음 | 흰 글자 한 줄, 2초 뒤 사라짐 |
+| tooltip | tooltip_frame | 420×160 | 자유 | 없음 | 없음 | 제목 + 구분선 + 설명 |
+| hud_plate | panel_dark | 320×92 | 자유 | 없음 | 없음 | 정보 판·제목 띠 |
+
+## 4. UI 이펙트
+
+원본 UI 연출(`Enchant.img`, `IdleStoryUI.img`, `HexaMatrixUI.img`, `StatusBar3.img`)에서 골랐다. 프레임은 원본 XML 기준점(origin)으로 정렬해 같은 캔버스에 맞췄고(피벗 가운데), 간격은 원본 delay 를 프레임 수로 나눠 다시 잡았다. MSW 자원 검색에서 같은 원본 애니메이션을 찾지 못해 **프레임별 스프라이트로 업로드**했다(업로드 도구가 animationclip 을 받지 않음, 기존 상자 연출과 같은 방식).
+
+| 키 | 원본 | 프레임 / 간격 | 루프 | 권장 크기 | 쓰는 곳 |
+|---|---|---|---|---|---|
+| fx_execute | `Enchant.img/effect/common/itemUse`(청록→파랑) | 4 / 150ms | 1회 | 96×96 | 성장 실행 버튼을 누른 순간, 대상 칸 위 |
+| fx_success | `Enchant.img/effect/starForce/0/success/itemIcon/front` | 4 / 180ms | 1회 | 172×168 | 강화·합성·돌파 성공 |
+| fx_fail | `…/starForce/0/fail/itemIcon/front` | 3 / 240ms | 1회 | 200×208 | 강화 실패 |
+| fx_get | `Enchant.img/effect/common/itemIncome` | 4 / 165ms | 1회 | 88×88 | 보상 수령·아이템 획득·결과 칸 공개 |
+| fx_reveal_epic / unique / legendary | `Enchant.img/fullScreen_potential/choiceBox/eff/rankUp/*`(back+front 합성) | 2~3 / 220~330ms | 1회 | 180×216 | 뽑기·등급 상승 결과 카드 공개(등급색 예외) |
+| fx_notify | `StatusBar3.img/mainBar/menu/Notify` | 3 / 240ms | 루프 | 38×44 | 수령 가능·새 항목 알림(메뉴·탭 오른쪽 위) |
+| fx_select_loop | `IdleStoryUI.img/character/skillHighlight`(청록→파랑) | 1장 + 알파 맥동 720ms | 루프 | 칸 +28px | 선택 칸·장착 가능 칸·다음에 누를 칸 |
+| fx_levelup | `IdleStoryUI.img/battle/world/levelUp`(LEVEL UP 원본 글자) | 5 / 300ms | 1회 | 212×244 | 레벨업·차수 돌파·새 스킬 획득 |
+| fx_burst | `HexaMatrixUI.img/hexaSkillPopUp/enforcementAlert/enforcementEffect`(청록→파랑) | 4 / 150ms | 1회 | 324×308 | 중요 결과 팝업이 열릴 때 가운데 |
+| fx_boss_warning | `UIWindow4.img/bossWarning/warning/0~5`(전투 HUD 작업분) | 6 / 200ms | 1회 | 544×224 | 보스 첫 등장(전투 화면 전용) |
+
+### 이펙트를 꼭 넣어야 하는 상호작용 지점
+
+| 지점 | 이펙트 | 대상 화면(3단계) |
+|---|---|---|
+| 성장 실행 버튼 누름(강화·합성·은총·각인·심볼 강화) | fx_execute → 결과에 따라 fx_success / fx_fail | GrowthUI, GraceUI, EngraveUI, SymbolUI, SkillUI, MagicBookUI, PetUI, RelicUI |
+| 뽑기 결과 공개 | 등급별 fx_reveal_* (레어 이하는 fx_get) | GachaUI, CharGachaUI, RelicUI(유물 뽑기), TarotUI |
+| 보상 수령·획득 | fx_get | OfflineUI, ResultPopup, LevelUpUI, DealUI, MysteryUI, WorkshopUI |
+| 새 항목·수령 가능 알림 | fx_notify(+정적 reddot 대체) | MainNavUI, LobbyUI, MainPanel, AccountUI, GrowthUI 탭 |
+| 선택 칸·장착 가능 칸 강조 | fx_select_loop | CharacterUI, SkillUI, PetUI, EngraveUI, SymbolUI |
+| 레벨업·돌파·새 스킬 | fx_levelup | LevelUpUI, CharacterUI(차수 돌파), SkillUI |
+| 중요 결과 팝업 열림 | fx_burst | ResultPopup, 강화 결과, 보스 보상(DealUI) |
+| 일반 팝업 열림 | 이펙트 없음 — 0.15초 크기 0.92→1 + 알파 0→1 | 모든 popup |
+
+### 공통 런타임 함수 (3-B, 2026-11-27 — 이것을 먼저 쓴다)
+
+모든 화면이 같은 함수를 쓰도록 `RootDesk/MyDesk/Tower/MainPanelLogic.mlua`(항상 켜진 @Logic)에 모았다. 타이머 없이 `OnUpdate` 에서 프레임을 넘기므로 정리할 타이머가 없다. 프레임 RUID 는 manifest `effects` 와 같다(`UiFxDef`).
+
+| 호출 | 하는 일 |
+|---|---|
+| `_MainPanelLogic:PopupOpen(box)` | 일반 팝업 열림: 0.15초 크기 0.92→1 + (box 에 CanvasGroup 이 있으면) 알파 0→1. 창 루트를 켠 직후 부른다 |
+| `_MainPanelLogic:UiFx(fx, "fx_get")` | kit.fx 노드를 첫 프레임부터 재생. 1회 이펙트는 끝나면 스스로 꺼진다 |
+| `_MainPanelLogic:UiStopFx(fx)` | 멈추고 끈다 |
+| `_MainPanelLogic:UiNotify(fx, true)` | kit.notify 노드를 알림 펄스로 등록. 화면에 보일 때(`EnabledInHierarchy`)만 프레임을 넘기므로, 점(부모)을 켜고 끄면 같이 보이고 숨는다 |
+| `_MainPanelLogic:UiFlash(fx, 0.4)` | fx_select_loop 그림을 켜고 알파 1→0 (탭 선택 순간) |
+| `_MainPanelLogic:UiPulse(fx, true)` | fx_select_loop 알파 1.0↔0.4 맥동 (선택·수령 가능 칸) |
+
+- 적용 예: ConfirmUI(중단 확인)·OfflineUI·AccountUI 열림 = `PopupOpen`, OfflineUI 보상 안착 = `UiFx(…,"fx_get")`, 로비 오프라인 버튼·구간 상자·하단 메뉴 알림 = `UiNotify`, 하단 메뉴 선택 = `UiFlash`, MainPanel 강화 = `fx_execute` → `fx_success`/`fx_fail`.
+- 3-C 적용 예(성장 묶음): 실행 버튼 누름 = 대상 칸 위 `UiFx(…,"fx_execute")`, 서버 결과 = `fx_success`/`fx_fail`(슬롯 강화·각인·은총·스킬 합성), 스킬 레벨업·고유 패시브·새 스킬 = `fx_levelup`, 큐브 구매 = `fx_get`, 선택 칸 = 칸 +28px `fx_select_loop` 노드를 `UiPulse(노드, 선택 여부)`(옛 `SetEnable` 대신), 성장 탭·각인 칸 알림 = `kit.notify` + `UiNotify`. 마법의 서 열림 = `PopupOpen(Win)`.
+- 3-C 메모: 화면 폭 전체 띠(성장 탭 줄)는 둥근 panel_dark 대신 팔레트 charcoal 단색. 밝은 면 위 lock_small 은 보조 글자색(text_2) 틴트. 달성/미달성 표시 칸(각인 루트 보너스)은 달성 = 공용 초록 버튼 normal 그림 + 흰 글자, 미달성 = row_disabled + 보조 글자.
+- 3-D 적용 예(캐릭터·뽑기 묶음): 뽑기 버튼 누름 = 버튼 자식 `FxExec` 에 `fx_execute`, 결과 칸 공개 = 칸 자식 `Ring`(kit.grade, 꺼짐) 그림을 등급에 맞게 바꿔 켜고 `FxReveal` 한 노드에 등급 키(`fx_reveal_epic/unique/legendary`)로 `UiFx`, 낮은 등급은 `FxGet` 에 `fx_get`. 등급 대응: 캐릭터 뽑기 2~5 → 레어~레전더리(공개 연출 3·4·5), 스킬 뽑기 3차·4차·하이퍼·5차 → 레어~레전더리(공개 4차 이상), 펫 레어·에픽·유니크·레전더리(+초월) → 같은 등급(공개 에픽 이상). 캐릭터 레벨업·전직 = `fx_levelup`, 전직으로 새로 배운 스킬 칸 = 칸 자식 `FxNew` 에 `fx_levelup`, 스킬 뽑기 새 스킬 팝업 = `fx_levelup`, 레벨업 가능 캐릭터 = 목록 줄·[정보] 탭 `kit.notify` + `UiNotify`, 선택 칸(목록·편성·스킬·교환 직업·펫 칸·장착 대상 칸) = `Sel` 노드 `UiPulse`. 확률·교환 창·펫 결과 창·새 스킬 팝업·스킬 뽑기 창 열림 = `PopupOpen`.
+- 3-D 메모: `UiFxDef` 에 `fx_reveal_epic/unique/legendary` 3종을 더했다(같은 캔버스라 노드 하나로 재생). 등급 공개 원본 캔버스는 그림이 오른쪽 아래로 치우쳐 있어(그림 중심 = 캔버스 중심 + (110, −120)px) 0.3배 노드는 `pos` 를 (−34, +32) 옮겨 칸 가운데에 맞춘다. `fx_levelup` 은 그림이 캔버스 위쪽에 있어 노드 중심보다 위(0.5배 기준 약 +59px)에 그려진다. 닫기 X 로 바꾼 버튼에 글자가 있던 화면(스킬 뽑기 닫기/뒤로)은 글자 컴포넌트를 끄고 X 그림 하나로 둔다(기능은 그대로).
+- 3-E 적용 예(전투 중 화면 묶음): 스킬·돌파 선택 카드(TarotUI Choice/Pick, UIScale 0.72 유지) = 칸 slot 5상태 + 카드 종류별 등급 테두리 `Ring`(패시브 rare / 액티브 epic / 하이퍼 unique / 5차 legendary) + 마우스 올린 카드 `Sel` 의 `UiPulse` + 카드가 펼쳐질 때 등급 공개(레어 = `fx_get`, 그 위 = `fx_reveal_*`) + 고른 순간 루트 노드 `FxPickBurst`(`fx_burst`, 강화·돌파) / `FxPickLevel`(`fx_levelup`, 새 스킬)을 고른 카드 위치로 옮겨 재생. 직업 선택 카드 = 칸 slot 상태 그림(로직 `JobCardRUIDs`) + 선택 카드 `Sel` 맥동, 확인 버튼 = 공용 초록 long 4상태. 여신의 제안(DealUI) 열림 = `PopupOpen` + `fx_burst`, 제안 고름 = 루트 `FxGetAngel/Devil` 에 `fx_get`. 정비소(WorkshopUI) 열림 = `PopupOpen`, 진열 카드 = 줄 row(선택·판매 완료는 UIButtonLogic 선택·비활성), 장착 칸 = slot, 놓을 칸 깜빡임 `Blink` = `fx_select_loop` 그림 + `UiPulse`, 구매·바꿔 끼기·판매 = 칸 `FxGet` 에 `fx_get`, 다시 뽑기 = `fx_execute`. 물음표(MysteryUI) 열림 = `PopupOpen`, 받는다 = 루트 `FxGet` 에 `fx_get`.
+- 3-E 메모: 누르면 창이 바로 닫히는 화면(스킬 선택·여신의 제안·물음표)의 확정 연출은 창 안이 아니라 화면 파일 루트 바로 아래 노드에 둔다(창이 꺼져도 이어서 보임). 카드 별은 키트 `star_full/star_empty`(새 표식), NEW 배지는 키트 `new`(116×64 = 2배). 여신의 제안은 화면 어둡게 판(ScreenDim)이 창 위에 그려지던 형제 순서를 창 아래로 바꿨다.
+- `PopupOpen` 의 알파는 CanvasGroup 이 있어야 한다. 없는 창은 `addComponent(…CanvasGroupComponent…)` 로 넣는다(3-B 에서 ConfirmUI Box·OfflineUI Panel 추가).
+
+### 런타임 재생 패턴 (참고 — 위 공통 함수를 못 쓰는 특수한 경우만 화면 로직에 직접)
+
+```lua
+-- .ui 에는 kit.fx 로 만든 꺼진 스프라이트(Enable=false)가 있다. frames = manifest.effects[key].ruids
+@ExecSpace("ClientOnly")
+method void PlayFx(Entity fx, table frames, number frameMs, boolean loop)
+	if not isvalid(fx) or frames == nil or #frames == 0 then return end
+	local spr = fx.SpriteGUIRendererComponent
+	if self._T.fxTimers == nil then self._T.fxTimers = {} end
+	local old = self._T.fxTimers[fx.Id]
+	if old ~= nil then _TimerService:ClearTimer(old) end
+	local i = 1
+	spr.ImageRUID = DataRef(frames[1])
+	spr.Color = Color(1, 1, 1, 1)
+	fx:SetEnable(true)
+	local id = 0
+	id = _TimerService:SetTimerRepeat(function()
+		i = i + 1
+		if i > #frames then
+			if loop then i = 1 else
+				_TimerService:ClearTimer(id)
+				self._T.fxTimers[fx.Id] = nil
+				fx:SetEnable(false)
+				return
+			end
+		end
+		spr.ImageRUID = DataRef(frames[i])
+	end, frameMs / 1000)
+	self._T.fxTimers[fx.Id] = id
+end
+
+-- fx_select_loop: 그림 1장, 알파만 1.0 ↔ 0.4 맥동
+@ExecSpace("ClientOnly")
+method void PulseFx(Entity fx, boolean on)
+	if not isvalid(fx) then return end
+	fx:SetEnable(on)
+	if not on then return end
+	local spr = fx.SpriteGUIRendererComponent
+	local t = 0
+	if self._T.pulse ~= nil then _TimerService:ClearTimer(self._T.pulse) end
+	self._T.pulse = _TimerService:SetTimerRepeat(function()
+		if not isvalid(fx) or not fx.Enable then return end
+		t = t + 0.05
+		local a = 0.7 + 0.3 * math.cos(t * 2 * math.pi / 0.72)
+		spr.Color = Color(1, 1, 1, a)
+	end, 0.05)
+end
+```
+- 프레임 RUID 목록은 화면 로직의 `property` 문자열(쉼표 구분)로 두거나 표로 상수화한다. 화면을 닫을 때(`OnEndPlay`·창 닫힘) 타이머를 모두 `ClearTimer` 한다.
+- 이펙트 노드는 결과 칸·버튼의 **자식**으로 두고 raycast 를 끈다(입력을 가로채지 않음). 연출 중에도 닫기·탭 전환은 허용한다.
+
+## 5. ui_kit.cjs 사용법
+
+```js
+// 스킬 루트에서 실행: cd .claude/skills/msw-ui-system && node build_xxx.cjs (또는 프로젝트 루트에서 require 경로 지정)
+const { UIBuilder } = require("./scripts/msw_ui_builder.cjs");
+const kit = require("./scripts/ui_kit.cjs");           // output/ui/kit/manifest.json 자동 로드
+
+const b = new UIBuilder("ShopUI");                       // 파일 이름 = 그룹 이름
+const w = kit.window(b, "Root", { type: "popup", title: "상점", rect_size: [880, 640] });
+//   → w.root / w.dim / w.frame / w.header / w.title / w.close / w.body
+
+kit.tabBar(b, w.body + "/Tabs", ["장비", "소모", "기타"], { selected: 0, anchor: "top-left", pos: [0, 0] });
+kit.panel(b, w.body + "/Info", "inner", { anchor: "middle-center", rect_size: [600, 200] });
+kit.text(b, w.body + "/Info/Desc", "공격력 +12", "value_good", { anchor: "middle-center", rect_size: [560, 40] });
+kit.slot(b, w.body + "/Item1", { size: 112, anchor: "middle-left", pos: [0, -120], grade: "unique", count: 3 });
+kit.badge(b, w.body + "/Item1/Dot", "reddot", { anchor: "top-right", pos: [4, 4] });
+kit.gauge(b, w.body + "/Exp", { color: "green", value: 0.6, anchor: "bottom-center", pos: [0, 120], rect_size: [400, 12] });
+kit.button(b, w.body + "/Buy", "구매", "green", "medium", { anchor: "bottom-right", pos: [0, 0] });
+kit.button(b, w.body + "/Cancel", "취소", "gray", "short", { anchor: "bottom-left", pos: [0, 0] });
+kit.fx(b, w.body + "/Item1/FxGet", "fx_get");           // 꺼진 상태로 생성, 런타임 PlayFx 로 재생
+b.write("ui/ShopUI.ui");                                 // ui_lint 자동 실행
+```
+
+| 함수 | 만드는 것 |
+|---|---|
+| `window(b, path, {type, title, rect_size, anchor, pos, close, dim})` | 창 골격(어둡게·틀·머리띠·제목·닫기·본문) |
+| `panel(b, path, 'inner'|'dark'|'light'|'toast'|'tooltip', opts)` | 판 |
+| `text(b, path, str, style, opts)` | 규칙 글자(style: title_on_dark, body_on_light, sub_on_light, chip, value_good, value_bad) |
+| `button(b, path, label, 'green'|'blue'|'gray', 'short'|'medium'|'long', opts)` | 공용 글자 버튼(Labels/Glow/Front 구조, `disabled:true` 지원) |
+| `closeX(b, path, opts)` | 닫기 X 4상태 + 88 터치 확장 |
+| `arrow(b, path, 'left'|'right', opts)` | 좌우 넘김 화살표 4상태 + 터치 확장(3-D 추가). 글자 없음 |
+| `tab / tabBar` | 탭 5상태(선택은 selected 그림) |
+| `slot(b, path, {size, icon, grade, count, selected, disabled})` | 칸 5상태 + 아이콘(중앙 64%)·등급·수량 |
+| `row(b, path, {label, rect_size, selected})` | 목록 줄 5상태 |
+| `gauge(b, path, {color:'green'|'blue'|'hp'|'mp', value, rect_size})` | 바탕 + 채움(폭으로 표현, 피벗 왼쪽) |
+| `scroll(b, path, opts)` | 세로 스크롤 목록(원본 홈·손잡이) |
+| `check / toggle / input / divider / chip` | 각 부품 |
+| `badge(b, path, 'reddot'|'new'|'lock'|'lock_small'|'select_ring'|'cooldown_cover'|'star_full'|'star_empty')` | 표식(별 2종 3-E 추가) |
+| `grade(b, path, 'rare'|'epic'|'unique'|'legendary')` | 등급 테두리 |
+| `cooldown(b, path, {radial})` | 쿨타임 덮개 |
+| `tooltip(b, path, {title, line, body, rect_size})` / `toast(b, path, str)` | 툴팁 / 토스트 |
+| `fx(b, path, key, {scale, rect_size, enable})` | 이펙트 노드(첫 프레임, 기본 꺼짐) |
+| `notify(b, path, {anchor, pos, scale})` | 알림 펄스(fx_notify) 노드. 원본 캔버스 556×76 의 오른쪽 아래 38×44 에 그림이 있어 캔버스 그대로 두고 피벗을 그림 중심(0.9658, 0.2895)에 맞춘다 → `pos` = 알림 점 중심. scale 0.6 = 23×26. 기본 꺼짐, `UiNotify` 로 재생 |
+| `kit.ruid(key)`, `kit.palette`, `kit.manifest` | RUID·색·전체 표 직접 조회 |
+
+## 6. 새 화면 만드는 순서
+
+처음 보는 사람이 이 절만 따라 해도 되도록 적었다(4.5 보완). 예시 이름은 `ShopUI`.
+
+1. **창 종류 고르기** — §3 골격 표에서 하나(fullpage / popup / confirm / toast / tooltip / hud_plate). 화면 이름 = `.ui` 파일 이름 = UIGroup 이름(`ui/ShopUI.ui` ↔ `new UIBuilder("ShopUI")`). 전투 중 화면(전투 HUD 판 위)이면 1배 전투 그림(`battle_hud_orig`)만, 그 밖은 2배 키트만 쓴다(§3 '섞지 않기').
+2. **부품 목록 적기** — 배치를 스케치하고 칸마다 §2 키만 적는다(창 틀, 판, 탭, 칸, 줄, 버튼 색·길이, 표식, 이펙트 키). 설명 문장은 쓰지 않고 툴팁으로 뺀다. 키트에 없는 부품만 원본(`최신메이플데이터/_Resources`)에서 찾아 `output/ui/kit/screen/<화면>/` 에 두고 manifest `screens` 에 적는다. 두 화면 이상 쓰면 `common` 으로 옮기고 §2 표에 행을 더한다.
+3. **빌드 스크립트 쓰기** — `.builder-work/<작업>/build_ShopUI.cjs` 에 §5 예시처럼 `UIBuilder` + `ui_kit.cjs` 로 만든다. 직접 JSON 편집 금지. 클릭 부품은 반드시 kit 함수(`kit.button / tab / tabBar / slot / row / closeX / arrow / check / toggle`)로 만들어야 상태 그림·글자 규칙이 같이 들어간다. 알림 펄스는 `kit.notify`(kit.fx 아님, §8 7-1), 나머지 이펙트는 `kit.fx`(꺼진 상태).
+4. **쓰기 + 바인딩** — `b.write("ui/ShopUI.ui", { bind: { mlua: "RootDesk/MyDesk/<폴더>/ShopUILogic.mlua", props: { … } } })` 로 로직의 `property Entity/ButtonComponent …` 기본값에 UUID 를 넣는다(builder-protocol-ui §3.6). ui_lint 오류 0 확인. L007(88 미만 터치) 경고는 PC 전용 작은 버튼이면 허용.
+5. **상태 연결(로직)** — 버튼 상태는 `UIButtonLogic` 이 그림 RUID 로 자동 등록하므로 따로 할 일 없음(§9). 화면 로직에서 부르는 것만: 영구 선택 `_UIButtonLogic:SetSelected(e, true)`, 비활성 `_UIButtonLogic:SetDisabled(e, true)`, 공용 버튼 글자는 버튼 자체 TextGUIRenderer 에 쓰면 Front·Glow 로 복사된다. 로직이 그림을 직접 바꿔야 하면 RUID 를 `property string` 으로 두고 키트 RUID(`kit.ruid(key)` 값)만 넣는다. 새 키트 상태 그림을 추가했다면 `UIButtonLogic.KitSets()` 에도 넣는다(§8-1).
+6. **이펙트 연결** — §4 '꼭 넣어야 하는 지점' 표의 해당 화면 행을 모두 넣는다. 재생은 공통 함수만 쓴다: 창 열림 `_MainPanelLogic:PopupOpen(창)`(창에 CanvasGroup 필요), 1회 연출 `UiFx(노드, "fx_get")`, 알림 `UiNotify(노드, true)`, 선택 강조 `UiPulse(노드, 선택여부)`, 탭 순간 `UiFlash`. 창이 바로 닫히는 확정 연출은 창이 아니라 화면 루트 아래 노드에 둔다(3-E 메모).
+7. **정적 점검** — §10 점검 도구를 돌려 옛 RUID·팔레트 밖 색·글꼴·상태 그림 빈칸이 0 인지 본다. 미리보기는 `output/preview/batch_B/_tools/export_ui.cjs <화면>` → `render_ui.py` 로 `output/preview/<작업>/` 에 만든다.
+8. **Maker 확인** — Maker Refresh → 빌드 로그 → Play 로 표시·선택·비활성·이펙트를 짧게 확인(`[VRF]` 로그).
+9. **기록** — manifest(새 부품·screens)·이 문서(§2 표·§4 적용 예)·`Docs/UI/Orig-UI-Overhaul-Progress.md` 기록을 갱신한다. 원본을 고친 그림은 SSD `수정한리소스/` 에 같은 경로로 저장하고 README 에 적는다.
+
+## 7. 화면별 교체 체크리스트 (3단계)
+
+전수 조사: `ui/` 31개 화면을 UIBuilder `read/listEntities` 로 읽고 엔티티 이름·컴포넌트로 부품 종류를 집계(이름 기반 추정치 — 실제 교체 때 다시 확인).
+
+| 화면 | 엔티티 | 창 | 내부판 | 제목띠 | 탭 | 버튼 | 닫기 | 칸 | 줄 | 스크롤 | 게이지 | 툴팁 | 배지 | 알림점 | 자물쇠 | NEW | 재화 | 구분선 | 어둡게 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| AccountUI | 607 | 28 | 3 | 4 | 4 | 1 | 1 | 24 | 100 | 2 | 3 |  |  |  |  |  |  | 2 | 1 |
+| BattleHUD | 230 | 6 | 4 | 1 |  | 25 |  | 9 |  |  | 24 | 1 |  |  |  |  | 12 |  |  |
+| CharGachaUI | 139 | 7 | 6 | 7 |  | 5 | 3 | 5 |  |  | 11 |  |  |  |  |  |  | 1 | 1 |
+| CharacterUI | 206 | 23 | 5 | 4 | 2 | 4 | 1 | 28 | 2 |  | 4 |  | 15 |  | 19 |  | 1 | 1 |  |
+| ConfirmUI | 15 | 2 | 3 | 1 |  | 2 |  |  |  |  |  |  |  |  |  |  |  |  | 1 |
+| DealUI | 48 | 2 | 6 | 1 |  | 3 |  |  |  |  |  |  |  |  |  |  | 2 |  | 2 |
+| EngraveUI | 291 | 5 | 7 | 3 | 4 | 4 |  | 36 |  |  |  |  |  | 27 | 27 |  |  |  | 1 |
+| GachaUI | 123 | 15 | 29 | 3 |  | 8 | 1 |  |  | 1 | 1 |  | 12 |  | 1 |  |  |  | 1 |
+| GoddessStatusUI | 172 | 1 |  | 1 |  |  |  |  | 33 | 1 | 1 | 1 |  |  |  |  |  |  |  |
+| GraceUI | 164 | 1 | 2 | 5 |  | 4 | 1 | 27 | 3 | 1 |  |  | 5 |  | 7 |  |  |  | 1 |
+| GrowthUI | 126 | 4 | 2 | 4 | 5 | 9 | 1 | 14 | 7 | 1 | 1 |  | 2 |  |  |  | 2 | 6 |  |
+| LevelUpUI | 15 | 1 |  | 1 |  |  |  |  |  |  |  |  |  |  | 2 |  | 2 | 2 | 1 |
+| LobbyUI | 996 | 5 | 11 | 7 | 2 | 25 | 2 | 333 | 55 | 5 | 4 |  |  | 2 | 6 |  | 3 | 5 | 2 |
+| MagicBookUI | 44 | 1 | 1 | 1 | 3 | 1 | 1 | 7 |  |  | 1 |  |  |  |  |  | 1 |  | 1 |
+| MainNavUI | 32 |  | 4 |  | 4 |  |  |  |  |  | 1 |  |  |  |  |  |  | 3 |  |
+| MainPanel | 327 | 3 | 26 | 2 | 4 | 19 | 1 |  | 26 | 1 | 22 |  |  |  | 18 |  | 7 |  |  |
+| MysteryUI | 14 | 1 | 1 | 1 |  | 2 |  |  |  |  |  |  |  |  |  |  |  |  | 1 |
+| OfflineUI | 32 | 2 | 1 | 1 |  | 1 | 1 |  |  |  | 2 |  |  | 1 |  |  | 1 | 1 | 1 |
+| PetUI | 281 | 2 | 5 | 6 |  | 7 |  | 26 | 6 |  | 8 |  | 35 |  |  |  |  |  | 24 |
+| PopupGroup | 14 | 1 | 1 |  |  | 2 |  |  |  |  |  |  |  |  |  |  |  | 1 |  |
+| RelicUI | 185 | 1 | 3 | 4 |  | 3 |  | 24 |  |  |  |  |  | 25 |  |  | 2 |  | 24 |
+| ResultPopup | 117 | 3 | 21 | 4 |  | 4 |  | 3 | 1 |  | 6 |  | 1 |  |  | 2 | 2 |  | 2 |
+| SkillUI | 188 | 2 | 2 | 3 | 5 | 5 |  | 21 |  |  |  |  | 17 |  |  |  |  |  | 1 |
+| SymbolUI | 264 | 1 | 4 | 5 |  | 2 | 1 | 20 |  |  | 60 |  | 2 |  |  |  |  |  | 1 |
+| TarotUI | 176 | 1 | 1 | 5 |  | 6 |  | 6 |  |  | 3 |  | 6 |  |  | 3 | 10 |  | 1 |
+| ToastGroup | 2 |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |  |
+| TooltipUI | 43 |  | 3 | 2 |  |  |  |  |  |  |  | 4 |  |  | 1 |  |  | 3 | 1 |
+| WorkshopUI | 84 | 1 | 6 | 3 |  | 3 | 1 | 12 | 3 |  |  |  |  |  |  |  | 4 |  | 1 |
+| ScreenFade / DefaultGroup / SkillTestUI | — | 페이드 1장 / 빈 그룹 / 테스트 전용(제외) | | | | | | | | | | | | | | | | | |
+
+**화면마다 확인할 항목**
+- [ ] 창 골격을 §3 표의 종류로 맞췄다(창 틀 = window_titled / window_light / panel_dark 중 하나).
+- [ ] 옛 그림 RUID(growth_neutral `65d8340b…` `a88cfe62…` `951c44d6…` `bea05f1e…` `ad1157dd…` `e9221d56…`, 흰 사각 `2860136c…` 로 만든 판·칸)가 남지 않았다.
+- [ ] 모든 클릭 부품이 4상태(+선택) 그림을 쓰고, 비활성은 입력도 막힌다.
+- [ ] 탭은 본문 위에 붙어 있고 선택 탭만 파랑이다.
+- [ ] 글자색이 팔레트(text_1/2/3, 흰색, 유리 초록, 불리 빨강)에서만 나온다. 예외색은 §1 표에 있는 것뿐이다.
+- [ ] 설명 문장을 툴팁으로 뺐다(글자 최소).
+- [ ] §4 '꼭 넣어야 하는 지점'의 이펙트를 넣고 재생·정리(타이머 해제)를 연결했다.
+- [ ] 화면 기능·배치·수치·저장 데이터를 바꾸지 않았다(테마 교체만).
+- [ ] ui_lint 오류 0, Maker 실측에서 영역 넘침·흔들림이 없다.
+
+## 8. 3단계 교체 때 주의할 점
+
+1. **UIButtonLogic 글자색**: 3-A 에서 해결함(§9). 키트 tab·row·slot·close·check·toggle 의 상태 그림 RUID 를 UIButtonLogic 이 알아보고 팔레트 글자색을 쓴다. 새 키트 상태 그림을 추가하면 `UIButtonLogic.KitSets()` 에도 같이 넣어야 한다.
+2. **배율 섞지 않기**: 키트 공용은 2배, 전투 HUD(`battle_hud_orig`)는 1배다. 같은 판 안에 섞으면 테두리 두께가 달라 보인다.
+3. **window_titled 머리띠 64px 고정**: 9-slice 위 경계 80(머리띠 64 + 본문 시작 16)이라 창 높이는 최소 160 이상으로 둔다. 제목 없는 작은 창은 window_light.
+4. **공용 파랑 버튼은 청록(B04)**: 승인본이라 그대로 두었다. 탭·선택의 파랑(#3A9CDD)과 나란히 놓이면 색 차이가 보이므로 파랑 버튼은 '특수 기능' 한 화면 1개 수준으로만 쓴다(색 보정 여부는 사용자 결정 사항).
+5. **칸 아이콘**: 칸 그림은 그대로 두고 아이콘만 자식으로 교체. 슬롯 강화의 어두운 실루엣·스킬 아이콘 중앙 정렬 규칙(UI-Design-System §7)은 유지.
+6. **이펙트 크기**: 등급 공개(180×216)·버스트(324×308)는 크므로 칸보다 크게 겹쳐 그리고 입력을 막지 않게 raycast 끔. 원본 투명 여백이 커서 rect 를 줄이면 그림이 작아진다.
+7-1. **fx_notify 는 kit.fx 로 만들지 않는다**: 프레임 캔버스가 556×76(그림은 오른쪽 아래 38×44)이라 rect 를 38×44 로 줄이면 그림이 찌그러진다. 반드시 `kit.notify` 로 만든다.
+7. **체크·토글·스크롤 비활성**은 별도 그림 없이 같은 그림 + 알파(0.45/0.4)로 처리한다(공용 버튼 비활성과 같은 방식).
+8. **원본에 없는 부품**: 범용 4상태 글자 버튼(공용 버튼 사용), 탭 호버·눌림·비활성(밝기로 만듦), 칸·줄의 호버·눌림(밝기로 만듦), 선택 강조 루프(정지 그림 + 알파 맥동)는 새로 만든 것이다.
+9. **기존 화면은 제자리 교체**: 이미 있는 `.ui` 는 kit 생성 함수로 다시 만들지 않는다(엔티티 UUID·로직 바인딩·배치가 바뀐다). `UIBuilder.read` → 해당 엔티티의 `SpriteGUIRendererComponent` 를 키트 RUID·Type(Simple 0 / Sliced 1)·Color 흰색·PreserveSprite 0 으로 `patchComponent`, 글자는 Font·FontColor 만 팔레트로 패치, 옛 본문 겹판(`ThemeBody` 등)은 지운다. 새로 넣는 것(이펙트 노드 등)만 kit 함수로 만든다. 예시 스크립트: `output/preview/batch_A/_tools/build_batchA.cjs`(reskin·dim·txt·swapGroup 도우미), 합성 미리보기: 같은 폴더 `export_ui.cjs` + `render_ui.py`.
+
+## 9. UIButtonLogic 키트 역할 (3-A, 2026-11-27)
+
+`RootDesk/MyDesk/UIButtonLogic.mlua` 는 시작할 때 `/ui` 전체를 훑어 버튼을 등록한다. 키트 부품은 **현재 그림 RUID(어느 상태 그림이든)** 로 역할을 알아본다(`KitSets` / `KitRole` / `KitSkin`).
+
+| 역할 | 알아보는 그림 | 글자색 (기본 / 호버 / 선택 / 비활성) | 동작 |
+|---|---|---|---|
+| kit_tab | tab_* 5장 | `#D5DAE0` / 흰색 / 흰색 / `#8C949C` | SpriteSwap. `SetSelected` → selected 그림, `SetDisabled` → disabled 그림 + 입력 차단 |
+| kit_row | row_* 5장 | `#242B36` 고정 / 비활성 `#A7AEB6` | 같음 |
+| kit_slot | slot_* 5장 | `#242B36` 고정 / 비활성 `#A7AEB6` | 같음 |
+| kit_close | close_* 4장 | (글자 없음) | 같음(선택 없음) |
+| kit_arrow_left / kit_arrow_right | arrow_*_* 4장씩 (3-D) | (글자 없음) | 같음(선택 없음) |
+| kit_check / kit_toggle | check_off·on / toggle_off·on | (글자 없음) | Transition None 그대로 등록. `SetSelected(e, true/false)` = 켬/끔 그림 교체, `SetDisabled` = 같은 그림 알파 0.45 + ButtonComponent.Enable·CanvasGroup.Interactable 끔 |
+
+- 선택 그림으로 저장된 탭·줄·칸(kit.tab `selected:true` 등)은 처음부터 선택 상태로 등록돼, `SetSelected(false)` 하면 normal 그림으로 돌아간다(예전에는 선택 그림이 기본 그림으로 굳었다).
+- 키트 역할 버튼은 `SetDisabled` 때 CanvasGroup 이 있으면 `Interactable` 도 함께 끈다.
+- 예전 growth_neutral 역할(button·card·tab·action·close·primary)과 공용 글자 버튼(RegisterCommon) 처리는 바꾸지 않았다. 역할이 없는 SpriteSwap 버튼도 예전과 같다(기본 연파랑·선택 금색) — 키트로 교체하지 않은 화면의 글자색은 그대로다.
+- 확인 로그: `[VRF] UIButtonLogic common theme ready buttons=… commonButtons=… kitParts=…`.
+- 3-B: `UseTheme(e, role)` 은 이미 키트 역할(kit_*)로 인식된 버튼이면 아무것도 하지 않는다. 옛 화면 로직이 `UseTheme(…,"close"/"button")` 을 불러도 키트 그림이 growth_neutral 로 되돌아가지 않는다.
+- 화면 로직이 상태 그림을 직접 칠하는 화면(MainNavUI·RegionSelect·BossSelect·AccountUI)은 그 로직의 RUID property 를 키트 RUID 로 바꿨다. 차콜 탭(tab_normal) 위 글자는 `#D5DAE0`, 잠김 `#8C949C`, 선택 흰색.
+- 4.5: `SetSkin(e, skin)` 도 키트 역할 버튼이면 넘겨받은 skin 대신 키트 skin 을 쓴다(`ThemeRole` 이 키트 RUID 를 먼저 본다). 그래서 `GrowthUILogic.StyleButton`·`GachaUILogic` 에 남은 옛 growth_neutral·은색 skin 표는 키트 버튼에는 효과가 없다. 새 화면 로직에서는 `SetSkin` 으로 옛 skin 을 넘기지 않는다.
+- 4.5: 공용 글자 버튼은 Transition=None(UIButtonLogic 이 직접 교체), 그 밖의 키트 클릭 부품은 Transition=SpriteSwap + 상태 그림 4장. 로직이 상태 그림을 직접 칠하는 탭(위 4화면)만 Transition=None 이다.
+
+## 10. 정적 점검 도구 (4.5, 2026-11-27)
+
+Maker 없이 모든 화면을 UIBuilder 읽기 API 로 훑는 스크립트. 화면을 바꾼 뒤 돌려서 아래 숫자가 늘지 않았는지 본다. 결과 보고서 예: [Orig-UI-Overhaul-Review.md](Orig-UI-Overhaul-Review.md).
+
+```bash
+node .builder-work/review45/audit.cjs        # 모든 화면 → dump.json (RelicUI·SkillTestUI 제외)
+python3 .builder-work/review45/classify.py   # RUID 분류: kit / battle / old_gn / white / content / other_manifest / mlua_only / unknown
+python3 .builder-work/review45/colors.py     # 팔레트·예외 색 밖의 그림색·글자색 목록 (허용 거리 10)
+python3 .builder-work/review45/overview.py   # 전체 개요 이미지 output/preview/ui_overview.png
+```
+
+- `old_gn` 은 0 이어야 한다. `unknown` 은 콘텐츠 그림(아이콘·초상·NPC)인지 확인하고, 판·칸·게이지 같은 틀이면 키트 부품으로 바꾼다.
+- `colors.py` 에 남는 값은 로직이 런타임에 칠하는 색(§1 예외 표)뿐이어야 한다.
+
+## 11. 선택 카드 화면 (2026-11-27)
+
+스킬·돌파처럼 "카드 2~3장 중 하나를 고르는" 화면의 공통 규칙. 기준 구현: TarotUI 의 `Choice/Pick` + `RootDesk/MyDesk/Tarot/TarotLogic.mlua`(직업 선택 카드는 별도 화면이라 이 규칙 밖). 미리보기: `output/preview/break_card/orig_vs_msw.png`, 실측: `output/verification/break_card_new_{anim,full,hover,skill}.png`.
+
+### 부품 (manifest `assets` / `groups.card_frame` / `sounds.choice_card` / `components.choice_card`)
+
+| 키 | 원본 | 크기 | 쓰임 |
+|---|---|---|---|
+| card_frame_gold / green / blue / purple / red | `UIWindow2.img/characterCard/CardBackgrnd/0·1·2·3·5` | 419×576(원본 3.64배, LANCZOS 로 미리 확대해 업로드) | 카드 틀. 4번(장착중 글자)은 쓰지 않음 |
+| title_limitbreak | `UIWindow8.img/mapleReplay/Book1/effecttitle/loop/0`(영어만 교체) | 621×111 → 화면 1056×189(1.7배) | 화면 제목 한 장(한·영 공통, 스킬 강화 화면도 같은 제목) |
+| card_glow_blue | `UIWeaponQuest.img/DestinyWeaponQuest/categories/0/glow` 확대 | 1900×900 표시, 알파 1 | 카드 뒤 은은한 파란 빛(카드보다 먼저 그림) |
+| icon_glow_white | 같은 빛을 흰색으로 | 300×300 | 아이콘 뒤 흰 빛 원판 |
+| 별 / NEW / 금빛 테두리 / 칩 | 키트 `star_full·star_empty` / `new` / `grade_unique`(UIScale 2 로 두껍게) / `panel_dark`+`select_ring` | — | 별 3칸, 새 스킬, 마우스 올림 테두리, 칩 |
+
+종류 → 틀 색: **패시브 파랑 / 액티브 보라 / 하이퍼 금 / 5차 초록**, 빨강은 특별 카드 예비(로직 `CardFrameRed`). 종류는 색으로만 구분하고 종류 글자("액티브"·"직업"·"3차")는 쓰지 않는다. 꼭 필요한 정보는 툴팁.
+
+### 배치 (1920×1080, 화면 좌표)
+
+- 덮개: 화면 전체 검정, 알파 0.8(뒤 전투 화면이 어둡게 비침). 그 위에 파란 빛.
+- 제목 중심 y 400. 바로 아래 칩 줄 y 268(높이 52, 차콜 판 + 파란 테두리, Maple 24 흰 글자): [부제 360][남은 선택 200], 남은 선택이 없으면 부제 칩만 가운데.
+- 카드 3장 가로, 간격 44(중심 x ±463), 중심 y −65. 2장이면 가운데 기준으로 다시 정렬. 오른쪽 위 금지 영역(x≥740, y≥410)과 겹치지 않는다. 다시 뽑기 버튼은 카드 아래 y −395.
+- 카드 안(원본 158px 높이 기준 y 를 576/158 배로 환산): 아이콘 중심 y≈54 → 160×160(원본 32px × 5) + 뒤에 흰 빛 원판 / 별 y≈99 / **첫째 띠 = 이름**(y112~128, Maple 흰 글자 + 검정 외곽선) / **둘째 띠 = 설명**(y130~148, 흰 글자, BestFit 14~24, 두 줄까지) / NEW 오른쪽 위. 글자 폭은 카드폭 −120(299).
+
+### 연출 (`_MainPanelLogic:UiRiseIn(entity, delay, dist, dur)`)
+
+- 열리면 제목 → 칩(0.06초 뒤) → 카드(0.2초부터 0.09초 간격)가 **아래 40px 에서 0.35초 동안 올라오며 알파 0→1**. 올라올 대상에는 CanvasGroup 을 붙인다. 위치는 부르기 직전 anchoredPosition 이 제자리다.
+- 마우스 올린 카드: 16px 뜸(로직 OnUpdate 에서 부드럽게, `UiRiseActive` 중에는 건드리지 않음) + 금빛 테두리 `Sel` 의 `UiPulse`. 버튼 Transition 은 None(틀 그림 교체 없음).
+- 카드 공개 = 기존 `RevealCard`(등급 공개 이펙트), 고름 = 기존 `fx_burst`/`fx_levelup`(루트 노드).
+- 공용 반짝임(Glint, 40프레임)은 원본 틀 위에서 '+' 잔상처럼 보여 이 화면에서는 끈다.
+
+### 사운드 (`sounds.choice_card`, 볼륨 0.35~0.6)
+
+화면 열림 `b657509581d94fb7bb8d94bbf92e1485`(0.55) / 카드 등장(장마다) `79237981a231482f870075aa1df3edbb`(0.35) / 마우스 올림 `159bf70a74634bfc8e91a29e527a4be5`(0.4) / 고름 `3a93222977ee48308860974aaf4f4e01`(0.6, 기존 클릭음과 함께). 재생은 `[VRF] tarot sfx …` 로그로 확인. MSW 검색 색인에 원본 파일 이름이 없어, 원본 UI.img 소리와 길이·느낌이 가까운 것으로 골랐다.
+
+### 새 선택 화면을 만들 때
+
+1. 같은 구조(덮개 → 빛 → 제목 → 칩 줄 → 카드)로 만들고 카드 틀은 `card_frame_*` 를 Simple·PreserveSprite None·Color 흰색으로 쓴다(9-slice 아님, 419×576 그대로).
+2. 카드 내용 좌표는 위 환산식 그대로. 종류 글자 대신 틀 색.
+3. 열림은 `UiRiseIn`, 호버는 띄움 + `UiPulse`, 소리 4종은 위 RUID 재사용.
