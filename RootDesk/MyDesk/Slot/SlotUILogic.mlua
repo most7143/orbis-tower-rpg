@@ -26,6 +26,8 @@ script SlotUILogic extends Logic
 	property number PotMsgTime = 2.5
 	property number GlowTime = 1.2
 	property number GradeTextDarken = 0.78
+	-- 부위 칸 등급 테두리 (키트 grade_rare/epic/unique/legendary): 장비 등급 1~4. 칸 안에는 등급 글자를 쓰지 않는다
+	property string GradeFrameRUIDs = "0aacf0c90bbd46b4834d47782713f48b,01282a12c74443fba53c9d30aeee6154,e04b1be31b934305bf220a3074e3ecf4,d344afeb7a5746d99bb144c2bedec5b3"
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -116,7 +118,7 @@ script SlotUILogic extends Logic
 			end
 		end
 		log("[VRF] equipment layout original-outline=127x209 displayed=381x627 slots=132 icons=64 reused=5")
-		log("[VRF] SlotUILogic gear tab parts=" .. tostring(#self._T.slots) .. " partySlots=" .. tostring(self.PartySlots))
+		log("[VRF] SlotUILogic gear tab parts=" .. tostring(#self._T.slots) .. " partySlots=" .. tostring(self.PartySlots) .. " partyOrder=right-to-left gradeFrame=on")
 		log("[VRF] SlotUILogic begin slots=" .. tostring(#self._T.slots) .. " miles=" .. tostring(#self._T.miles))
 	end
 
@@ -221,7 +223,7 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshPartyNames()
-		-- 칸 버튼 글자 "1칸 · 히어로": 지금 그 칸 캐릭터의 현재 차수 이름. 편성이 바뀌어도 칸 강화는 그대로다.
+		-- 칸 버튼 글자는 번호만 "1"~"3" (화면 오른쪽이 1 = 전투 맨 앞). 칸 캐릭터 이름은 오른쪽 정보 줄에만 쓴다. 편성이 바뀌어도 칸 강화는 그대로다.
 		local eng = self:GetEngrave()
 		local player = _UserService.LocalPlayer
 		local roster = nil
@@ -241,8 +243,7 @@ script SlotUILogic extends Logic
 				if n ~= "" then name = n end
 			end
 			self._T.partyNames[no] = name
-			local label = tostring(no) .. "칸"
-			if name ~= "" then label = label .. " · " .. name end
+			local label = tostring(no)
 			local btn = self:Get("/Party" .. tostring(no))
 			if isvalid(btn) and isvalid(btn.TextGUIRendererComponent) then btn.TextGUIRendererComponent.Text = label end
 		end
@@ -353,10 +354,11 @@ script SlotUILogic extends Logic
 		_UIButtonLogic:SetSelected(modePot, self._T.mode == "pot")
 		_UIButtonLogic:SetDisabled(modePot, busy or not potOpen)
 		for _, id in ipairs(self._T.slots) do
-			-- 부위 칸 글자 "+12 · 에픽" (등급 이름은 등급 색)
+			-- 부위 칸 글자는 "+12" 만, 등급은 칸 테두리 색(키트 등급 테두리)으로 구분
 			local partInfo = self:Get("/Slot_" .. id .. "/Info")
 			local pc = (gearAll[slotNo] or {})[id] or { lv = 0, grade = 1 }
-			if isvalid(partInfo) then partInfo.TextGUIRendererComponent.Text = "+" .. tostring(pc.lv) .. " · " .. self:GradeTag(gear, pc.grade or 1) end
+			if isvalid(partInfo) then partInfo.TextGUIRendererComponent.Text = "+" .. tostring(pc.lv) end
+			self:SetGradeFrame(self:Get("/Slot_" .. id .. "/Grade"), pc.grade or 1)
 			_UIButtonLogic:SetSelected(self:Get("/Slot_" .. id), id == slot)
 			local slotIcon = self:Get("/Slot_" .. id .. "/Icon")
 			if isvalid(slotIcon) then slotIcon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor end
@@ -376,9 +378,9 @@ script SlotUILogic extends Logic
 		-- 현재 상태 → 다음 단계
 		local statName = self._T.statName[slot] or ""
 		local who = self._T.partyNames[slotNo] or ""
-		local head = tostring(slotNo) .. "칸"
-		if who ~= "" then head = head .. "(" .. who .. ")" end
-		local info = head .. " · " .. name .. " 슬롯  +" .. tostring(lv) .. "\n\n"
+		local head = who
+		if head == "" then head = tostring(slotNo) end
+		local info = head .. " · " .. name .. " 슬롯  +" .. tostring(lv) .. "  " .. self:GradeTag(gear, cell.grade or 1) .. "\n\n"
 		if lv >= self.MaxLevel then
 			info = info .. "장비 " .. statName .. "  +" .. self:Num(self.StatStep * lv) .. "%\n최대 단계입니다"
 		else
@@ -733,6 +735,23 @@ script SlotUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetGradeFrame(Entity frame, integer grade)
+		-- 부위 칸 등급 테두리: 등급 1~4 = 레어·에픽·유니크·레전더리 테두리 그림, 그 밖은 끔.
+		if not isvalid(frame) then return end
+		local list = {}
+		for r in string.gmatch(self.GradeFrameRUIDs, "[^,]+") do table.insert(list, r) end
+		local ruid = list[grade]
+		if ruid == nil then
+			if frame.Enable then frame:SetEnable(false) end
+			return
+		end
+		local spr = frame.SpriteGUIRendererComponent
+		spr.ImageRUID = DataRef(ruid)
+		spr.Color = Color(1, 1, 1, 1)
+		if not frame.Enable then frame:SetEnable(true) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method string GradeTagShort(Component gear, integer grade)
 		-- 줄 앞 등급 표시 "[에픽]".
 		local gi = gear:GradeInfo(grade)
@@ -900,8 +919,8 @@ script SlotUILogic extends Logic
 		self:SetText("/Pot/Msg", msg)
 		-- 오른쪽 위 정보: 칸·부위, 주문서 단계, 그 칸 잠재능력 합계
 		local who = self._T.partyNames[slotNo] or ""
-		local head = tostring(slotNo) .. "칸"
-		if who ~= "" then head = head .. "(" .. who .. ")" end
+		local head = who
+		if head == "" then head = tostring(slotNo) end
 		local text = head .. " · " .. (self._T.slotName[slot] or "") .. "\n"
 		text = text .. "주문서 +" .. tostring(cell.lv) .. " · 장비 " .. (self._T.statName[slot] or "") .. " +" .. self:Num(self.StatStep * cell.lv) .. "%\n"
 		local sum = gear:PotSum(gear.GearData, slotNo)

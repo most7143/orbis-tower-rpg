@@ -74,12 +74,14 @@
 | toast | `UIMapleHome.img/mapleHomeToast/backgrnd` | `!` 아이콘·점 지움 | 48×48 | 12/12/12/12 | 토스트 |
 | tooltip_frame / tooltip_line | `UIToolTip.img/Item/Equip/frame/common` | 기존 업로드 재사용 | 648×120 / 648×6 | 16/24/16/60 · 32/0/32/0 | 툴팁 |
 | (dim) | — | 흰 사각 + 검정 0.55 | — | — | 팝업 뒤 어둡게(원본 그림 불필요) |
+| fill_white (2026-11-30) | — (도구 그림) | 8×8 흰 사각 | 8×8 Simple | — | 화면 폭 단색 띠(탭 줄 차콜 띠 등). 기본 그림 `2860136c` 는 모서리가 둥글게 번져 늘이면 뒤 판이 비친다. RUID `6279aa94…` |
 
 ### 2-2. 컨트롤 (상태 그림 = SpriteSwap)
 
 | 그룹 | 상태 키 | 원본 | 수정 | 크기 / 9-slice |
 |---|---|---|---|---|
 | tab | normal, hover, pressed, disabled, selected | `UINpcShop.img/Shop/tab_npc/normal·selected` | 선택 청록→파랑, 호버·눌림·비활성 새로 만듦 | 48×44 / 12,16,12,8 |
+| tab_join (2026-11-30) | — | 위 `tab_npc/selected` | 파랑 보정 선택 탭 맨 아래 줄 색 `#237BB7` 단색 띠 | 16×8 Simple, 표시 높이 4 · RUID `f1e07e7c…` |
 | close | normal, hover, pressed, disabled | `UIWindow4.img/invadeSetting/btClose/4상태` | 청록 몸체→차콜, 22×22 맞춤 | 66×66 Simple(터치 88 확장) |
 | arrow_left, arrow_right (3-D 추가) | normal, hover, pressed, disabled | `UIBoss.img/Main/Recruit_wnd/button_Prev·button_Next/4상태` | 색 보정 없음(원본 차콜이 팔레트와 같은 계열), nearest 3배 | 78×48 Simple(터치 96×88 확장) |
 | slot | normal, hover, pressed, disabled, selected | `UIEquip.img/Equip/EquipTab/Slots/1` | 상태 새로 만듦, 선택=옅은 파랑+파랑 테두리 | 84×84 / 12 |
@@ -121,6 +123,9 @@
 | 색 의미 | 파랑=탭·선택·탐색 / 초록=성장 실행·유리 / 빨강=부족·오류·알림 / 회색=보조·취소 / 차콜+밝은 회색=모든 창 골격 |
 | 글자 최소화 | 칸 종류·안내 문장은 화면에 쓰지 않는다. 구분은 아이콘·테두리·색, 설명은 툴팁(`kit.tooltip`) |
 | 섞지 않기 | 한 판 안에서 2배 키트 부품과 1배 전투 HUD 그림, 구 `growth_neutral` 그림을 섞지 않는다 |
+| 탭 붙이기 (2026-11-30) | 탭 줄은 본문 판에 붙인다: **탭 아래 변 = tab_join 띠(높이 4) = 판 위 변**, 틈 0. 선택 탭(파랑)은 같은 파랑 띠로 본문까지 이어지고, 선택 안 된 탭은 차콜(tab_normal)로 한 단계 어둡다. 판 안 하위 탭은 판 안쪽 위 왼쪽(테두리 12 안)에 붙이고 판 안쪽 폭만큼 띠를 깐다. 원본 조사: 글자 없는 붙는 탭은 `UINpcShop tab_npc`(키트 tab) 뿐이고 `UIWindow8 Title/tab_categoryTab`·`UIBoss tab_mainTab`·`UIGuildCastle tab_mainTab`·`UIMapleTalk tab_main` 은 같은 모양에 글자가 박혀 있어, `Basic.img/Tab·Tab4` 는 옛 사선 3조각 탭이라 쓰지 않는다. 미리보기 `output/preview/tab_attached/orig_vs_msw.png` |
+| 본문 여백 (2026-11-30) | fullpage 창(window_titled 1920×988) 안 판은 흰 본문(화면 x ±937, 탭 줄 아래 ~ 화면 y −412) 안: 좌우 24·아래 12 이상. Root 좌표로 x ±913, y ≥ −446. 탭 줄 차콜 띠는 fill_white(단색 사각)로 칠한다 |
+| 등급 표시 (2026-11-30) | 칸 안에 등급 글자("레어"·"에픽")를 쓰지 않는다. 칸 자식 `Grade` = 키트 grade_* 테두리(칸과 같은 크기, Sliced, 칸 배경 바로 위·아이콘 아래)로 구분하고 등급 이름은 칸 밖 상세 줄·툴팁에만 |
 | 금지 영역 | 화면 오른쪽 위 x≥740, y≥410(PC 기본 메뉴)에 클릭 UI 금지. 닫기 X 는 그 왼쪽 |
 
 ### 창 종류별 골격
