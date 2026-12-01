@@ -129,7 +129,7 @@
 | 본문 여백 (2026-11-30) | fullpage 창(window_titled 1920×988) 안 판은 흰 본문(화면 x ±937, 탭 줄 아래 ~ 화면 y −412) 안: 좌우 24·아래 12 이상. Root 좌표로 x ±913, y ≥ −446. 탭 줄 차콜 띠는 fill_white(단색 사각)로 칠한다 |
 | 등급 표시 (2026-11-30) | 칸 안에 등급 글자("레어"·"에픽")를 쓰지 않는다. 칸 자식 `Grade` = 키트 grade_* 테두리(칸과 같은 크기, Sliced, 칸 배경 바로 위·아이콘 아래)로 구분하고 등급 이름은 칸 밖 상세 줄·툴팁에만 |
 | 금지 영역 | 화면 오른쪽 위 x≥740, y≥410(PC 기본 메뉴)에 클릭 UI 금지. 닫기 X 는 그 왼쪽 |
-| 장비 칸 (2026-12-01) | 칸(키트 slot) 자식 순서 `GBg`(gradebg_*) → `Grade`(gradethick_*) → `Mask/Atlas`(장비 아이콘, EquipItemTable.IconRUID) → `Tier`(칸 안 오른쪽 아래 단계 숫자). 단계 1~5 일반(배경·테두리 끔) / 6~10 레어 / 11~15 에픽 / 16~19 유니크 / 20~22 레전더리. 그리기는 `EquipUILogic.SetCell(칸, 장비)`. 빌드 도우미 `.builder-work/equip_gacha/equip_cell.cjs` |
+| 장비 칸 (2026-12-01) | 칸(키트 slot) 자식 순서 `GBg`(gradebg_*) → `Grade`(gradethick_*) → `Mask/Atlas`(장비 아이콘, EquipItemTable.IconRUID) → `TierBadge`(칸 왼쪽 위 단계 숫자 표식, 원본 ItemIcon/grade 배지 3배 업로드, 높이 28/42). 단계 1~5 일반(배경·테두리 끔) / 6~10 레어 / 11~15 에픽 / 16~20 유니크 / 21~22 레전더리(2026-12-01 변경). 그리기는 `EquipUILogic.SetCell(칸, 장비)`. 빌드 도우미 `.builder-work/equip_gacha/equip_cell.cjs` |
 | 늘이기 주의 (2026-12-01) | 처음 꺼져 있는 패널·창 안에서 늘이기(stretch, 크기 0) 자식은 크기 0으로 잡혀 안 보이거나 글자가 세로로 찍힐 수 있다(장비 뽑기·합성 실측). 그런 곳의 칸 자식·공용 버튼 Labels/Glow/Front·창 Frame 은 고정 크기(middle-center + 부모 크기)로 둔다. 런타임에 켠 칸에서는 UIScale 2 도 적용되지 않아 등급 테두리는 칸 크기 그대로 쓴다 |
 
 ### 창 종류별 골격
@@ -440,3 +440,40 @@ python3 .builder-work/review45/overview.py   # 전체 개요 이미지 output/pr
 1. 같은 구조(덮개 → 빛 → 제목 → 칩 줄 → 카드)로 만들고 카드 틀은 `card_frame_*` 를 Simple·PreserveSprite None·Color 흰색으로 쓴다(9-slice 아님, 419×576 그대로).
 2. 카드 내용 좌표는 위 환산식 그대로. 종류 글자 대신 틀 색.
 3. 열림은 `UiRiseIn`, 호버는 띄움 + `UiPulse`, 소리 4종은 위 RUID 재사용.
+
+## 12. 전투 HUD 오토 토글·보상 상자 (2026-12-01)
+
+| 부품 | 원본 | 크기 | 쓰임 |
+|---|---|---|---|
+| auto_pill on/off | `StoryUI.img/directionskipUI/0/button_auto` checked·normal (수정 없음, "AUTO" 글자 포함) | 원본 83×27 → 표시 166×54(2배), 터치 Hit 184×88 | (fix2) 새 UI 그룹 `ui/AutoHUD.ui`(GroupOrder 17, 돌파 선택 16 보다 위라 카드 화면에서도 눌림)의 `AutoBtn`, 오른쪽 아래 앵커 · 구성원 HUD(높이 170) 위 10 · 오른쪽 20(좁은 화면은 EdgeShift 만큼 안쪽). 켜짐/꺼짐은 `BattleHUDLogic.UpdateAuto` 가 ImageRUID 만 바꿈, 눌림·호버는 ButtonComponent ColorTint(눌림 0.72). 글자 컴포넌트는 끔. RUID `output/ui/auto_button/manifest.json` |
+| reward_chest 4상태 | `IdleStoryUI.img/battle/ui/button_especia` normal·mouseOver·pressed·disabled (수정 없음) | 원본 36×37 → 72×74(2배), Hit 88 | BattleHUD `RewardBtn`(fix2: 왼쪽 위 중단 버튼 바로 오른쪽 x 96). 돌파·카드 선택 화면이 뜨면 보상 창은 자동으로 닫힘. 얻은 보상이 없으면 disabled 그림 + 입력 차단, 있으면 오른쪽 위 kit reddot 배지에 종류 수. RUID `output/ui/reward_chest/manifest.json`(items_x2) |
+| RewardBox | kit window_light + closeX + slot 88 × 8(4×2) | 432×284, 상자 아래 | 이번 런 획득 보상: 아이콘 + 수량만, 이름은 툴팁. 항목·아이콘·값은 결과 창과 같은 `ResultPopupLogic.RunRewardItems`(TowerRunManager Sync 누적값 RunGoldMeso·RunDiamonds·RunFeathers·RunScrolls/RunScrollExp·RunCubes·RunFreeCubes·BossResult). 값 묶음이 바뀔 때만 다시 만든다. 열려 있어도 전투는 계속 |
+
+## 13. 잠재 줄 등급 점·장비 단계 표식 (2026-12-01)
+
+- 잠재 줄 앞 `Dot`(20×20): `UIToolTip.img/Item/Equip/textIcon/potential/detail/{rare,epic,unique,legendary}` 2배. "[에픽]" 같은 등급 글자 대신 쓴다(`SlotUILogic.SetLineDot`).
+- 장비 칸 왼쪽 위 `TierBadge`: §3 장비 칸 행 참고. 원본 `IdleStoryUI.img/ItemIcon/grade` 배지(수정본, SSD `grade_tier/`).
+
+## 14. fix2 규격 (2026-12-01)
+
+| 항목 | 규격 |
+|---|---|
+| 장비 아이콘 배율 | 칸(프레임)은 그대로, 칸 안 `Mask`(아이콘 보이는 영역)를 1.2배. 칸 안쪽 6px 를 넘으면 그 칸만 줄임: 인형 칸 88→106(칸 132), 큰 칸 129→155(190), 뽑기 큰 칸 154→185(220), 뽑기 결과 133→158(170, 1.19배), 보유 격자 78→88(100, 1.13배), 합성 칸 75→84(96, 1.12배). 원본 48px 아이콘의 2배 업로드본(96)을 Mask 크기로 채우므로 정수 배율은 아니다(이전과 같음) |
+| 입장 배수 화살표 | 키트 arrow 를 원본 26×16 의 4배(104×64)로 다시 올림(`kit_arrow_left4/right4`, 4상태). [◀ 6 입장 208 6 ▶] 폭 428, 가운데 740 |
+| 잠재 [큐브 사용]·[유지]·[적용] | 높이 60(공용 버튼 9-slice 위아래 12 유지), [큐브 사용] 폭 280. 큐브 카드 줄과 19 띄움 |
+| 지역 선택 오른쪽 판 | 배너 아래 구역 카드 3장(`detailPanel/Cards`): [등장 몬스터 560] [보상 600] / [별 미션 1176]. 카드 = kit panel_inner + 차콜 머리띠 36(흰 Maple 22 제목, 안쪽 14). 보상 카드는 가운데 세로선, 왼쪽 클리어·오른쪽 획득 가능(회색 18 소제목). 보스 탭에서는 카드 숨김(BossSelectLogic.RegionOnly) |
+| 구역 누적 보상 상자 | ★10·20·30 = 원본 알리샤의 반지 상자 파랑·보라·황금 2배(`output/ui/stage_chest/manifest.json`). 미도달 회색 틴트 + 자물쇠, 수령 가능 원래 색 + 알림 펄스, 수령 완료 반투명 + 체크 |
+| 돌파 선택 | 제목 아래 안내 칩 줄([부제][남은 선택])은 모든 모드에서 숨김 |
+
+
+## 15. 지역 선택(스테이지 진입) 두 판 구성 (2026-12-01 stage3)
+
+아래 '구역 누적 보상' 판(`sectionRewards`)과 그 옆 입장 자리를 없애고, 재화 줄 아래 ~ 하단 메뉴 위(y 430 ~ −444, 높이 874)를 왼쪽·오른쪽 두 판만 쓴다. 빌드: `.builder-work/layout_tier/build_stage3.cjs`.
+
+| 항목 | 규격 |
+|---|---|
+| 왼쪽 판(`listPanel`) | 660×874. 탭·구역 줄은 그대로. 목록(`ListView`) 580×640, 줄 간격 64(줄 58 + 틈 6), 이름 Maple 27, 별 32, 상태 아이콘 38. 10칸이 스크롤 없이 다 보임(로직 `RowH 64`, `ViewH 640`). [현재 도전 지역으로]는 판 맨 아래 |
+| 오른쪽 판(`detailPanel`) | 1224×874. 배너(214~414) → [등장 몬스터 560×200][보상 600×200](202~2) → [별 미션 1176×270](−10~−280) → 맨 아래 띠(`Cards/Strip` 1176×140, −292~−432) |
+| 맨 아래 띠 왼쪽 = 누적 보상 | 별+"n / 30"(`sectionCountPill`), 막대 268×20, 잠깐 메시지(`sectionHint` 17), 상자 3개 108×104 간격 116. 제목 글자(`sectionTitle`)는 숨김 — 탭 전환 목록에서도 뺐다 |
+| 맨 아래 띠 오른쪽 = 입장 | [◀ 입장 ▶] 폭 428(입장 208×80 = 공용 버튼 높이, 화살표 104×64), 아래 에너지 한 줄 428×36: 번개 아이콘 + "3 소모 · 27/30 · 02:40"(왼쪽 정렬 21) |
+| 보스 탭 | [도전] 420×80·입장권 줄 428×36을 입장·에너지 줄과 같은 자리로 |

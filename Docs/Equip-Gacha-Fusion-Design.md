@@ -21,10 +21,10 @@
 | 1~5 | 일반 | 회색 |
 | 6~10 | 레어 | 파랑 #3A9CDD |
 | 11~15 | 에픽 | 보라 #9A5CD0 |
-| 16~19 | 유니크 | 금 #E0AA1E |
-| 20~22 | 레전더리 | 초록 #6CC04A |
+| 16~20 | 유니크 | 금 #E0AA1E |
+| 21~22 | 레전더리 | 초록 #6CC04A |
 
-- 칸 안에는 단계 숫자를 작게(예: "12") 표시한다. 등급 이름은 툴팁이나 정보 줄에만 보인다.
+- 칸 왼쪽 위에 단계 숫자 표식(원본 `IdleStoryUI.img/ItemIcon/grade` 숫자 배지, 등급색: 1~5 회색·6~10 하늘·11~15 보라·16~20 주황·21~22 초록)을 겹쳐 둔다(2026-12-01 사용자 확정 구간). 등급 이름은 툴팁이나 정보 줄에만 보인다.
 - 칸 표시는 확정 초안 A안을 따른다: 원본 컬러 장비 아이콘 + 원본 등급 테두리(`IdleStoryUI.img/fusion/potentialBorder`) + 연한 등급 배경. 일반은 회색이다.
 
 ### 1-2. 능력치
@@ -134,3 +134,8 @@
 - 장비 뽑기 결과 칸: 뽑기 전·다시 뽑기 직전에 빈 칸 틀 + 은은한 물음표(Cell*/Q).
 - 등급 테두리: gradethick_*(키트 grade_* 를 nearest 2배 더 키운 80px·9-slice 32, 선 4px) 업로드 — rare 0651eace…, epic 2eecb0de…, unique d000eb9c…, legendary 42a54156…. 장비 칸·인형 칸(132 고정, 2배 확대 제거)·잠재 화면 테두리 모두 이것을 쓴다. SSD 수정한리소스 저장·README 기록.
 - 확인: 빌드 오류 0, 전환·토스트 로그, 금색 메소 구매(1042943→1039943, 레드 31→32), 화면 스크린샷 `equipgacha_{potential,border_thick,gacha,result_one}.png`. 테스트 재화(다이아·금색 메소·큐브·장비)는 전환 직후 상태로 되돌림.
+
+### 5단계 — 단계 숫자 표식·등급 구간 변경 (2026-12-01, 완료)
+- 단계 표식 22장: `output/ui/equip_tier_badges/tier_01~22.png`(원본 `IdleStoryUI.img/ItemIcon/grade/1~8.png` 14×14 배지 기반, 두 자리는 가로로 넓힘) → nearest 3배(`x3/`) Maker `upload_sprites`(subCategory item). RUID 목록 `output/ui/equip_tier_badges/manifest.json`, SSD `수정한리소스/_Resources/UI/_Canvas/IdleStoryUI.img/ItemIcon/grade_tier/`.
+- 칸 자식 `TierBadge`(왼쪽 위, Simple, 높이 28 = 칸 96~132 / 42 = 칸 170~220, 폭은 원본 비율)를 성장 장비 탭 인형 칸·큰 칸·보유 격자, 합성 창 단계 칸, 장비 뽑기 큰 칸·결과 칸 10개에 넣고 옛 숫자 글자 `Tier` 는 지움. 그리기 `EquipUILogic.SetTierBadge`. 보유 격자의 장착 구성원 번호(Eq)는 오른쪽 위로 옮김.
+- 등급 구간: 유니크 16~20, 레전더리 21~22 (`PlayerGear.GradeOfTier`). 테두리·연한 배경·등급 글자색이 모두 이 함수를 따른다.

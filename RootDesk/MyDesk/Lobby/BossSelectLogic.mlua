@@ -43,9 +43,12 @@ script BossSelectLogic extends Logic
 	@HideFromInspector
 	property table handlers = {}
 
+	-- 왼쪽 목록 한 쪽 줄 수
+	property integer PageRows = 8
+
 	-- 보스 탭에서 숨길 지역 화면 요소
 	@HideFromInspector
-	property string RegionOnly = "regionFilter,currentRegion,ListView,sectionPrev,sectionNext,monsterLabel,monsterList,missionLabel,missionTable,clearRewardsTitle,possibleRewardsTitle,goldMeso,feather,scroll,extraFeather,sectionTitle,sectionCountPill,sectionHint,sectionGauge,sectionChestButton0,sectionChestButton1,sectionChestButton2,enter,energyPill"
+	property string RegionOnly = "rewardDivider,panoramaFrame/Panorama,regionFilter,currentRegion,ListView,sectionPrev,sectionNext,monsterLabel,monsterList,missionLabel,missionTable,clearRewardsTitle,possibleRewardsTitle,goldMeso,feather,scroll,extraFeather,sectionCountPill,sectionHint,sectionGauge,sectionChestButton0,sectionChestButton1,sectionChestButton2,enter"
 
 	@ExecSpace("ClientOnly")
 	method Entity E(string sub)
@@ -138,11 +141,23 @@ script BossSelectLogic extends Logic
 			self:On(tb, UITouchDownEvent, tip)
 			_TooltipLogic:Register(tb, tip)
 		end
-		for k = 0, 4 do
-			local idx = k + 1
+		-- 2026-12-01 boss list: 보스 23종 → 한 쪽 8줄 + 쪽 넘김
+		for k = 0, self.PageRows - 1 do
+			local slot = k
 			local sub = "BossView/BossRow" .. tostring(k)
-			self:On(self:E(sub), ButtonClickEvent, function() _UISoundLogic:PlayClick() self:Select(idx) end)
+			self:On(self:E(sub), ButtonClickEvent, function() _UISoundLogic:PlayClick() self:Select(self:PageBase() + slot + 1) end)
 			self:Hover(sub)
+		end
+		for _, pair in ipairs({ { "BossView/PagePrev", -1 }, { "BossView/PageNext", 1 } }) do
+			local sub, dir = pair[1], pair[2]
+			self:On(self:E(sub), ButtonClickEvent, function()
+				local e = self:E(sub)
+				if not isvalid(e) or not e.ButtonComponent.Enable then return end
+				_UISoundLogic:PlayClick()
+				self:SetPage((self._T.page or 1) + dir)
+			end)
+		end
+		for k = 0, 4 do
 			local ssub = "BossView/Step" .. tostring(k)
 			local step = k + 1
 			self:On(self:E(ssub), ButtonClickEvent, function()
@@ -228,7 +243,7 @@ script BossSelectLogic extends Logic
 				local id = bt:GetCell(i, "BossId") or ""
 				if id ~= "" then
 					local uf = math.floor(tonumber(bt:GetCell(i, "UnlockFloor")) or 1)
-					table.insert(self._T.bosses, { id = id, name = bt:GetCell(i, "Name") or id, stand = bt:GetCell(i, "StandRUID") or "", floor = uf, pano = pano[uf] or "",
+					table.insert(self._T.bosses, { id = id, name = bt:GetCell(i, "Name") or id, lv = math.floor(tonumber(bt:GetCell(i, "Level")) or 0), stand = bt:GetCell(i, "StandRUID") or "", floor = uf, pano = pano[uf] or "",
 						elem = bt:GetCell(i, "Elem") or "", mech1 = bt:GetCell(i, "Mech1") or "", mech2 = bt:GetCell(i, "Mech2") or "",
 						skill = bt:GetCell(i, "SkillRUID") or "", attack = bt:GetCell(i, "AttackRUID") or "", move = bt:GetCell(i, "MoveRUID") or "" })
 				end
@@ -288,11 +303,15 @@ script BossSelectLogic extends Logic
 		local kind = string.match(mech, "^([^:]+)")
 		local b = self._T.bosses[self._T.sel] or {}
 		local thumb = function(r) if r == nil or r == "" then return "" end return "thumbnail://" .. r end
-		if kind == "Summon" then return { title = "졸개 소환", body = "버섯이 있으면 단단해집니다.", icon = "5dd6b605d6a1452988313b93badc28cb" } end
-		if kind == "Shield" then return { title = "암흑 장벽", body = "성 속성으로 장벽을 깰 수 있습니다. 깨면 잠시 무력해집니다.", icon = "c71f28b127ec4a18975abd3e594bbb7a" } end
-		if kind == "Interrupt" then return { title = "해일", body = "큰 기술 전에 피해를 모으면 막을 수 있습니다. 불 속성이 잘 통합니다.", icon = thumb(b.skill) } end
-		if kind == "Fly" then return { title = "날아오르기", body = "날아오르면 가까이서 칠 수 없습니다. 회피가 높습니다.", icon = thumb(b.move) } end
-		if kind == "Breath" then return { title = "화염 브레스", body = "맨 뒤를 노립니다.", icon = "ab2bdcbf2bd847918c1ef7a68bdc4459" } end
+		-- 2026-12-01 boss: 보스가 늘어 문구를 보스 공통으로 (속성 이름은 기믹 값에서)
+		local parts = {}
+		for v in string.gmatch(mech, "[^:]+") do table.insert(parts, v) end
+		local en = function(id) local e = self._T.elem ~= nil and self._T.elem[id or ""] or nil return e ~= nil and e.name or "" end
+		if kind == "Summon" then return { title = "졸개 소환", body = "졸개가 있으면 보스가 단단해집니다.", icon = "5dd6b605d6a1452988313b93badc28cb" } end
+		if kind == "Shield" then return { title = "장벽", body = en(parts[3]) .. " 속성으로 장벽을 깰 수 있습니다. 깨면 잠시 무력해집니다.", icon = "c71f28b127ec4a18975abd3e594bbb7a" } end
+		if kind == "Interrupt" then return { title = "큰 기술", body = "큰 기술 전에 피해를 모으면 막을 수 있습니다. " .. en(parts[5]) .. " 속성이 잘 통합니다.", icon = thumb((b.skill ~= nil and b.skill ~= "") and b.skill or b.attack) } end
+		if kind == "Fly" then return { title = "날아오르기", body = "날아오르면 가까이서 칠 수 없습니다.", icon = thumb((b.move ~= nil and b.move ~= "") and b.move or b.attack) } end
+		if kind == "Breath" then return { title = "브레스", body = "맨 뒤를 노립니다.", icon = "ab2bdcbf2bd847918c1ef7a68bdc4459" } end
 		if kind == "Enrage" then return { title = "분노", body = "체력이 낮으면 사나워집니다.", icon = "b7d9fffd7efb4c80958dae821ef4e196" } end
 		return nil
 	end
@@ -361,6 +380,7 @@ script BossSelectLogic extends Logic
 				end
 				self:PickStep()
 			end
+			self._T.page = self:PageOf(self._T.sel or 1)
 			self:Refresh()
 		else
 			if _RegionSelectLogic ~= nil then _RegionSelectLogic:Refresh() end
@@ -386,8 +406,46 @@ script BossSelectLogic extends Logic
 	method void Select(integer idx)
 		-- 보스 고르기 (잠긴 보스도 그림·기믹은 볼 수 있고 도전만 막힌다).
 		self._T.sel = math.max(1, math.min(#self._T.bosses, idx))
+		self._T.page = self:PageOf(self._T.sel)
 		self:PickStep()
 		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer PageCount()
+		-- 목록 쪽 수.
+		return math.max(1, math.ceil(#(self._T.bosses or {}) / self.PageRows))
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer PageOf(integer idx)
+		-- idx 번째 보스가 있는 쪽.
+		return math.max(1, math.ceil(idx / self.PageRows))
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer PageBase()
+		-- 지금 쪽 첫 줄 앞까지의 보스 수.
+		local pg = math.max(1, math.min(self:PageCount(), self._T.page or 1))
+		return (pg - 1) * self.PageRows
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetPage(integer pg)
+		-- 쪽 넘김 (고른 보스는 그대로, 목록만 바뀐다).
+		self._T.page = math.max(1, math.min(self:PageCount(), pg))
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshPage()
+		-- 쪽 넘김 줄: "1 / 3", 첫·마지막 쪽에서 ◀▶ 비활성.
+		local pg = math.max(1, math.min(self:PageCount(), self._T.page or 1))
+		self:SetText(self:E("BossView/PageBar/Text"), tostring(pg) .. " / " .. tostring(self:PageCount()), nil)
+		local pv = self:E("BossView/PagePrev")
+		if isvalid(pv) and pv.ButtonComponent.Enable ~= (pg > 1) then pv.ButtonComponent.Enable = pg > 1 end
+		local nx = self:E("BossView/PageNext")
+		if isvalid(nx) and nx.ButtonComponent.Enable ~= (pg < self:PageCount()) then nx.ButtonComponent.Enable = pg < self:PageCount() end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -413,10 +471,11 @@ script BossSelectLogic extends Logic
 		if not self.BossTab then return end
 		local pb = self:PB()
 		local rowSet = { self.RowNormal, self.RowHover, self.RowPressed, self.RowDisabled, self.RowSelected, self.RowSelectedHover, self.RowSelectedPressed }
-		for k = 0, 4 do
+		local base = self:PageBase()
+		for k = 0, self.PageRows - 1 do
 			local sub = "BossView/BossRow" .. tostring(k)
 			local e = self:E(sub)
-			if isvalid(e) and e.Enable then self:SetImg(e, self:PickImage(sub, true, self._T.sel == k + 1, rowSet)) end
+			if isvalid(e) and e.Enable then self:SetImg(e, self:PickImage(sub, true, self._T.sel == base + k + 1, rowSet)) end
 		end
 		local b = self._T.bosses[self._T.sel]
 		local btnSet = { self.BtnNormal, self.BtnHover, self.BtnPressed, self.BtnDisabled, self.BtnSelected, self.BtnSelectedHover, self.BtnSelectedPressed }
@@ -443,9 +502,10 @@ script BossSelectLogic extends Logic
 		if not self.BossTab then return end
 		self:LoadData()
 		local pb = self:PB()
-		for k = 0, 4 do
+		local base = self:PageBase()
+		for k = 0, self.PageRows - 1 do
 			local row = self:E("BossView/BossRow" .. tostring(k))
-			local b = self._T.bosses[k + 1]
+			local b = self._T.bosses[base + k + 1]
 			if isvalid(row) then
 				row:SetEnable(b ~= nil)
 				if b ~= nil then
@@ -464,6 +524,7 @@ script BossSelectLogic extends Logic
 				end
 			end
 		end
+		self:RefreshPage()
 		local b = self._T.bosses[self._T.sel]
 		if b == nil then return end
 		local open = pb ~= nil and pb:BossUnlocked(b.id)
@@ -487,6 +548,11 @@ script BossSelectLogic extends Logic
 		-- 속성 아이콘: 약점(속성색 + ▲), 반감(흐린 속성색 + ▼), 무효(회색 + ×)
 		local elems = self:ElemList(b.elem)
 		self._T.elemShown = elems
+		-- 2026-12-01 boss: 카드 머리띠 오른쪽 Lv, 속성·공략·보상 아이콘은 개수만큼 가운데로 모은다
+		self:SetText(self:E("BossView/HeadLv"), "Lv." .. tostring(b.lv or 0), nil)
+		local none = self:E("BossView/ElemNone")
+		if isvalid(none) and none.Enable ~= (#elems == 0) then none:SetEnable(#elems == 0) end
+		self:Row("BossView/Elem", #elems, -110, 84, 64)
 		for i = 0, 2 do
 			local e = self:E("BossView/Elem" .. tostring(i))
 			local it = elems[i + 1]
@@ -515,6 +581,7 @@ script BossSelectLogic extends Logic
 			if mi ~= nil then table.insert(mechs, mi) end
 		end
 		self._T.mechShown = mechs
+		self:Row("BossView/Mech", #mechs, 170, 84, 96)
 		for i = 0, 1 do
 			local e = self:E("BossView/Mech" .. tostring(i))
 			local mi = mechs[i + 1]
@@ -538,6 +605,13 @@ script BossSelectLogic extends Logic
 		-- 보상
 		local rewards = self:Rewards(b, self._T.step)
 		self._T.rewardShown = rewards
+		self:Row("BossView/Reward", math.min(6, #rewards), 626, 96, 96)
+		-- 아래 띠 왼쪽: 최고 단계 "3 / 5" + 막대
+		local cnt = pb ~= nil and pb:StepCount() or 5
+		local bestShown = open and best or 0
+		self:SetText(self:E("BossView/BestText"), tostring(bestShown) .. " / " .. tostring(cnt), nil)
+		local fill = self:E("BossView/BestGauge/Fill")
+		if isvalid(fill) then fill.SpriteGUIRendererComponent.FillAmount = cnt > 0 and bestShown / cnt or 0 end
 		for i = 0, 5 do
 			local e = self:E("BossView/Reward" .. tostring(i))
 			local it = rewards[i + 1]
@@ -556,6 +630,15 @@ script BossSelectLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void Row(string prefix, integer n, number cx, number y, number gap)
+		-- 아이콘 줄 가운데 정렬: prefix0~(n-1) 를 cx 기준 gap 간격으로.
+		for i = 0, n - 1 do
+			local e = self:E(prefix .. tostring(i))
+			if isvalid(e) then e.UITransformComponent.anchoredPosition = Vector2(cx + (i - (n - 1) / 2) * gap, y) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void RefreshTicket()
 		-- 도전 버튼 활성(해금·단계·도전권·요청 중) + "오늘 2/3 · 05:12:00".
 		local pb = self:PB()
@@ -565,6 +648,24 @@ script BossSelectLogic extends Logic
 		if isvalid(btn) then
 			if btn.ButtonComponent.Enable ~= can then btn.ButtonComponent.Enable = can end
 			btn.TextGUIRendererComponent.FontColor = can and Color(1, 1, 1, 1) or Color(0.42, 0.46, 0.51, 1)
+		end
+		-- 2026-12-01 boss: 도전 버튼 = 티켓 아이콘 + 남은 도전권 "3/3", 덜 찼을 때만 버튼 오른쪽 위에 다음 충전 시간
+		if isvalid(btn) then
+			local label = "-"
+			local timer = ""
+			if pb ~= nil and pb.BossLoaded then
+				label = tostring(pb.TicketsLeft) .. "/" .. tostring(pb.TicketMax)
+				if pb.TicketsLeft < pb.TicketMax then
+					local s = math.max(0, pb.TicketResetSec)
+					timer = string.format("%02d:%02d:%02d", math.floor(s / 3600), math.floor(s / 60) % 60, s % 60)
+				end
+			end
+			if btn.TextGUIRendererComponent.Text ~= label then btn.TextGUIRendererComponent.Text = label end
+			local tm = self:E("BossView/Challenge/Timer")
+			if isvalid(tm) then
+				if tm.Enable ~= (timer ~= "") then tm:SetEnable(timer ~= "") end
+				if timer ~= "" then tm.TextGUIRendererComponent.Text = timer end
+			end
 		end
 		local line = "불러오는 중"
 		if pb ~= nil and pb.BossLoaded then

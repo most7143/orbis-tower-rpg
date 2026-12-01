@@ -1190,7 +1190,7 @@ script TowerRunManager extends Component
 			return
 		end
 		if self:MateDown(i) then return end
-		local heal = math.floor(amount * (1 + self:Bonus("HealRecv") / 100) + 0.5)
+		local heal = math.floor(amount * (1 + (self:Bonus("HealRecv") + self:PotBonus(e, "HealRecv")) / 100) + 0.5)
 		if heal <= 0 or self:MateHp(i) >= self:MateMax(i) then return end
 		self:SetMateHp(i, math.min(self:MateMax(i), self:MateHp(i) + heal))
 		local tp = e:GetComponent("script.TowerPlayer")
@@ -3096,7 +3096,9 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void HealPlayer(number amount)
 		-- 회복 (돌파 '생명력'·'회복 강화' 반영) + 회복 숫자 표시.
-		local heal = math.floor(amount * (1 + self:Bonus("HealRecv") / 100) + 0.5)
+		local potHeal = 0
+		if isvalid(self._T.player) then potHeal = self:PotBonus(self._T.player, "HealRecv") end
+		local heal = math.floor(amount * (1 + (self:Bonus("HealRecv") + potHeal) / 100) + 0.5)
 		if heal <= 0 or self.PlayerHp >= self.PlayerMaxHp then return end
 		self.PlayerHp = math.min(self.PlayerMaxHp, self.PlayerHp + heal)
 		local pc = self:GetPlayerAttack()
@@ -3817,7 +3819,8 @@ script TowerRunManager extends Component
 		end
 		local hp = mainBase.hp
 		self._T.goddessHpBase = hp
-		self.PlayerMaxHp = math.max(1, math.floor(hp * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(self._T.player, "HpPct")) / 100) + 0.5))
+		-- 잠재능력 고정 최대 HP(HpFlat)는 % 보너스 전에 기준값에 더한다
+		self.PlayerMaxHp = math.max(1, math.floor((hp + self:PotBonus(self._T.player, "HpFlat")) * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(self._T.player, "HpPct")) / 100) + 0.5))
 		-- 메인 값: 여신 효과 등 기존 코드 호환 (판 패널 표시도 메인 값)
 		self._T.goddessAtkBase = mainBase.atk
 		self.PlayerAtk = self:ActorAtk(self._T.player)
@@ -3844,7 +3847,9 @@ script TowerRunManager extends Component
 			local mhp = hp
 			local mb = isvalid(comp) and self._T.actorBase[comp] or nil
 			if mb ~= nil then mhp = mb.hp end
-			local maxHp = math.max(1, math.floor(mhp * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(comp, "HpPct")) / 100) + 0.5))
+			local flat = 0
+			if isvalid(comp) then flat = self:PotBonus(comp, "HpFlat") end
+			local maxHp = math.max(1, math.floor((mhp + flat) * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(comp, "HpPct")) / 100) + 0.5))
 			self._T.mateMaxCalc[i] = maxHp
 			self:SetMateMax(i, maxHp)
 			if oldComp > 0 and maxHp > oldComp and not self:MateDown(i) then
@@ -5324,7 +5329,7 @@ script TowerRunManager extends Component
 		local def = self._T.monsterDefP or self._T.monsterDef or 0
 		if atkType == "M" then def = self._T.monsterDefM or 0 end
 		local ignore = self:Bonus("DefIgnore") + (self._T.castDefIgnore or 0)
-		if isvalid(actor) then ignore = ignore + self:SlotMileDelta(actor, "DefIgnore") end
+		if isvalid(actor) then ignore = ignore + self:SlotMileDelta(actor, "DefIgnore") + self:PotBonus(actor, "DefIgnore") end
 		def = def * math.max(0, 1 - ignore / 100)
 		return 1 - def / (def + self.DefConstant)
 	end
@@ -7968,7 +7973,8 @@ script TowerRunManager extends Component
 		-- 구성원별 방어력 (4단계: 구성원 자기 캐릭터 스탯 기준값)
 		local base = ((self._T.actorBase or {})[actor] or {}).def or self._T.goddessDefBase
 		if base == nil then return self.PlayerDef end
-		return math.max(0, base * math.max(0, 1 + (self:Bonus("DefPct") + self:GoddessBonus(actor, "DefPct")) / 100))
+		-- 잠재능력 고정 방어력(DefFlat)은 % 보너스 전에 기준값에 더한다
+		return math.max(0, (base + self:PotBonus(actor, "DefFlat")) * math.max(0, 1 + (self:Bonus("DefPct") + self:GoddessBonus(actor, "DefPct")) / 100))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -8449,9 +8455,10 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer BossSummon(integer n)
-		-- 머쉬맘 소환: 소환물(주황버섯)을 몬스터 2·3칸에 세운다 (살아 있는 소환물 포함 n마리까지). 소환물은 공격하지 않고 보스를 보호한다.
-		local info = self._T.monsterById[self.BossSummonMonsterId]
+	method integer BossSummon(integer n, string monsterId)
+		-- 보스 졸개 소환: 소환물(기본 주황버섯, 기믹 4번째 값이 있으면 그 몬스터)을 몬스터 2·3칸에 세운다 (살아 있는 소환물 포함 n마리까지). 소환물은 공격하지 않고 보스를 보호한다.
+		local info = self._T.monsterById[(monsterId ~= nil and monsterId ~= "") and monsterId or self.BossSummonMonsterId]
+		if info == nil then info = self._T.monsterById[self.BossSummonMonsterId] end
 		if info == nil then return 0 end
 		if self._T.summonOf == nil then self._T.summonOf = {} end
 		local alive = 0

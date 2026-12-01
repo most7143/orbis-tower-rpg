@@ -8,11 +8,23 @@ script BattleHUDLogic extends Logic
 	property UITransformComponent monsterHpFill = "cca7f8e8-b9c2-4b79-a621-f46abb013cb5"
 	property TextGUIRendererComponent floorText = "fb49aba7-6fc7-45e2-8865-e10959855b81"
 	-- 오토 모드 [AUTO] 토글(중단 버튼 오른쪽, 키트 탭 5상태: 켜짐 = 파란 선택 + 맥동) / 보상 배수 표시(제목 오른쪽 "×3")
-	property Entity autoBtn = "4b80a2cf-aae7-4e54-920a-1b3bcda6d7c5"
+	property Entity autoBtn = "4ee571d8-5905-4c6c-9383-5b13e3aa8f07"
 	property Entity autoGlow = "af25ed43-a2f2-47d8-9309-17ed5ed6f61e"
 	property TextGUIRendererComponent floorMulText = "59ab7b6b-96a3-49a3-9e4a-2c175ceae431"
 	-- [AUTO] 위치: 중단 버튼(MainPanel GiveUp, 왼쪽 위 16 + 폭 68) 오른쪽 12px, 같은 높이 가운데
 	property number AutoBtnX = 96
+	-- 2026-12-01 [AUTO] 알약 토글 그림 (원본 StoryUI.img/directionskipUI/0/button_auto checked / normal, 3배 업로드 · output/ui/auto_button/manifest.json)
+	property string AutoPillOn = "cfdd8ec9bb0b44baaa550f1c47d8cdc0"
+	property string AutoPillOff = "a7f5b9cf3825428fa4d1f52d47321345"
+	property number AutoBtnW = 166
+	-- 2026-12-01 fix2: [AUTO] 는 새 UI 그룹 AutoHUD(돌파 선택 화면보다 위)의 오른쪽 아래, 구성원 HUD 바로 위. 오른쪽 여백(px)
+	property number AutoBtnRight = 20
+	-- 2026-12-01 보상 상자 버튼(원본 IdleStoryUI.img/battle/ui/button_especia 2배) + 이번 런 획득 보상 창
+	property Entity rewardBtn = "25c0f64e-e7bc-4600-a06f-acbbeff5da1e"
+	property Entity rewardBox = "be4df561-85af-4a02-993d-f84d0953baf8"
+	property string ChestNormal = "a0b26c0fbe274ec0abf240776582dd4d"
+	property string ChestDisabled = "851817ee67af4398b199abd0634ac8a9"
+	property integer RewardCells = 8
 
 	property TextGUIRendererComponent monsterNameText = "cbf70e54-1861-49ce-9b5c-05e5b41fd380"
 	property UITransformComponent monsterTagRoot = "75bbd1c5-758b-478f-8b36-5a117425e0d2"
@@ -80,6 +92,7 @@ script BattleHUDLogic extends Logic
 		self:ConnectSlotTips()
 		self:ConnectBossHud()
 		self:ConnectAuto()
+		self:ConnectReward()
 		log("[VRF] BattleHUDLogic begin (client) coins=" .. tostring(#self._T.coins))
 	end
 
@@ -134,15 +147,173 @@ script BattleHUDLogic extends Logic
 		if show then
 			local dx = _MainPanelLogic:EdgeShift()
 			local rt = btn.UITransformComponent
-			if math.abs(rt.anchoredPosition.x - (self.AutoBtnX + dx)) > 0.5 then rt.anchoredPosition = Vector2(self.AutoBtnX + dx, rt.anchoredPosition.y) end
+			-- 오른쪽 아래 고정(4:3 처럼 좁은 화면은 오른쪽도 같은 만큼 잘리므로 dx 만큼 안쪽으로)
+			local ax = -(self.AutoBtnRight + dx)
+			if math.abs(rt.anchoredPosition.x - ax) > 0.5 then rt.anchoredPosition = Vector2(ax, rt.anchoredPosition.y) end
 		end
 		if self._T.autoShown ~= on or self._T.autoVis ~= show then
 			self._T.autoShown = on
 			self._T.autoVis = show
-			_UIButtonLogic:SetSelected(btn, on)
-			if isvalid(self.autoGlow) then _MainPanelLogic:UiPulse(self.autoGlow, on and show) end
-			log("[VRF] hud auto on=" .. tostring(on) .. " show=" .. tostring(show))
+			-- 알약 토글: 켜짐 = 파란 그림, 꺼짐 = 회색 그림 (눌림·호버는 ButtonComponent 색 틴트)
+			local spr = btn.SpriteGUIRendererComponent
+			if on then spr.ImageRUID = DataRef(self.AutoPillOn) else spr.ImageRUID = DataRef(self.AutoPillOff) end
+			spr.Color = Color(1, 1, 1, 1)
+			if isvalid(self.autoGlow) and self.autoGlow.Enable then self.autoGlow:SetEnable(false) end
+			log("[VRF] hud auto on=" .. tostring(on) .. " show=" .. tostring(show) .. " img=" .. (on and "pill_on" or "pill_off"))
 		end
+		self:UpdateReward(mgr, show)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ConnectReward()
+		-- 보상 상자 버튼: 누르면 이번 런 획득 보상 창 열기/닫기(전투는 계속). 창 닫기 X. 칸 툴팁 = 보상 이름·수량.
+		self._T.rewardItems = {}
+		self._T.rewardKey = nil
+		self._T.rewardHandlers = {}
+		local btn = self.rewardBtn
+		if isvalid(btn) then
+			btn:SetEnable(false)
+			local h = btn:ConnectEvent(ButtonClickEvent, function()
+				if not btn.EnabledInHierarchy or not btn.ButtonComponent.Enable then return end
+				_UISoundLogic:PlayClick()
+				self:ToggleRewardBox()
+			end)
+			table.insert(self._T.rewardHandlers, { entity = btn, fn = h })
+		end
+		local box = self.rewardBox
+		if isvalid(box) then
+			box:SetEnable(false)
+			local close = box:GetChildByName("Close")
+			if isvalid(close) then
+				local h2 = close:ConnectEvent(ButtonClickEvent, function()
+					_UISoundLogic:PlayClick()
+					box:SetEnable(false)
+				end)
+				table.insert(self._T.rewardHandlers, { entity = close, fn = h2 })
+			end
+			for i = 1, self.RewardCells do
+				local cell = box:GetChildByName("Cell" .. tostring(i))
+				if isvalid(cell) then
+					local ci = i
+					local tip = function()
+						local it = (self._T.rewardItems or {})[ci]
+						if it ~= nil then _TooltipLogic:ShowText(cell, it.name, "×" .. self:Comma(it.n)) end
+					end
+					local h3 = cell:ConnectEvent(ButtonClickEvent, tip)
+					table.insert(self._T.rewardHandlers, { entity = cell, fn = h3, tip = true })
+					_TooltipLogic:Register(cell, tip)
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		-- 세 자리 쉼표.
+		local s = tostring(math.floor(n))
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, -4)
+		end
+		return s .. out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ToggleRewardBox()
+		-- 보상 창 열기/닫기. 열 때 내용을 다시 채우고 공용 팝업 열림 연출.
+		local box = self.rewardBox
+		if not isvalid(box) then return end
+		if box.Enable then
+			box:SetEnable(false)
+			_TooltipLogic:Hide()
+			return
+		end
+		box:SetEnable(true)
+		self:FillRewardBox()
+		_MainPanelLogic:PopupOpen(box)
+		log("[VRF] hud reward box open items=" .. tostring(#(self._T.rewardItems or {})))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillRewardBox()
+		-- 창 칸 8개: 아이콘 + 수량(결과 창과 같은 항목·아이콘·배수 반영 값). 남는 칸은 빈 칸.
+		local box = self.rewardBox
+		if not isvalid(box) then return end
+		local items = self._T.rewardItems or {}
+		for i = 1, self.RewardCells do
+			local cell = box:GetChildByName("Cell" .. tostring(i))
+			if isvalid(cell) then
+				local it = items[i]
+				local icon = cell:GetChildByName("Icon")
+				local cnt = cell:GetChildByName("Count")
+				if isvalid(icon) then
+					if it ~= nil then
+						icon.SpriteGUIRendererComponent.ImageRUID = DataRef(it.icon)
+						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+					else
+						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
+					end
+				end
+				if isvalid(cnt) then
+					if it ~= nil then cnt.TextGUIRendererComponent.Text = self:Comma(it.n) else cnt.TextGUIRendererComponent.Text = "" end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateReward(Component mgr, boolean show)
+		-- 보상 상자 버튼: [AUTO] 오른쪽에 같이 보이고, 얻은 보상이 없으면 꺼짐 그림 + 입력 차단, 있으면 종류 수 배지.
+		-- 보상 값이 바뀔 때만(서버 Sync 값 묶음 비교) 목록을 다시 만든다. 창이 열려 있으면 바로 갱신.
+		local btn = self.rewardBtn
+		if not isvalid(btn) then return end
+		if btn.Enable ~= show then btn:SetEnable(show) end
+		local box = self.rewardBox
+		if not show then
+			if isvalid(box) and box.Enable then box:SetEnable(false) end
+			return
+		end
+		local dx = _MainPanelLogic:EdgeShift()
+		local rt = btn.UITransformComponent
+		-- 보상 상자는 왼쪽 위 중단 버튼 바로 오른쪽(예전 AUTO 자리)
+		local x = self.AutoBtnX + dx
+		if math.abs(rt.anchoredPosition.x - x) > 0.5 then rt.anchoredPosition = Vector2(x, rt.anchoredPosition.y) end
+		if isvalid(box) then
+			local bt = box.UITransformComponent
+			if math.abs(bt.anchoredPosition.x - (self.AutoBtnX + dx)) > 0.5 then bt.anchoredPosition = Vector2(self.AutoBtnX + dx, bt.anchoredPosition.y) end
+		end
+		-- 돌파·카드 선택 화면(TarotUI 어둡게 판)이 뜨면 보상 창은 닫는다(어두운 판 뒤에 비치지 않게)
+		if isvalid(box) and box.Enable then
+			local dim = _EntityService:GetEntityByPath("/ui/TarotUI/Dim")
+			if isvalid(dim) and dim.EnabledInHierarchy then
+				box:SetEnable(false)
+				log("[VRF] hud reward box auto close (card screen)")
+			end
+		end
+		if mgr == nil then return end
+		local key = tostring(mgr.RunGoldMeso) .. "|" .. tostring(mgr.RunDiamonds) .. "|" .. tostring(mgr.RunFeathers) .. "|" .. tostring(mgr.RunScrolls) .. "|" .. tostring(mgr.RunScrollExp)
+			.. "|" .. tostring(mgr.RunCubes) .. "|" .. tostring(mgr.RunFreeCubes) .. "|" .. tostring(mgr.BossResult)
+		if key == self._T.rewardKey then return end
+		self._T.rewardKey = key
+		self._T.rewardItems = _ResultPopupLogic:RunRewardItems(mgr, mgr.RunMode == "boss")
+		local n = #self._T.rewardItems
+		local has = n > 0
+		btn.ButtonComponent.Enable = has
+		local spr = btn.SpriteGUIRendererComponent
+		if has then spr.ImageRUID = DataRef(self.ChestNormal) else spr.ImageRUID = DataRef(self.ChestDisabled) end
+		spr.Color = Color(1, 1, 1, 1)
+		local badge = btn:GetChildByName("Badge")
+		if isvalid(badge) then
+			badge:SetEnable(has)
+			local num = badge:GetChildByName("Num")
+			if isvalid(num) then num.TextGUIRendererComponent.Text = tostring(n) end
+		end
+		if not has and isvalid(box) and box.Enable then box:SetEnable(false) end
+		if isvalid(box) and box.Enable then self:FillRewardBox() end
+		local parts = {}
+		for _, it in ipairs(self._T.rewardItems) do table.insert(parts, it.name .. "=" .. tostring(it.n)) end
+		log("[VRF] hud reward items n=" .. tostring(n) .. " " .. table.concat(parts, ",") .. " (sync " .. key .. ")")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -178,6 +349,13 @@ script BattleHUDLogic extends Logic
 			_TooltipLogic:Unregister(self.autoBtn)
 		end
 		self._T.autoHandler = nil
+		for _, rec in ipairs(self._T.rewardHandlers or {}) do
+			if isvalid(rec.entity) then
+				rec.entity:DisconnectEvent(ButtonClickEvent, rec.fn)
+				if rec.tip then _TooltipLogic:Unregister(rec.entity) end
+			end
+		end
+		self._T.rewardHandlers = {}
 		for _, rec in ipairs(self._T.slotTipHandlers or {}) do
 			if isvalid(rec.entity) then
 				rec.entity:DisconnectEvent(ButtonClickEvent, rec.fn)

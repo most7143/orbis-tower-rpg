@@ -5,9 +5,9 @@ script RegionSelectLogic extends Logic
 	-- 선택만으로는 입장·에너지 소모가 없고 입장 버튼으로만 들어간다. 별·구간 수령 판정은 서버(PlayerEngrave)가 한다.
 	-- 3-B(2026-11-27): 줄·상자 칸 상태 그림을 공통 키트(row_* · slot_*)로 교체.
 	property string Base = "/ui/LobbyUI/Root/RegionSelect"
-	property number RowH = 48
+	property number RowH = 64
 	property integer Slots = 10
-	property number ViewH = 480
+	property number ViewH = 640
 	property integer SectionSize = 10
 	property string SectionThresholds = "10|20|30"
 	property number StarTimeLimit = 600
@@ -26,6 +26,9 @@ script RegionSelectLogic extends Logic
 	property string ChestClaimed = "88bbe8bb3d9e4116868796ba3b2e34d8"
 	property string ChestLocked = "1cc85aefbfdb4f07b2b9d4da3e3a4fd2"
 	property string ChestReward = "7269636979ec41ebaf1828601e572c30"
+	-- 2026-12-01 구역 누적 보상 상자 ★10·20·30 = 원본 '알리샤의 반지 상자' 파랑·보라·황금(0202.img 02028271/65/67 iconRaw 2배, output/ui/stage_chest/manifest.json)
+	property string StageChestRUIDs = "b51740288a924a95966f8350e9e6d813,7e5f8a1074c54f68a0f98119e1fdf617,1627474ee0ba4d5781c1ff4075826ded"
+	property string StageChestSizes = "56x50,70x72,70x72"
 	property string CompactNormal = "530fe3f3426d4dac956ce77e4a3fa17f"
 	property string CompactDisabled = "efc2bf1172f54fabb6bb64a094ea8d7b"
 	-- 결과 화면 '지역 선택으로'에서 로비에 도착하면 이 층을 골라 연다 (0 = 없음)
@@ -383,6 +386,27 @@ script RegionSelectLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetStageChest(string sub, integer idx, boolean got, boolean ready)
+		-- 구역 상자 아이콘: idx 단계 그림·원본 2배 크기, 상태는 그림을 바꾸지 않고 색으로만.
+		local e = self:E(sub)
+		if not isvalid(e) then return end
+		local ruids = {}
+		for r in string.gmatch(self.StageChestRUIDs, "[^,]+") do table.insert(ruids, r) end
+		local sizes = {}
+		for w, h in string.gmatch(self.StageChestSizes, "(%d+)x(%d+)") do table.insert(sizes, Vector2(tonumber(w), tonumber(h))) end
+		local r = ruids[idx]
+		if r == nil then return end
+		if not e.Enable then e:SetEnable(true) end
+		local sp = e.SpriteGUIRendererComponent
+		if sp.ImageRUID.DataId ~= r then sp.ImageRUID = DataRef(r) end
+		local sz = sizes[idx]
+		if sz ~= nil and (e.UITransformComponent.RectSize.x ~= sz.x or e.UITransformComponent.RectSize.y ~= sz.y) then e.UITransformComponent.RectSize = sz end
+		local c = Color(1, 1, 1, 1)
+		if got then c = Color(1, 1, 1, 0.55) elseif not ready then c = Color(0.5, 0.52, 0.56, 1) end
+		sp.Color = c
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetImage(string sub, string ruid)
 		-- 그림 바꾸기 (빈 값이면 숨김).
 		local e = self:E(sub)
@@ -503,7 +527,11 @@ script RegionSelectLogic extends Logic
 		-- 배경 그림 안 지역 이름은 표시하지 않는다 (사용자 요청)
 		local nameEnt = self:E(pano .. "regionDetailName")
 		if isvalid(nameEnt) and nameEnt.Enable then nameEnt:SetEnable(false) end
-		self:SetStars(pano .. "detailStar", bits)
+		-- 2026-12-01 stage4: 배경 그림 위 별은 표시하지 않는다 (사용자 요청)
+		for j = 0, 2 do
+			local st = self:E(pano .. "detailStar" .. tostring(j))
+			if isvalid(st) and st.Enable then st:SetEnable(false) end
+		end
 		-- 파노라마 배경: 그 층 대표 맵의 배경을 캡처한 그림 (없으면 하늘색 바탕)
 		local sky = self:E(pano .. "Sky")
 		if isvalid(sky) and self._T.panoBg ~= (f.pano or "") then
@@ -561,7 +589,8 @@ script RegionSelectLogic extends Logic
 				if isvalid(fx) and fx.Enable ~= ready then _MainPanelLogic:UiNotify(fx, ready) end
 			end
 			self:SetText(p .. "/sectionChestThreshold" .. tostring(i), tostring(need), nil)
-			self:SetImage(p .. "/sectionChestIcon" .. tostring(i), got and self.ChestClaimed or (ready and self.ChestReward or self.ChestLocked))
+			-- 단계별 원본 상자 그림(같은 그림): 미도달 = 회색 틴트 + 자물쇠, 수령 가능 = 원래 색 + 알림 펄스, 수령 완료 = 반투명 + 체크
+			self:SetStageChest(p .. "/sectionChestIcon" .. tostring(i), i + 1, got, ready)
 			self:SetImage(p .. "/sectionChestStatus" .. tostring(i), got and self.IconCheck or (ready and "" or self.IconLock))
 		end
 		-- 입장 버튼: 잠김·불러오는 중·요청 중이면 비활성. 에너지 부족은 누르면 다이아 에너지 구매 창이 열린다 (Enter)
@@ -572,13 +601,22 @@ script RegionSelectLogic extends Logic
 		local ready = eng ~= nil and eng.Loaded and eng.EnergyLoaded
 		local enter = self:E("enter")
 		if isvalid(enter) then enter.ButtonComponent.Enable = not locked and ready and not self._T.entering end
-		-- 보상 배수: 버튼 글자 "입장 ×3", 아래 에너지 줄은 배수만큼 소모(9·15) 표시. 화살표는 끝(1배·5배)에서 비활성
-		local label = "입장"
-		if mul > 1 then label = "입장 ×" .. tostring(mul) end
-		if locked then label = "잠긴 지역" elseif eng ~= nil and eng.EnergyLoaded and not canPay then label = "에너지 부족" end
+		-- 2026-12-01 stage4: 버튼 = 번개 아이콘 + 이번 소모량(배수 반영 3·9·15), 배수가 있으면 오른쪽 위 "×3". 잠긴 지역만 글자
+		local label = tostring(cost)
+		if locked then label = "잠김" end
+		local bolt = self:E("enter/Bolt")
+		if isvalid(bolt) and bolt.Enable == locked then bolt:SetEnable(not locked) end
+		local tag = self:E("enter/MulTag")
+		if isvalid(tag) then
+			local on = (not locked) and mul > 1
+			if tag.Enable ~= on then tag:SetEnable(on) end
+			if on then tag.TextGUIRendererComponent.Text = "×" .. tostring(mul) end
+		end
 		_UIButtonLogic:SetDisabled(self:E("enter/MulPrev"), locked or mul <= 1)
 		_UIButtonLogic:SetDisabled(self:E("enter/MulNext"), locked or mul >= 5)
-		local textColor = (not locked and canPay) and Color(1, 0.957, 0.843, 1) or Color(0.42, 0.46, 0.51, 1)
+		-- 에너지가 모자라면 숫자를 빨갛게 (누르면 에너지 구매 창)
+		local textColor = Color(1, 0.957, 0.843, 1)
+		if locked then textColor = Color(0.42, 0.46, 0.51, 1) elseif eng ~= nil and eng.EnergyLoaded and not canPay then textColor = Color(1, 0.45, 0.4, 1) end
 		self:SetText("enter/enterText", label, textColor)
 		self:RefreshEnergy()
 	end
@@ -618,11 +656,12 @@ script RegionSelectLogic extends Logic
 		-- 입장 버튼 아래 에너지 한 줄: "에너지 3 소모 · 보유 30/30" (충전 중이면 다음 충전 시간도).
 		local eng = self:Engrave()
 		if eng == nil or not eng.EnergyLoaded then
-			self:SetText("energyPill/energy", "에너지 불러오는 중", nil)
+			self:SetText("energyPill/energy", "불러오는 중", nil)
 			return
 		end
 		local cost = self:EntryCost()
-		local line = "에너지 " .. tostring(cost) .. " 소모 · 보유 " .. tostring(eng.Energy) .. "/" .. tostring(eng.EnergyMax)
+		-- 2026-12-01 stage3: 한 줄에 들어가게 짧게 "3 소모 · 27/30 · 02:40" (앞의 번개 아이콘이 에너지 표시)
+		local line = tostring(cost) .. " 소모 · " .. tostring(eng.Energy) .. "/" .. tostring(eng.EnergyMax)
 		if eng.Energy < eng.EnergyMax then
 			local left = math.max(0, eng.EnergyRemaining)
 			line = line .. string.format(" · %02d:%02d", math.floor(left / 60), left % 60)

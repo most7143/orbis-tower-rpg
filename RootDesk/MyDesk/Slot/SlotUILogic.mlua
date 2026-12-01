@@ -28,6 +28,8 @@ script SlotUILogic extends Logic
 	property number GradeTextDarken = 0.78
 	-- 부위 칸 등급 테두리 (키트 grade_rare/epic/unique/legendary): 장비 등급 1~4. 칸 안에는 등급 글자를 쓰지 않는다
 	property string GradeFrameRUIDs = "0651eaceea5942f0956265b7fe562383,2eecb0de78614114b965666c4a8f1859,d000eb9c8d3048a8881869779ff3fc74,42a54156f5c94d94b846dca7b6c3b120"
+	-- 잠재 줄 앞 원작 등급 점 레어·에픽·유니크·레전드리 (output/ui/pot_grade_icons/manifest.json)
+	property string PotDotRUIDs = "df687e8bbc7741baadb84f3f816df4cc,9da19a3bb8874a958bb27fad4c7017ec,4558bbf0a3234329bfe1f7907ae323a0,15961b8267114daba5dde46edcbe0b07"
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -181,16 +183,24 @@ script SlotUILogic extends Logic
 		if rs ~= nil then
 			for i = 1, rs:GetRowCount() do table.insert(self._T.rates, { min = tonumber(rs:GetCell(i, "MinLevel")) or 0, rate = tonumber(rs:GetCell(i, "Rate")) or 0 }) end
 		end
-		-- 잠재능력 합계 표시용 옵션 글자 (같은 옵션 Id는 첫 행의 글자, 표 순서 유지)
-		self._T.potLabel = {}
+		-- 잠재능력 합계 표시용 글자: 합계는 전투 능력치(Stat) 단위라 능력치마다 {v} 가 든 첫 문구를 쓴다(표 순서 유지).
+		-- 문구에 {v} 가 없는 원작 옵션(피격 시 무시·재사용 -초)은 합계용 글자를 따로 둔다.
+		self._T.potLabel = { DmgReduce = "받는 피해 -{v}%", CdReduce = "재사용 대기시간 -{v}%" }
 		self._T.potOrder = {}
+		local seen = {}
 		local pt = _DataService:GetTable("GearPotTable")
 		if pt ~= nil then
 			for i = 1, pt:GetRowCount() do
 				local id = pt:GetCell(i, "OptId")
-				if id ~= nil and id ~= "" and self._T.potLabel[id] == nil then
-					self._T.potLabel[id] = pt:GetCell(i, "Label") or id
-					table.insert(self._T.potOrder, id)
+				local stat = pt:GetCell(i, "Stat")
+				if stat == nil or stat == "" then stat = id end
+				if stat ~= nil and stat ~= "" then
+					local label = pt:GetCell(i, "Label") or stat
+					if self._T.potLabel[stat] == nil and string.find(label, "{v}", 1, true) ~= nil then self._T.potLabel[stat] = label end
+					if not seen[stat] then
+						seen[stat] = true
+						table.insert(self._T.potOrder, stat)
+					end
 				end
 			end
 		end
@@ -361,7 +371,8 @@ script SlotUILogic extends Logic
 			local cellE = self:Get("/Slot_" .. id)
 			_EquipUILogic:SetCell(cellE, item)
 			if isvalid(partInfo) then
-				if item ~= nil then partInfo.TextGUIRendererComponent.Text = tostring(item.tier) else partInfo.TextGUIRendererComponent.Text = "" end
+				-- 단계는 칸 왼쪽 위 표식(TierBadge)으로 보여 주므로 숫자 글자는 비운다
+				partInfo.TextGUIRendererComponent.Text = ""
 			end
 			if self._T.mode == "pot" then
 				local gb = self:Get("/Slot_" .. id .. "/GBg")
@@ -850,11 +861,28 @@ script SlotUILogic extends Logic
 	method string LineText(Component gear, string part, table line, boolean locked)
 		-- 잠재 줄 한 개: "[에픽] 공격력 +6%" (줄 등급은 등급 색), 잠긴 줄은 앞에 [잠금].
 		if line == nil then return "" end
-		-- 줄 수치는 장착 장비 단계 보너스를 곱한 값(PotMul)으로 보여 준다
-		local mul = gear:PotMul(gear:EquippedTier(self._T.slotNo, part))
-		local text = self:GradeTagShort(gear, line.g) .. " " .. gear:LineLabelMul(part, line.id, line.g, mul)
+		-- 원작 문구 + 장착 장비 단계 구간 값. 줄 등급은 줄 앞 원작 등급 점(Dot)으로 보여 주므로 "[에픽]" 글자는 쓰지 않는다.
+		local text = gear:LineLabelT(part, line.id, line.g, gear:EquippedTier(self._T.slotNo, part))
 		if locked then text = "<color=#5C6675>[잠금]</color> " .. text end
 		return text
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetLineDot(string path, table line)
+		-- 잠재 줄 앞 원작 등급 점 (UIToolTip.img/Item/Equip/textIcon/potential/detail 레어·에픽·유니크·레전드리). 줄이 없으면 끈다.
+		local e = self:Get(path .. "/Dot")
+		if not isvalid(e) then return end
+		local list = {}
+		for r in string.gmatch(self.PotDotRUIDs, "[^,]+") do table.insert(list, r) end
+		local ruid = nil
+		if line ~= nil then ruid = list[math.max(1, math.min(4, line.g))] end
+		if ruid == nil then
+			if e.Enable then e:SetEnable(false) end
+			return
+		end
+		e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		if not e.Enable then e:SetEnable(true) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -955,6 +983,7 @@ script SlotUILogic extends Logic
 		self:SetText("/Pot/Before/Title", "현재 옵션")
 		for i = 1, 3 do
 			self:SetText("/Pot/Before/Line" .. tostring(i), self:LineText(gear, slot, cell.lines[i], i == 1 and lockNow))
+			self:SetLineDot("/Pot/Before/Line" .. tostring(i), cell.lines[i])
 		end
 		-- 새 옵션 (블랙·플래티넘 대기 결과)
 		local afterCard = self:Get("/Pot/After")
@@ -967,6 +996,7 @@ script SlotUILogic extends Logic
 			local cand = pend.cands[1] or {}
 			for i = 1, 3 do
 				self:SetText("/Pot/After/Line" .. tostring(i), self:LineText(gear, slot, cand[i], i == 1 and lockNow))
+				self:SetLineDot("/Pot/After/Line" .. tostring(i), cand[i])
 			end
 		end
 		-- 큐브 카드
@@ -1007,7 +1037,8 @@ script SlotUILogic extends Logic
 		if isvalid(buy) then
 			buy:SetEnable(price > 0)
 			if price > 0 then
-				buy.TextGUIRendererComponent.Text = "다이아 " .. tostring(price)
+				-- 버튼 위쪽 아이콘(다이아)이 재화를 알려 주므로 숫자만
+				buy.TextGUIRendererComponent.Text = self:Comma(price)
 				_UIButtonLogic:SetDisabled(buy, busy or dia < price)
 			end
 		end
@@ -1018,7 +1049,7 @@ script SlotUILogic extends Logic
 		if isvalid(buyGold) then
 			buyGold:SetEnable(goldPrice > 0)
 			if goldPrice > 0 then
-				buyGold.TextGUIRendererComponent.Text = "메소 " .. self:Comma(goldPrice)
+				buyGold.TextGUIRendererComponent.Text = self:Comma(goldPrice)
 				_UIButtonLogic:SetDisabled(buyGold, busy or gear.GoldMeso < goldPrice)
 			end
 		end

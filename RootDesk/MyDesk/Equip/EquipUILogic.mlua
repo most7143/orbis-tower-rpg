@@ -9,6 +9,10 @@ script EquipUILogic extends Logic
 	property string GradeNames = "일반,레어,에픽,유니크,레전더리"
 	-- 밝은 면 위 등급 글자색 (일반 회색 · 파랑 · 보라 · 금 · 초록, 등급색을 조금 어둡게)
 	property string GradeHex = "#5C6675,#2F7FB5,#7D49A9,#A87C0E,#4E8F33"
+	-- 단계 숫자 표식 1~22 (원본 IdleStoryUI.img/ItemIcon/grade 배지, nearest 3배 업로드 · output/ui/equip_tier_badges/manifest.json)
+	property string TierBadgeRUIDs = "cfd44350c6834bea922023fce2fed4b8,a82953c1374a4ecaac9056f166343a8d,e5020e48bee544828983185d018159ff,1bfe2bbf55a6479b994469c8d8c29514,48e37060e97f4ffb8b4526c11b657928,fd3fed3fed1848d0944146176d3cea74,b80d83cb2bb047aab014e77f8e1f04e7,6ac6f38ab1204610b79b1712dc4571d9,2eab00a7764645049ea2aeec5fde87b4,3ad7ce9439a740e891ba736093e1d018,a8d7f3837163448aa5994367974777ae,c24529c3a7854d3d989f73237c3dde93,582e421c9c19402cad3807407aa6f9c8,49bb7b0cf71d4d9083582896c4c5433d,74a245fca6954d35bf692ddf9dbf4492,6eefd356554b415abbef44fe1b7f33ae,1b78c211476a4ecda7bf6e29d99cfd91,b2ee8306d13845bd983ca64d3a162c81,ff779fc55d574092ba54a3307db58b30,f6fed8b8b8c54486b4c15514da5815e0,46d575cb6fa0470d8bac170a31158a2c,0ba63d47ce4542c5a82a0b57b06f707a"
+	-- 표식 원본 가로 픽셀(세로 14): 한 자리 14, 두 자리는 숫자 폭에 따라 15~21
+	property string TierBadgeWidths = "14,14,14,14,14,14,14,14,14,18,15,18,18,18,18,18,18,18,18,21,18,21"
 	property integer AtlasCell = 96
 	property integer AtlasCols = 22
 	-- 부위 능력치 이름 (슬롯 강화가 주던 것과 같은 종류)
@@ -102,13 +106,16 @@ script EquipUILogic extends Logic
 		local grade = cell:GetChildByName("Grade")
 		local mask = cell:GetChildByName("Mask")
 		local tierText = cell:GetChildByName("Tier")
+		local badge = cell:GetChildByName("TierBadge")
 		if item == nil or gear == nil then
 			if isvalid(gbg) then gbg:SetEnable(false) end
 			if isvalid(grade) then grade:SetEnable(false) end
 			if isvalid(mask) then mask:SetEnable(false) end
 			if isvalid(tierText) then tierText.TextGUIRendererComponent.Text = "" end
+			if isvalid(badge) then badge:SetEnable(false) end
 			return
 		end
+		self:SetTierBadge(badge, item.tier)
 		local g = gear:GradeOfTier(item.tier)
 		local frames = self:List(self.GradeFrameRUIDs)
 		local bgs = self:List(self.GradeBgRUIDs)
@@ -126,8 +133,32 @@ script EquipUILogic extends Logic
 				grade.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 			end
 		end
-		if isvalid(tierText) then tierText.TextGUIRendererComponent.Text = tostring(item.tier) end
+		if isvalid(tierText) then
+			-- 표식이 있는 칸은 숫자 글자를 쓰지 않는다
+			if isvalid(badge) then tierText.TextGUIRendererComponent.Text = "" else tierText.TextGUIRendererComponent.Text = tostring(item.tier) end
+		end
 		self:SetIcon(mask, item)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetTierBadge(Entity badge, integer tier)
+		-- 칸 왼쪽 위 단계 표식: 그 단계 그림, 높이는 .ui 에 둔 값(28 = 2배, 42 = 3배) 그대로·폭은 원본 비율.
+		if not isvalid(badge) then return end
+		local ruids = self:List(self.TierBadgeRUIDs)
+		local widths = self:List(self.TierBadgeWidths)
+		local r = ruids[tier]
+		if r == nil then
+			badge:SetEnable(false)
+			return
+		end
+		local spr = badge.SpriteGUIRendererComponent
+		spr.ImageRUID = DataRef(r)
+		spr.Color = Color(1, 1, 1, 1)
+		local t = badge.UITransformComponent
+		local h = t.RectSize.y
+		local w = math.floor(h * (tonumber(widths[tier]) or 14) / 14 + 0.5)
+		if t.RectSize.x ~= w then t.RectSize = Vector2(w, h) end
+		badge:SetEnable(true)
 	end
 
 	@ExecSpace("ClientOnly")
