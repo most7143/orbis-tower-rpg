@@ -7,6 +7,12 @@ script BattleHUDLogic extends Logic
 	property UITransformComponent monsterHpRoot = "62bebb04-9576-4c10-9446-f8b02cbfd443"
 	property UITransformComponent monsterHpFill = "cca7f8e8-b9c2-4b79-a621-f46abb013cb5"
 	property TextGUIRendererComponent floorText = "fb49aba7-6fc7-45e2-8865-e10959855b81"
+	-- 오토 모드 [AUTO] 토글(중단 버튼 오른쪽, 키트 탭 5상태: 켜짐 = 파란 선택 + 맥동) / 보상 배수 표시(제목 오른쪽 "×3")
+	property Entity autoBtn = "4b80a2cf-aae7-4e54-920a-1b3bcda6d7c5"
+	property Entity autoGlow = "af25ed43-a2f2-47d8-9309-17ed5ed6f61e"
+	property TextGUIRendererComponent floorMulText = "59ab7b6b-96a3-49a3-9e4a-2c175ceae431"
+	-- [AUTO] 위치: 중단 버튼(MainPanel GiveUp, 왼쪽 위 16 + 폭 68) 오른쪽 12px, 같은 높이 가운데
+	property number AutoBtnX = 96
 
 	property TextGUIRendererComponent monsterNameText = "cbf70e54-1861-49ce-9b5c-05e5b41fd380"
 	property UITransformComponent monsterTagRoot = "75bbd1c5-758b-478f-8b36-5a117425e0d2"
@@ -73,6 +79,7 @@ script BattleHUDLogic extends Logic
 		end
 		self:ConnectSlotTips()
 		self:ConnectBossHud()
+		self:ConnectAuto()
 		log("[VRF] BattleHUDLogic begin (client) coins=" .. tostring(#self._T.coins))
 	end
 
@@ -95,8 +102,82 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ConnectAuto()
+		-- [AUTO] 토글: 누르면 오토 켜기/끄기 (AutoRunLogic 이 저장·서버 반영). 처음엔 숨김.
+		if not isvalid(self.autoBtn) then return end
+		self.autoBtn:SetEnable(false)
+		if isvalid(self.autoGlow) then self.autoGlow:SetEnable(false) end
+		local btn = self.autoBtn
+		self._T.autoHandler = btn:ConnectEvent(ButtonClickEvent, function()
+			if not btn.EnabledInHierarchy or not btn.ButtonComponent.Enable then return end
+			_UISoundLogic:PlayClick()
+			_AutoRunLogic:ToggleAuto()
+		end)
+		_TooltipLogic:Register(btn, function() _TooltipLogic:ShowText(btn, "자동 진행", "켜 두면 선택 카드·갈림길·휴식(정비소·마법의 서)을 자동으로 고릅니다. 다음 판에도 유지됩니다.") end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateAuto(Component mgr)
+		-- [AUTO] 표시: 판이 진행 중일 때만(왼쪽 패널이 열리면 숨김), 켜짐 = 선택 그림 + 맥동. 보상 배수 ×3·×5 는 제목 오른쪽에 작게.
+		local btn = self.autoBtn
+		if not isvalid(btn) then return end
+		local s = mgr ~= nil and mgr.RunState or ""
+		local running = mgr ~= nil and s ~= "WAIT" and s ~= "READY" and s ~= "RESULT" and s ~= "DEFEAT" and s ~= "JOBSELECT"
+		local panel = _MainPanelLogic.panelRoot
+		local panelOpen = isvalid(panel) and panel.Enable
+		local show = running and not panelOpen
+		if btn.Enable ~= show then btn:SetEnable(show) end
+		if mgr ~= nil then _AutoRunLogic:EnsureClient() end
+		-- 켜짐 값: 서버 저장값을 받았으면 클라이언트 값(누른 즉시 반영), 아니면 판 매니저 값
+		local on = mgr ~= nil and mgr.AutoMode
+		if _AutoRunLogic.Loaded then on = _AutoRunLogic.AutoOn end
+		if show then
+			local dx = _MainPanelLogic:EdgeShift()
+			local rt = btn.UITransformComponent
+			if math.abs(rt.anchoredPosition.x - (self.AutoBtnX + dx)) > 0.5 then rt.anchoredPosition = Vector2(self.AutoBtnX + dx, rt.anchoredPosition.y) end
+		end
+		if self._T.autoShown ~= on or self._T.autoVis ~= show then
+			self._T.autoShown = on
+			self._T.autoVis = show
+			_UIButtonLogic:SetSelected(btn, on)
+			if isvalid(self.autoGlow) then _MainPanelLogic:UiPulse(self.autoGlow, on and show) end
+			log("[VRF] hud auto on=" .. tostring(on) .. " show=" .. tostring(show))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateRewardMul(Component mgr)
+		-- 보상 배수 표시: 제목 글자 바로 오른쪽에 "×3"/"×5" (1배는 숨김). 제목 정렬(왼쪽/가운데)에 맞춰 x 를 계산한다.
+		local t = self.floorMulText
+		if not isvalid(t) or not isvalid(self.floorText) then return end
+		local mul = mgr ~= nil and mgr.RewardMul or 1
+		local show = mul == 3 or mul == 5
+		local e = t.Entity
+		if e.Enable ~= show then e:SetEnable(show) end
+		if not show then return end
+		local label = "×" .. tostring(mul)
+		if t.Text ~= label then t.Text = label end
+		local title = self.floorText.Text
+		local key = title .. "|" .. tostring(self.floorText.HorizontalAlignment) .. "|" .. label
+		if self._T.mulKey == key then return end
+		self._T.mulKey = key
+		local w = self.floorText:GetPreferredWidth(title)
+		local frame = self.floorText.Entity.UITransformComponent.RectSize.x
+		local x = w / 2 + 10
+		if self.floorText.HorizontalAlignment == TextHorizontalAlignmentOption.Left then x = -frame / 2 + 40 + w + 10 end
+		local rt = e.UITransformComponent
+		rt.anchoredPosition = Vector2(x, rt.anchoredPosition.y)
+		log("[VRF] hud reward mul " .. label .. " x=" .. string.format("%.0f", x))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnEndPlay()
 		-- 스킬 칸 툴팁 연결 해제.
+		if isvalid(self.autoBtn) and self._T.autoHandler ~= nil then
+			self.autoBtn:DisconnectEvent(ButtonClickEvent, self._T.autoHandler)
+			_TooltipLogic:Unregister(self.autoBtn)
+		end
+		self._T.autoHandler = nil
 		for _, rec in ipairs(self._T.slotTipHandlers or {}) do
 			if isvalid(rec.entity) then
 				rec.entity:DisconnectEvent(ButtonClickEvent, rec.fn)
@@ -946,10 +1027,13 @@ script BattleHUDLogic extends Logic
 			self:UpdateHeroRes(nil)
 			self:UpdateParty(nil)
 			self:UpdateStone(nil)
+			self:UpdateAuto(nil)
 			return
 		end
 
 		self:UpdateFloorTitle(mgr)
+		self:UpdateRewardMul(mgr)
+		self:UpdateAuto(mgr)
 		self:UpdateBossWarning(mgr, delta)
 		self:UpdateSymbolBanner(mgr, delta)
 		-- 카드·거래 화면이 떠 있을 때는 층 이름을 숨겨 팝업 제목과 겹치지 않게

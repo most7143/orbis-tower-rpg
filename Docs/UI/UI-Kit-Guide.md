@@ -101,6 +101,8 @@
 | 키 | 원본 | 크기 | 쓰임 |
 |---|---|---|---|
 | grade_rare/epic/unique/legendary | `IdleStoryUI.img/fusion/potentialBorder/*` | 40×40 / 16(Sliced) | 칸 위 등급 테두리 |
+| gradethick_rare/epic/unique/legendary (2026-12-01) | 위 grade_* 를 nearest 2배 더 키움 | 80×80 / 32(Sliced) | 장비 칸 등급 테두리(선 4px, 칸 크기 그대로·UIScale 없이) |
+| gradebg_rare/epic/unique/legendary (2026-12-01) | `UIEquip.img/Equip/EquipTab/Slots/1`(키트 slot_normal)에 등급색 `#3A9CDD/#9A5CD0/#E0AA1E/#6CC04A` 42% 곱 | 84×84 / 12(Sliced) | 장비 칸 연한 등급 배경(칸 그림 위·테두리 아래). 일반 등급은 끔 |
 | reddot | `UIWindowEvent5.img/2606eterion/layer_redDot` | 40×40(표시 24) | 정적 알림 점 |
 | lock / lock_small | `IdleStoryUI.img/map/buttons/lock`, `character/skillIcon/locked` | 72×72 / 40×46 | 잠긴 메뉴·층 / 잠긴 칸 |
 | new | `UIEventList.img/UIList/flags/new` | 58×32 | 새 항목 |
@@ -127,6 +129,8 @@
 | 본문 여백 (2026-11-30) | fullpage 창(window_titled 1920×988) 안 판은 흰 본문(화면 x ±937, 탭 줄 아래 ~ 화면 y −412) 안: 좌우 24·아래 12 이상. Root 좌표로 x ±913, y ≥ −446. 탭 줄 차콜 띠는 fill_white(단색 사각)로 칠한다 |
 | 등급 표시 (2026-11-30) | 칸 안에 등급 글자("레어"·"에픽")를 쓰지 않는다. 칸 자식 `Grade` = 키트 grade_* 테두리(칸과 같은 크기, Sliced, 칸 배경 바로 위·아이콘 아래)로 구분하고 등급 이름은 칸 밖 상세 줄·툴팁에만 |
 | 금지 영역 | 화면 오른쪽 위 x≥740, y≥410(PC 기본 메뉴)에 클릭 UI 금지. 닫기 X 는 그 왼쪽 |
+| 장비 칸 (2026-12-01) | 칸(키트 slot) 자식 순서 `GBg`(gradebg_*) → `Grade`(gradethick_*) → `Mask/Atlas`(장비 아이콘, EquipItemTable.IconRUID) → `Tier`(칸 안 오른쪽 아래 단계 숫자). 단계 1~5 일반(배경·테두리 끔) / 6~10 레어 / 11~15 에픽 / 16~19 유니크 / 20~22 레전더리. 그리기는 `EquipUILogic.SetCell(칸, 장비)`. 빌드 도우미 `.builder-work/equip_gacha/equip_cell.cjs` |
+| 늘이기 주의 (2026-12-01) | 처음 꺼져 있는 패널·창 안에서 늘이기(stretch, 크기 0) 자식은 크기 0으로 잡혀 안 보이거나 글자가 세로로 찍힐 수 있다(장비 뽑기·합성 실측). 그런 곳의 칸 자식·공용 버튼 Labels/Glow/Front·창 Frame 은 고정 크기(middle-center + 부모 크기)로 둔다. 런타임에 켠 칸에서는 UIScale 2 도 적용되지 않아 등급 테두리는 칸 크기 그대로 쓴다 |
 
 ### 창 종류별 골격
 

@@ -1,0 +1,399 @@
+@Logic
+script AttendanceUILogic extends Logic
+
+	-- 출석 창 (ui/AttendanceUI, 그룹 정렬 28) + 로비 왼쪽 위 선물 상자 버튼 (ui/LobbyUI Root/BtnAttend).
+	-- 서버 PlayerAttendance 의 Sync 값을 읽어 표시만 한다. 받기는 RequestClaim() 요청 → AttendSeq 변화로 결과 처리.
+	-- 화면 글자는 일차 숫자·수량뿐이고 보상 이름은 _TooltipLogic 툴팁으로 보여 준다.
+	-- 자동 팝업: 접속 후 로비에 처음 들어왔을 때 1회만, 받을 수 있으면 (레벨업 연출·방치 보상 팝업이 닫힌 뒤).
+
+	-- AttendanceUI 바인딩
+	property Entity root = "0ae17300-3121-47d1-8023-8235de330b02"
+	property Entity frame = "4db569c5-aebf-4924-86e9-58110dacdec9"
+	property Entity days = "e56a3dc9-5015-4402-bfb7-25dcee4ba5f5"
+	property ButtonComponent btnClaim = "1f5dc9c3-0c33-45f7-aeac-8836cfe51cf8"
+	property ButtonComponent btnClose = "97b58137-d829-4494-b624-d7d06d13b770"
+	property TextGUIRendererComponent noticeText = "80c26c30-52e2-4f94-a0df-06062ec24ec2"
+	-- LobbyUI 바인딩 (선물 상자 버튼, 층·지역 선택 창이 열리면 숨긴다)
+	property ButtonComponent btnAttend = "935db942-4a22-4190-81a6-34ad9073a34d"
+	property Entity attendDot = "5335d7f7-e9ee-4c54-94f7-a8e29ee5dc34"
+	property Entity lobbyStage = "7349262b-7dfe-4296-87a2-479c8c772bdf"
+	property Entity lobbyRegion = "978f4f66-bf4a-48aa-bb6d-f9678a9d4bd3"
+
+	property string LobbyMapName = "Lobby"
+	property integer CycleDays = 7
+	-- 보상 아이콘 (방치 보상·로비 재화와 같은 그림)
+	property string MesoIcon = "02a489cccff24a139a6c3582a5871f58"
+	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
+	property string EnergyIcon = "3d5c35546d4944598ed6e1be129ff12b"
+	property number NoticeDuration = 1.8
+	property number AutoPopupWait = 6
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 처음에는 창을 숨기고 버튼·툴팁을 연결한다.
+		self._T.handlers = {}
+		self._T.autoDone = false
+		self._T.lastSeq = nil
+		self._T.waiting = false
+		self._T.noticeT = 0
+		self._T.lobbyT = 0
+		self:LoadTable()
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self:Bind(self.btnClaim, function() self:OnClaim() end)
+		self:Bind(self.btnClose, function() self:Close() end)
+		self:Bind(self.btnAttend, function() self:Open() end)
+		if isvalid(self.attendDot) then
+			self.attendDot:SetEnable(false)
+			_MainPanelLogic:UiNotify(self.attendDot:GetChildByName("FxNotify"), true)
+		end
+		if isvalid(self.btnAttend) then
+			_TooltipLogic:Register(self.btnAttend.Entity, function()
+				_TooltipLogic:Hide()
+				self:Open()
+			end)
+		end
+		for d = 1, self.CycleDays do
+			local day = d
+			local cell = self:Cell(day)
+			if isvalid(cell) then
+				local show = function() self:ShowCellTip(day) end
+				self:On(cell, UITouchDownEvent, show)
+				_TooltipLogic:Register(cell, show)
+			end
+		end
+		log("[VRF] AttendanceUILogic begin (client) days=" .. tostring(self.CycleDays))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 연결한 이벤트 해제.
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		-- 이벤트 연결 + 해제용 기록.
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		-- 버튼 클릭 연결 (클릭음 포함).
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LoadTable()
+		-- 표시용 보상표 (서버 PlayerAttendance 와 같은 AttendanceTable). 없으면 기본값.
+		self._T.rewards = {}
+		local ds = _DataService:GetTable("AttendanceTable")
+		if ds ~= nil then
+			for i = 1, ds:GetRowCount() do
+				local day = math.floor(tonumber(ds:GetCell(i, "Day")) or 0)
+				local kind = ds:GetCell(i, "Type") or ""
+				local amount = math.floor(tonumber(ds:GetCell(i, "Amount")) or 0)
+				if day >= 1 and day <= self.CycleDays and kind ~= "" then self._T.rewards[day] = { type = kind, amount = amount } end
+			end
+		end
+		local def = { { "meso", 10000 }, { "dia", 50 }, { "energy", 10 }, { "meso", 20000 }, { "dia", 100 }, { "energy", 15 }, { "dia", 300 } }
+		for d = 1, self.CycleDays do
+			if self._T.rewards[d] == nil and def[d] ~= nil then self._T.rewards[d] = { type = def[d][1], amount = def[d][2] } end
+		end
+	end
+
+	-- ───────────────────────── 조회 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Component Comp()
+		-- 내 플레이어의 PlayerAttendance (없으면 nil).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerAttendance")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean InLobby()
+		-- 내 플레이어가 로비 맵에 있는지.
+		local player = _UserService.LocalPlayer
+		return isvalid(player) and isvalid(player.CurrentMap) and player.CurrentMap.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity Cell(integer day)
+		-- 일차 칸 엔티티.
+		if not isvalid(self.days) then return nil end
+		return self.days:GetChildByName("Day" .. tostring(day))
+	end
+
+	@ExecSpace("ClientOnly")
+	method string IconOf(string kind)
+		-- 보상 종류 → 아이콘 RUID.
+		if kind == "meso" then return self.MesoIcon end
+		if kind == "energy" then return self.EnergyIcon end
+		return self.DiaIcon
+	end
+
+	@ExecSpace("ClientOnly")
+	method string NameOf(string kind)
+		-- 보상 종류 → 이름 (툴팁).
+		if kind == "meso" then return "금색 메소" end
+		if kind == "energy" then return "입장 에너지" end
+		return "다이아"
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		-- 1234567 → "1,234,567".
+		local s = tostring(math.floor(n or 0))
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, string.len(s) - 3)
+		end
+		return s .. out
+	end
+
+	@ExecSpace("ClientOnly")
+	method table View(Component comp)
+		-- 표시 상태: shown = 받은 칸 표시 수, today = 오늘 받을 칸(없으면 0), can = 받을 수 있는지.
+		---@type PlayerAttendance
+		local pa = comp
+		local count = pa.AttendCount
+		local can = pa.AttendLoaded and pa.AttendCanClaim
+		local shown = count
+		local today = 0
+		if can then
+			if count >= self.CycleDays then
+				shown = 0
+				today = 1
+			else
+				today = count + 1
+			end
+		end
+		return { shown = shown, today = today, can = can, total = pa.AttendTotal }
+	end
+
+	-- ───────────────────────── 창 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		-- 출석 창 열기 (불러오기 전이면 열지 않음).
+		local comp = self:Comp()
+		if comp == nil or not comp.AttendLoaded or not isvalid(self.root) then return end
+		self._T.waiting = false
+		self._T.sig = nil
+		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self.root:SetEnable(true)
+		_MainPanelLogic:PopupOpen(self.frame)
+		self:Refresh(true)
+		log("[VRF] attend popup open count=" .. tostring(comp.AttendCount) .. " can=" .. tostring(comp.AttendCanClaim))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 창 닫기 (서버 처리는 그대로).
+		if not self:IsOpen() then return end
+		_TooltipLogic:Hide()
+		for d = 1, self.CycleDays do
+			local cell = self:Cell(d)
+			if isvalid(cell) then _MainPanelLogic:UiPulse(cell:GetChildByName("Sel"), false) end
+		end
+		self.root:SetEnable(false)
+		log("[VRF] attend popup close")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		-- 창이 열려 있는지.
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh(boolean force)
+		-- 칸 그림·수량·받은 표시·오늘 강조·받기 버튼 상태 (값이 바뀔 때만).
+		local comp = self:Comp()
+		if comp == nil or not self:IsOpen() then return end
+		local v = self:View(comp)
+		local sig = tostring(v.shown) .. "|" .. tostring(v.today) .. "|" .. tostring(self._T.waiting)
+		if not force and self._T.sig == sig then return end
+		self._T.sig = sig
+		for d = 1, self.CycleDays do
+			local cell = self:Cell(d)
+			if isvalid(cell) then
+				local rw = self._T.rewards[d]
+				local icon = cell:GetChildByName("Icon")
+				if isvalid(icon) then
+					icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self:IconOf(rw.type))
+					icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+				end
+				local cnt = cell:GetChildByName("Count")
+				if isvalid(cnt) then cnt.TextGUIRendererComponent.Text = self:Comma(rw.amount) end
+				local check = cell:GetChildByName("Check")
+				local got = d <= v.shown
+				if isvalid(check) and check.Enable ~= got then check:SetEnable(got) end
+				_MainPanelLogic:UiPulse(cell:GetChildByName("Sel"), d == v.today)
+			end
+		end
+		if isvalid(self.btnClaim) then _UIButtonLogic:SetDisabled(self.btnClaim.Entity, not v.can or self._T.waiting) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnClaim()
+		-- 받기: 버튼을 막고 서버에 요청.
+		local comp = self:Comp()
+		if comp == nil or self._T.waiting then return end
+		local v = self:View(comp)
+		if not v.can then return end
+		self._T.waiting = true
+		self._T.waitT = 8
+		self._T.claimDay = v.today
+		if isvalid(self.btnClaim) then _UIButtonLogic:SetDisabled(self.btnClaim.Entity, true) end
+		local cell = self:Cell(v.today)
+		if isvalid(cell) then _MainPanelLogic:UiFx(cell:GetChildByName("FxGet"), "fx_execute") end
+		---@type PlayerAttendance
+		local pa = comp
+		pa:RequestClaim()
+		log("[VRF] attend claim request day=" .. tostring(v.today))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleReply(Component comp)
+		-- 서버 결과 처리: 성공이면 받은 칸에 fx_get, 실패면 짧은 안내.
+		local wasWaiting = self._T.waiting
+		self._T.waiting = false
+		---@type PlayerAttendance
+		local pa = comp
+		local msg = pa.AttendMsg
+		log("[VRF] attend reply client msg=" .. msg .. " result=" .. pa.AttendResult .. " waiting=" .. tostring(wasWaiting))
+		if not wasWaiting or not self:IsOpen() then
+			self._T.sig = nil
+			return
+		end
+		if msg == "ok" then
+			local day = math.floor(tonumber(string.match(pa.AttendResult, "^(%d+)")) or 0)
+			local cell = self:Cell(day)
+			if isvalid(cell) then _MainPanelLogic:UiFx(cell:GetChildByName("FxGet"), "fx_get") end
+		else
+			local texts = {
+				done = "오늘은 이미 받았습니다",
+				notready = "불러오는 중입니다",
+				lobby = "로비에서만 받을 수 있습니다",
+				energy_full = "입장 에너지가 가득 찼습니다",
+				save_fail = "저장에 실패했습니다. 잠시 후 다시 시도해 주세요",
+			}
+			if msg ~= "busy" then self:Notice(texts[msg] or "받기에 실패했습니다") end
+		end
+		self._T.sig = nil
+		self:Refresh(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Notice(string text)
+		-- 창 안 짧은 안내.
+		if not isvalid(self.noticeText) then return end
+		self.noticeText.Text = text
+		self.noticeText.Entity:SetEnable(true)
+		self._T.noticeT = self.NoticeDuration
+		log("[VRF] attend notice " .. text)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowCellTip(integer day)
+		-- 칸 툴팁: 일차와 보상 이름·수량.
+		local cell = self:Cell(day)
+		local rw = self._T.rewards[day]
+		if not isvalid(cell) or rw == nil then return end
+		local title = tostring(day) .. "일째"
+		if day == self.CycleDays then title = title .. " · 큰 보상" end
+		_TooltipLogic:ShowText(cell, title, self:NameOf(rw.type) .. " " .. self:Comma(rw.amount))
+	end
+
+	-- ───────────────────────── 매 프레임 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 결과 감시, 창 갱신, 로비 버튼·알림 점, 자동 팝업.
+		local comp = self:Comp()
+		if comp ~= nil and comp.AttendLoaded then
+			if self._T.lastSeq == nil then
+				self._T.lastSeq = comp.AttendSeq
+			elseif comp.AttendSeq ~= self._T.lastSeq then
+				-- 순번이 먼저 도착할 수 있어 Msg·Result 동기화를 잠깐 기다린 뒤 읽는다
+				self._T.lastSeq = comp.AttendSeq
+				self._T.replyT = 0.15
+			end
+			if self._T.replyT ~= nil then
+				self._T.replyT = self._T.replyT - delta
+				if self._T.replyT <= 0 then
+					self._T.replyT = nil
+					self:HandleReply(comp)
+				end
+			end
+		end
+		if self._T.waiting then
+			-- 응답이 오지 않으면 버튼을 다시 연다
+			self._T.waitT = (self._T.waitT or 0) - delta
+			if self._T.waitT <= 0 then
+				self._T.waiting = false
+				self._T.sig = nil
+				log_warning("[VRF] attend reply timeout")
+			end
+		end
+		local inLobby = self:InLobby()
+		if self:IsOpen() then
+			if not inLobby then self:Close() end
+			if self:IsOpen() then self:Refresh(false) end
+			if self._T.noticeT > 0 then
+				self._T.noticeT = self._T.noticeT - delta
+				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+			end
+		end
+		if inLobby then
+			self._T.lobbyT = (self._T.lobbyT or 0) + delta
+			self._T.tick = (self._T.tick or 0) - delta
+			if self._T.tick <= 0 then
+				self._T.tick = 0.2
+				self:RefreshLobbyButton(comp)
+				self:CheckAutoPopup(comp)
+			end
+		else
+			self._T.lobbyT = 0
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshLobbyButton(Component comp)
+		-- 로비 선물 상자 버튼: 층·지역 선택 창이 열리면 숨기고, 받을 수 있으면 알림 점.
+		if not isvalid(self.btnAttend) then return end
+		local hide = (isvalid(self.lobbyStage) and self.lobbyStage.Enable) or (isvalid(self.lobbyRegion) and self.lobbyRegion.Enable)
+		local btn = self.btnAttend.Entity
+		if btn.Enable == hide then btn:SetEnable(not hide) end
+		local can = false
+		if comp ~= nil then can = self:View(comp).can end
+		if isvalid(self.attendDot) and self.attendDot.Enable ~= can then self.attendDot:SetEnable(can) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CheckAutoPopup(Component comp)
+		-- 접속 후 로비 첫 진입 1회: 받을 수 있으면 연다. 레벨업 연출·방치 보상 팝업이 떠 있으면 닫힐 때까지 기다린다.
+		if self._T.autoDone then return end
+		if comp == nil or not comp.AttendLoaded then return end
+		local levelUp = _LevelUpUILogic.root
+		if isvalid(levelUp) and levelUp.Enable then return end
+		if _OfflineUILogic:IsOpen() then return end
+		-- 방치 보상 자동 팝업 판단이 먼저 끝나도록 잠깐 기다린다(그 팝업이 열리면 위 조건으로 닫힐 때까지 대기)
+		if self._T.lobbyT < self.AutoPopupWait then return end
+		self._T.autoDone = true
+		local can = self:View(comp).can
+		log("[VRF] attend auto popup check can=" .. tostring(can) .. " count=" .. tostring(comp.AttendCount))
+		if can then self:Open() end
+	end
+
+end

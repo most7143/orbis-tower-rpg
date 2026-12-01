@@ -754,7 +754,12 @@ script BishopCombat extends Component
 		-- 5-F: 망토 잠재능력 칸 스킬 피해 (기본 공격 id "" 는 제외)
 		mul = mul * (1 + self:SlotPotPct(id) / 100)
 		-- 스킬 V2 패시브3 리저렉션: 비숍 피해 +V1%
-		if self:Equipped("B32") then mul = mul * (1 + (self._T.skills.B32.v1 or 0) / 100) end
+		-- 2026-12-01 리저렉션 돌파 3 '신앙심': 10% → 20%
+		if self:Equipped("B32") then
+			local resDmg = self._T.skills.B32.v1 or 0
+			if self:Has("B32", 3) then resDmg = 20 end
+			mul = mul * (1 + resDmg / 100)
+		end
 		local crit = _UtilLogic:RandomDouble() * 100 < mgr:ActorCrit(self.Entity) + starCrit
 		if crit then mul = mul * (mgr:ActorCritDmg(self.Entity) + starCrit * 2) / 100 end
 		return { dmg = math.max(1, math.floor(base * mul + 0.5)), crit = crit }
@@ -1685,12 +1690,18 @@ script BishopCombat extends Component
 		self._T.holyCd = math.max(0, (self._T.holyCd or 0) - delta)
 		local id = ""
 		if self:Equipped("B31") then id = "B31" elseif self:Equipped("B30") then id = "B30" end
-		if id == "" or self._T.holyCd > 0 or mgr.RunState ~= "FIGHT" or self.HolyWater < self.HolyFountainCost then return end
+		if id == "" then return end
+		-- 2026-12-01 돌파 (B30·B31 같은 번호 같은 효과): 1 지속 +3초, 2 초당 회복 +1%p, 3 성수 소모 2, 4 발동 체력 75%, 5 파티 보호막 8%
+		local cost = self.HolyFountainCost
+		if self:Has(id, 3) then cost = 2 end
+		local line = self.HolyFountainLine
+		if self:Has(id, 4) then line = 75 end
+		if self._T.holyCd > 0 or mgr.RunState ~= "FIGHT" or self.HolyWater < cost then return end
 		local low = mgr:LowestAlly()
-		if not isvalid(low) or mgr:ActorHp(low) > mgr:ActorMaxHp(low) * self.HolyFountainLine / 100 then return end
+		if not isvalid(low) or mgr:ActorHp(low) > mgr:ActorMaxHp(low) * line / 100 then return end
 		local sk = self._T.skills[id]
 		self._T.holyCd = self.HolyFountainCd
-		self.HolyWater = self.HolyWater - self.HolyFountainCost
+		self.HolyWater = self.HolyWater - cost
 		local wp = low.TransformComponent.WorldPosition
 		local tile = self.FountainTileRUID
 		local ally = self.FountainAllyRUID
@@ -1699,6 +1710,7 @@ script BishopCombat extends Component
 			ally = self.WaterAllyRUID
 		end
 		local dur = math.max(1, sk.buffTime or 5)
+		if self:Has(id, 1) then dur = dur + 3 end
 		-- 전투 개편 B3: 원본 tile/0(등장, 1회) → tile/1·2(유지 반복) 순서, 시전 그림 effect(·effect0 뒤)
 		local face = { FlipX = self.Entity.TransformComponent.Scale.x > 0 }
 		local castFx = self.FountainCastRUID
@@ -1723,6 +1735,12 @@ script BishopCombat extends Component
 			if loopSerial ~= 0 then _EffectService:RemoveEffect(loopSerial) end
 		end, dur)
 		local pct = sk.pct
+		if self:Has(id, 2) then pct = pct + 1 end
+		if self:Has(id, 5) then
+			for _, e in ipairs(mgr:Actors()) do
+				if not mgr:IsDown(e) then mgr:AddShield(e, mgr:ActorMaxHp(e) * 8 / 100) end
+			end
+		end
 		local function healAll()
 			if mgr.RunState ~= "FIGHT" then return end
 			for _, e in ipairs(mgr:Actors()) do
@@ -1745,7 +1763,7 @@ script BishopCombat extends Component
 		for k = 1, math.floor(dur) do
 			_TimerService:SetTimerOnce(healAll, k)
 		end
-		log("[VRF] v2 bishop holy passive " .. id .. " at=" .. low.Name .. " left=" .. tostring(self.HolyWater) .. " dur=" .. tostring(dur))
+		log("[VRF] v2 bishop holy passive " .. id .. " at=" .. low.Name .. " left=" .. tostring(self.HolyWater) .. " dur=" .. tostring(dur) .. " pct=" .. tostring(pct) .. " cost=" .. tostring(cost) .. " line=" .. tostring(line) .. " shield=" .. tostring(self:Has(id, 5)))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1768,17 +1786,33 @@ script BishopCombat extends Component
 	method number ResurrectPct(Component mgr, Entity e)
 		-- 스킬 V2 패시브3 리저렉션(B32): 층마다 1번, 쓰러지려는 아군을 HP V(Pct)%로 되살리고 2초 무적(막기). 쓰면 회복 %, 못 쓰면 0.
 		if not self:Equipped("B32") or not isvalid(e) then return 0 end
+		-- 2026-12-01 돌파: 1 체력 70%, 2 무적 4초, 4 층마다 2번, 5 파티 회복 15% (3 피해는 Strike)
 		local fl = mgr.Floor * 1000 + 0
-		if self._T.resFloor == fl then return 0 end
-		self._T.resFloor = fl
+		local maxUse = 1
+		if self:Has("B32", 4) then maxUse = 2 end
+		if self._T.resFloor ~= fl then
+			self._T.resFloor = fl
+			self._T.resUsed = 0
+		end
+		if (self._T.resUsed or 0) >= maxUse then return 0 end
+		self._T.resUsed = (self._T.resUsed or 0) + 1
 		local sk = self._T.skills.B32
 		_EffectService:PlayEffectAttached(self.ResurrectRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
 		-- 전투 개편 B3: 원본 affected(되살아나는 대상, 앞)·affected0(뒤)
 		_EffectService:PlayEffectAttached(self.ResurrectAffRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
 		self:PlayBack(self.ResurrectAff0RUID, e, false, 0)
-		mgr:AddGuard(e, 2)
-		log("[VRF] v2 bishop resurrection " .. e.Name .. " floor=" .. tostring(mgr.Floor) .. " pct=" .. tostring(sk.pct))
-		return sk.pct
+		local guard = 2
+		if self:Has("B32", 2) then guard = 4 end
+		mgr:AddGuard(e, guard)
+		local pct = sk.pct
+		if self:Has("B32", 1) then pct = 70 end
+		if self:Has("B32", 5) then
+			for _, a in ipairs(mgr:Actors()) do
+				if a ~= e and not mgr:IsDown(a) then mgr:HealActor(a, mgr:ActorMaxHp(a) * 15 / 100) end
+			end
+		end
+		log("[VRF] v2 bishop resurrection " .. e.Name .. " floor=" .. tostring(mgr.Floor) .. " pct=" .. tostring(pct) .. " guard=" .. tostring(guard) .. " used=" .. tostring(self._T.resUsed) .. "/" .. tostring(maxUse))
+		return pct
 	end
 
 	@ExecSpace("ServerOnly")

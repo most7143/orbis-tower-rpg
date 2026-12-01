@@ -126,6 +126,17 @@ script TowerRunManager extends Component
 	property integer BossRunStep = 0
 	@Sync
 	property string BossResult = ""
+	-- 오토 모드(갈림길·정비소·마법의 서·선택 카드 자동) / 보상 배수(로비 입장 때 1·3·5배로 낸 에너지 배수, 판 끝 보상에 곱함). 저장은 AutoRunLogic(OrbisAutoV1)
+	@Sync
+	property boolean AutoMode = false
+	@Sync
+	property integer RewardMul = 1
+	-- 오토가 자리를 넘기기까지 기다리는 시간(초) / 선택 카드를 클라이언트가 못 고른 경우 서버가 대신 고르는 시간(초)
+	property number AutoDelay = 0.8
+	-- 이번 판 장비 뽑기 경험치 합계 (주문서 하급·중급·상급 × GearConfig ScrollToGachaExp1~3, 배수 포함). 결과창 표시용, 실제 지급은 PlayerGear.AddScrolls
+	@Sync
+	property integer RunScrollExp = 0
+	property number AutoCardFallback = 4.0
 	-- 머쉬맘 소환물 (MonsterTable id, 주황버섯)
 	property string BossSummonMonsterId = "8"
 	-- 정비소·장신구 (설계 문서 8장): 장착 상태·진열대를 JSON으로 클라이언트에 보낸다
@@ -2620,6 +2631,13 @@ script TowerRunManager extends Component
 		-- 카드 선택: 신규 습득 / 별 옵션 적용 / 돌파 카드면 옵션 화면으로, 돌파 옵션이면 적용.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoPick(slot)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoPick(integer slot)
+		-- 카드 선택 실제 처리 (직접 선택 / 오토 보조 공통).
+		if self.RunState ~= "CHOICE" and self.RunState ~= "BREAK" then return end
 		local key = tostring(slot)
 		local id = self.ChoiceIds[key] or ""
 		if id == "" then return end
@@ -3456,8 +3474,8 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer GearSlotLv(string slot, integer no)
-		-- 판 시작 때 고정한 그 칸의 부위 주문서 단계.
+	method number GearSlotLv(string slot, integer no)
+		-- 판 시작 때 고정한 그 칸의 부위 단계. 2026-12-01부터 장착 장비 단계의 같은 효과 단계(소수, PlayerGear.EquivLevel).
 		local s = ((self._T.gearRun or {}).slots or {})[no]
 		if s == nil or s.lv == nil then return 0 end
 		return s.lv[slot] or 0
@@ -3922,11 +3940,27 @@ script TowerRunManager extends Component
 		self.RunFeathers = 0
 		self.RunKeys = 0
 		self.RunScrolls = 0
+		self.RunScrollExp = 0
 		self.RunCubes = 0
 		self.RunFreeCubes = 0
 		self.RunBooks = 0
 		self.RunGoldMeso = 0
 		self.RunDiamonds = 0
+		-- 오토·보상 배수: 다시 도전은 직전 판 배수(에너지를 그만큼 냄), 로비 입장은 낸 배수(AutoRunLogic), 보스전은 항상 1배
+		local runUid = isvalid(self._T.player) and self._T.player.PlayerComponent.UserId or ""
+		local paidMul = 1
+		if self._T.retryMul ~= nil then
+			paidMul = self._T.retryMul
+			self._T.retryMul = nil
+		elseif runUid ~= "" then
+			paidMul = _AutoRunLogic:TakePaidMul(runUid)
+		end
+		if self.RunMode == "boss" or (paidMul ~= 3 and paidMul ~= 5) then paidMul = 1 end
+		self.RewardMul = paidMul
+		-- 오토 켜짐은 캐시 값만 읽는다(여기서 저장소를 기다리지 않게). 플레이어가 맵에 들어올 때 미리 불러 둔다 (OnUpdate)
+		if isvalid(self._T.player) then self.AutoMode = _AutoRunLogic:ServerAutoCached(self._T.player) end
+		self._T.autoKey = nil
+		log("[VRF] run reward mul=" .. tostring(self.RewardMul) .. " auto=" .. tostring(self.AutoMode) .. " mode=" .. self.RunMode)
 		-- 4단계: 판 안 레벨 없음. Level = 메인 캐릭터 레벨(표시용, 판 중 고정)
 		local mainData = self:RunDataFor(self._T.mainJob or "")
 		local startLevel = (mainData ~= nil and mainData.level ~= nil) and math.max(1, math.floor(mainData.level)) or 1
@@ -4142,6 +4176,8 @@ script TowerRunManager extends Component
 		-- 스킬북은 판 보상에서 제거(메소 재화 개편): 깃털만 지급. 저장된 스킬북 값은 PlayerEngrave에 그대로 남는다.
 		local books = 0
 		local feathers = math.floor(self.StageFeatherBase + self.StageNo * self.StageFeatherPerStage)
+		-- 보상 배수(3·5배 입장)
+		feathers = feathers * self:RewardMulNow()
 		local eng = self:GetEngrave()
 		-- 4-G 보완: 디버그 판은 판 보상(깃털 등)을 계정에 더하지 않는다 (표시용 판 합계만)
 		if eng ~= nil and not self._T.debugRun then
@@ -5813,6 +5849,9 @@ script TowerRunManager extends Component
 			if _UtilLogic:RandomDouble() * 100 < gear:Cfg("StageFreeChance", 50) then free = 1 end
 		end
 		if red <= 0 and free <= 0 then return end
+		-- 보상 배수(3·5배 입장)
+		red = red * self:RewardMulNow()
+		free = free * self:RewardMulNow()
 		if not self._T.debugRun then
 			gear:AddCubes("R", red)
 			gear:AddCubes("F", free)
@@ -5835,6 +5874,8 @@ script TowerRunManager extends Component
 		-- 각인 재화 루트: 스테이지 클리어 금색 메소 +%
 		local n = math.floor((self.GoldMesoStageBase + self.Floor * self.GoldMesoPerFloor) * mul * (1 + self:Bonus("GoldMesoPct") / 100) + 0.5)
 		if n <= 0 then return end
+		-- 보상 배수(3·5배 입장)
+		n = n * self:RewardMulNow()
 		local gear = self:GetGear()
 		if gear ~= nil and not self._T.debugRun then gear:AddGoldMeso(n) end
 		self.RunGoldMeso = self.RunGoldMeso + n
@@ -5852,6 +5893,8 @@ script TowerRunManager extends Component
 			if _UtilLogic:RandomDouble() * 100 < chance then n = 1 end
 		end
 		if n <= 0 then return end
+		-- 보상 배수(3·5배 입장): 장비 뽑기 경험치(주문서)도 배수만큼
+		n = n * self:RewardMulNow()
 		-- 메소 재화 개편: 주문서는 부위 무관 공용 등급(하급·중급·상급)으로 PlayerGear에 넣는다 (등급 비율은 ScrollDropTable)
 		local gear = self:GetGear()
 		if gear == nil then return end
@@ -5867,6 +5910,7 @@ script TowerRunManager extends Component
 			end
 			if not self._T.debugRun then gear:AddScrolls(slot, tier, 1) end
 			self.RunScrolls = self.RunScrolls + 1
+			self.RunScrollExp = self.RunScrollExp + math.floor(gear:Cfg("ScrollToGachaExp" .. tostring(tier), tier))
 			log("[VRF] scroll drop " .. slot .. " tier=" .. tostring(tier) .. " floor=" .. tostring(self.Floor) .. " stage=" .. tostring(self.Stage) .. " run=" .. tostring(self.RunScrolls))
 		end
 	end
@@ -5881,6 +5925,8 @@ script TowerRunManager extends Component
 			n = 1
 		end
 		if n <= 0 then return end
+		-- 보상 배수(3·5배 입장)
+		n = n * self:RewardMulNow()
 		local eng = self:GetEngrave()
 		if eng == nil then return end
 		if not self._T.debugRun then eng:AddFeathers(n) end
@@ -6001,6 +6047,12 @@ script TowerRunManager extends Component
 		-- 거래 선택 ("" = 아무것도 고르지 않기). 천사·악마만 받는다.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoDeal(kind)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoDeal(string kind)
+		-- 거래 선택 실제 처리 (직접 선택 / 오토 공통).
 		if self.RunState ~= "DEAL" then return end
 		if kind ~= "" then
 			local d = self._T.dealById[self.DealIds[kind] or ""]
@@ -6176,7 +6228,8 @@ script TowerRunManager extends Component
 			table.insert(got, "메소 +" .. tostring(gain))
 		end
 		local eng = self:GetEngrave()
-		local feather = range("feather")
+		-- 보상 배수(3·5배 입장): 깃털(계정 재화)만. 판 안 메소는 배수 제외
+		local feather = range("feather") * self:RewardMulNow()
 		if feather > 0 and eng ~= nil then
 			if not self._T.debugRun then eng:AddFeathers(feather) end
 			self.RunFeathers = self.RunFeathers + feather
@@ -6216,6 +6269,12 @@ script TowerRunManager extends Component
 		-- 물음표 선택: 받기 / 지나치기. 결과를 알린 뒤 전투 포탈로 (제단은 돌파를 고른 뒤).
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoMystery(accept)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoMystery(boolean accept)
+		-- 물음표 선택 실제 처리 (직접 선택 / 오토 공통).
 		if self.RunState ~= "MYSTERY" then return end
 		local id = self.MysteryId
 		self.MysteryId = ""
@@ -6238,7 +6297,8 @@ script TowerRunManager extends Component
 				self.MesoProcSeq = self.MesoProcSeq + 1
 			end
 			if lucky or not giveMeso then
-				n = _UtilLogic:RandomIntegerRange(2, 4)
+				-- 보상 배수(3·5배 입장): 깃털(계정 재화)
+				n = _UtilLogic:RandomIntegerRange(2, 4) * self:RewardMulNow()
 				local eng = self:GetEngrave()
 				if eng ~= nil and not self._T.debugRun then eng:AddFeathers(n) end
 				self.RunFeathers = self.RunFeathers + n
@@ -6492,6 +6552,13 @@ script TowerRunManager extends Component
 	method void RequestShopBuy(integer index, integer who)
 		-- 진열 장신구 구매 → 그 구성원의 같은 종류 칸에 바로 장착 (끼워 둔 것은 판매).
 		if not self:ShopRequester(senderUserId) then return end
+		self:DoShopBuy(index, who)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoShopBuy(integer index, integer who)
+		-- 장신구 구매 실제 처리 (직접 구매 / 오토 공통).
+		if self.RunState ~= "SHOP" then return end
 		local item = (self._T.shopItems or {})[index]
 		if item == nil or item.sold or who < 1 or who > 3 then return end
 		if self.Meso < item.price then return end
@@ -6542,6 +6609,174 @@ script TowerRunManager extends Component
 		-- 정비소 나가기 → 마법의 서로 걸어간다 (그다음 포탈).
 		if not self:ShopRequester(senderUserId) then return end
 		self:BeginPartyWalk(self.BookX - self.NpcStandGap, "book")
+	end
+
+	-- ===== 오토 모드 / 보상 배수 =====
+
+	@ExecSpace("ServerOnly")
+	method integer RewardMulNow()
+		-- 판 끝 보상에 곱할 배수 (보스전은 에너지를 쓰지 않으므로 1).
+		if self.RunMode == "boss" then return 1 end
+		local m = self.RewardMul
+		if m ~= 3 and m ~= 5 then return 1 end
+		return m
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ServerSetAuto(string uid, boolean on)
+		-- AutoRunLogic 이 부른다: 이 판의 조작 플레이어가 오토를 켜고 껐다.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= uid then return end
+		self.AutoMode = on
+		self._T.autoKey = nil
+		log("[VRF] auto mode " .. tostring(on) .. " state=" .. self.RunState)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickAuto(number delta)
+		-- 오토: 갈림길·정비소·마법의 서(직업)·물음표·여신 제안은 AutoDelay 뒤 서버가 넘긴다.
+		-- 선택 카드(CHOICE·BREAK)는 TarotLogic 이 연출 뒤 0.6초에 고르고, AutoCardFallback 초가 지나도 남아 있으면 서버가 대신 고른다.
+		local s = self.RunState
+		local card = s == "CHOICE" or s == "BREAK"
+		if not self.AutoMode or not (card or s == "ROUTE" or s == "SHOP" or s == "BOOK" or s == "MYSTERY" or s == "DEAL") then
+			self._T.autoKey = nil
+			return
+		end
+		local key = s
+		if card then key = s .. ":" .. tostring(self.ChoiceSeq) end
+		if self._T.autoKey ~= key then
+			self._T.autoKey = key
+			self._T.autoT = 0
+			return
+		end
+		if (self._T.autoT or 0) < 0 then return end
+		self._T.autoT = (self._T.autoT or 0) + delta
+		local wait = self.AutoDelay
+		if card then wait = self.AutoCardFallback end
+		if self._T.autoT < wait then return end
+		self._T.autoT = -1
+		log("[VRF] auto act state=" .. s)
+		if s == "ROUTE" then
+			self:AutoRoute()
+		elseif s == "SHOP" then
+			self:AutoShop()
+		elseif s == "BOOK" then
+			self:AutoBook()
+		elseif s == "MYSTERY" then
+			-- 첫 번째 안전한 선택: 보물 상자만 받고, 도박·제단은 지나친다
+			self:DoMystery(self.MysteryId == "chest")
+		elseif s == "DEAL" then
+			self:AutoDeal()
+		elseif card then
+			self:AutoPickCard()
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoRoute()
+		-- 갈림길: 일반 → (일반 없음) 보스 차례면 보스 / 휴식 하나뿐이면 휴식 → 첫 전투 포탈. 물음표·여신의 제안·정예는 고르지 않는다.
+		local portals = self._T.portals or {}
+		if #portals == 0 then return end
+		local pick = 0
+		for i, p in ipairs(portals) do
+			if p.kind == "normal" then pick = i break end
+		end
+		if pick == 0 then
+			for i, p in ipairs(portals) do
+				if p.kind == "boss" then pick = i break end
+			end
+		end
+		if pick == 0 and #portals == 1 and portals[1].kind == "shop" then pick = 1 end
+		if pick == 0 then
+			for i, p in ipairs(portals) do
+				if p.kind ~= "mystery" and p.kind ~= "deal" and p.kind ~= "elite" then pick = i break end
+			end
+		end
+		-- 고를 수 있는 포탈이 정예뿐이면(설계상 거의 없음) 정예라도 간다: 판이 멈추지 않게
+		if pick == 0 then
+			for i, p in ipairs(portals) do
+				if p.kind == "elite" then pick = i break end
+			end
+		end
+		if pick == 0 then pick = 1 end
+		log("[VRF] auto route pick=" .. portals[pick].kind .. " index=" .. tostring(pick))
+		self:DoPortal(pick)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoShop()
+		-- 정비소: 판 안 메소로 살 수 있는 장신구를 등급 높은 순으로 사서 빈 칸(구성원 순서)에 장착. 빈 칸이 없으면 사지 않는다. 그다음 바로 마법의 서로.
+		local list = {}
+		for i, it in ipairs(self._T.shopItems or {}) do
+			if not it.sold then table.insert(list, { i = i, it = it }) end
+		end
+		table.sort(list, function(a, b)
+			local ga = tonumber(a.it.grade) or 0
+			local gb = tonumber(b.it.grade) or 0
+			if ga ~= gb then return ga > gb end
+			return a.i < b.i
+		end)
+		local members = math.max(1, math.min(3, #self:Heroes()))
+		local bought = {}
+		for _, x in ipairs(list) do
+			if self.Meso >= (x.it.price or 0) then
+				for m = 1, members do
+					local own = (self._T.acc or {})[m]
+					if own ~= nil and own[x.it.slot] == nil then
+						self:DoShopBuy(x.i, m)
+						table.insert(bought, x.it.id .. "->" .. tostring(m))
+						break
+					end
+				end
+			end
+		end
+		log("[VRF] auto shop bought=" .. tostring(#bought) .. " " .. table.concat(bought, ",") .. " meso=" .. tostring(self.Meso))
+		self:BeginPartyWalk(self.BookX - self.NpcStandGap, "book")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoBook()
+		-- 마법의 서: 남은 돌파가 있는 구성원(직업) 중 무작위 → 돌파 카드(무료 1개)는 선택 카드 오토가 고른다. 리롤은 하지 않는다.
+		local cands = {}
+		for who, _ in ipairs(self:Heroes()) do
+			if #self:BookPool(who) > 0 then table.insert(cands, who) end
+		end
+		if #cands == 0 then
+			log("[VRF] auto book none -> close")
+			self:CloseBook()
+			return
+		end
+		local who = cands[_UtilLogic:RandomIntegerRange(1, #cands)]
+		log("[VRF] auto book who=" .. tostring(who))
+		self:DoBookJob(who)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoDeal()
+		-- 여신의 제안: 천사 제안에 나쁜 효과가 없으면 받고, 아니면 고르지 않고 넘긴다.
+		local angel = (self._T.goddessOffers or {})["Angel"]
+		local kind = ""
+		if angel ~= nil and (self.DealIds["Angel"] or "") ~= "" then
+			kind = "Angel"
+			for _, e in ipairs(angel.effects or {}) do
+				if e.bad then kind = "" break end
+			end
+		end
+		log("[VRF] auto deal kind=" .. (kind == "" and "skip" or kind))
+		self:DoDeal(kind)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoPickCard()
+		-- 선택 카드 보조: 보이는 카드 중 무작위 1장.
+		local slots = {}
+		for i = 1, 3 do
+			if (self.ChoiceIds[tostring(i)] or "") ~= "" then table.insert(slots, i) end
+		end
+		if #slots == 0 then return end
+		local slot = slots[_UtilLogic:RandomIntegerRange(1, #slots)]
+		log("[VRF] auto card fallback slot=" .. tostring(slot))
+		self:DoPick(slot)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6674,6 +6909,14 @@ script TowerRunManager extends Component
 		-- 포탈 선택: 구성원들이 고른 포탈로 걸어간다 (다른 포탈은 그대로 두고 다음 스테이지에서 함께 지운다).
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoPortal(index)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoPortal(integer index)
+		-- 포탈 선택 실제 처리 (직접 선택 / 오토 공통).
+		local player = self._T.player
+		if not isvalid(player) then return end
 		if self.RunState ~= "ROUTE" then return end
 		local chosen = (self._T.portals or {})[index]
 		if chosen == nil then return end
@@ -6961,6 +7204,12 @@ script TowerRunManager extends Component
 		-- 마법의 서 1단계 → 2단계: 고른 구성원 직업의 남은 돌파 중 무작위 카드.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoBookJob(who)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoBookJob(integer who)
+		-- 마법의 서 직업 고르기 실제 처리 (직접 선택 / 오토 공통).
 		if self.RunState ~= "BOOK" then return end
 		local h = self:Heroes()[who]
 		if h == nil or #self:BookPool(who) == 0 then return end
@@ -7298,10 +7547,16 @@ script TowerRunManager extends Component
 		local eng = player:GetComponent("script.PlayerEngrave")
 		if eng == nil then return end
 		self._T.retryEntering = true
+		-- 보상 배수: 직전 판과 같은 배수로 다시 도전 (에너지도 배수만큼). PlayerEngrave 는 고치지 않고 소모 직전에만 비용을 배수로 바꿨다가 되돌린다
+		local mul = self:RewardMulNow()
+		local baseCost = eng.EnergyCost
+		eng.EnergyCost = baseCost * mul
 		local paid = eng:ConsumeEntryEnergy()
+		eng.EnergyCost = baseCost
 		self._T.retryEntering = false
 		if not paid or player.CurrentMap ~= self.Entity or self.RunState ~= "RESULT" then return end
-		log("[VRF] retry requested")
+		self._T.retryMul = mul
+		log("[VRF] retry requested mul=" .. tostring(mul) .. " cost=" .. tostring(baseCost * mul))
 		self:StartRun()
 	end
 
@@ -7391,12 +7646,17 @@ script TowerRunManager extends Component
 				-- 클라이언트 페이드 인이 시작될 때 전투를 시작한다 (RequestStart). 응답이 없으면 시간 초과로 시작.
 				self.RunState = "READY"
 				self.StateTimer = self.ReadyTimeout
+				-- 오토 저장값 미리 불러오기 (로비에서 이미 불렀으면 캐시). 늦게 도착하면 지금 판에 반영
+				local autoData = _AutoRunLogic:ServerEnsure(found)
+				if self._T.player == found and autoData.loaded then self.AutoMode = autoData.auto == true end
 			end
 			return
 		end
 
 		-- 펫 P-C: 장착 펫이 파티 맨 뒤를 따라간다 (전투 중엔 뒤에 서 있음)
 		self:TickPets(delta)
+		-- 오토 모드: 갈림길·정비소·마법의 서·물음표·여신 제안·선택 카드 보조
+		self:TickAuto(delta)
 
 		-- 전투 밖(입장·상점·갈림길 등): 구성원 2·3번 발 높이를 구성원 1에 맞춘다 (몸체가 없어 스스로 내려앉지 못함)
 		if self.RunState ~= "FIGHT" and not self.PlayerDown then
@@ -7639,6 +7899,8 @@ script TowerRunManager extends Component
         -- 마지막 웨이브를 모두 처치한 CLEAR 중 중단은 그 스테이지까지 인정한다.
         if not clear and self.RunState == "CLEAR" and (self._T.waveLeft or 1) <= 0 then completed = completed + 1 end
         local exp = _AccountRules:RunExp(self.StageStartFloor, clear, completed, self.StagesPerFloor * self.FloorsPerStage)
+        -- 보상 배수(3·5배 입장): 계정 경험치도 배수만큼
+        exp = exp * self:RewardMulNow()
         self.ResultAccountBeforeLevel = eng.AccountLevel
         self.ResultAccountBeforeExp = eng.AccountExp
         self.ResultAccountBeforeNeed = eng.AccountNeed
@@ -8316,6 +8578,10 @@ script TowerRunManager extends Component
 		self.RunGoldMeso = n(3)
 		self.RunCubes = n(7)
 		self.RunScrolls = n(8) + n(9) + n(10)
+		-- 장비 뽑기 경험치 = 하급·중급·상급 장 수 × ScrollToGachaExp1~3
+		local gearCfg = self:GetGear()
+		local function rx(t) return gearCfg ~= nil and math.floor(gearCfg:Cfg("ScrollToGachaExp" .. tostring(t), t)) or t end
+		self.RunScrollExp = n(8) * rx(1) + n(9) * rx(2) + n(10) * rx(3)
 		self.RunDiamonds = n(11)
 		self:SettleAccount(true)
 		local elapsed = _UtilLogic.ElapsedSeconds - (self._T.runStartAt or _UtilLogic.ElapsedSeconds)

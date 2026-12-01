@@ -13,13 +13,29 @@ script LobbyManager extends Component
 
 	@ExecSpace("Server")
 	method void RequestPlay(integer stage)
-		-- 로비 층 선택 '입장': 고른 스테이지(열린 스테이지까지만)를 기록하고 탑 맵으로 보낸다.
-		local player = _UserService:GetUserEntityByUserId(senderUserId)
+		-- 로비 층 선택 '입장'(옛 경로): 저장된 마지막 배수로 들어간다.
+		self:DoPlay(senderUserId, stage, 0)
+	end
+
+	@ExecSpace("Server")
+	method void RequestPlayMul(integer stage, integer mul)
+		-- 지역 선택 '입장': 고른 보상 배수(1·3·5)로 들어간다. 에너지 = 기본 비용 × 배수.
+		self:DoPlay(senderUserId, stage, mul)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoPlay(string uid, integer stage, integer mul)
+		-- 고른 스테이지(열린 스테이지까지만)를 기록하고 에너지(× 배수)를 낸 뒤 탑 맵으로 보낸다. mul 0 = 저장된 마지막 배수.
+		local senderId = uid
+		local player = _UserService:GetUserEntityByUserId(senderId)
 		if not isvalid(player) or player.CurrentMap ~= self.Entity then return end
+		if mul ~= 1 and mul ~= 3 and mul ~= 5 then mul = _AutoRunLogic:ServerEnsure(player).mul end
+		if mul ~= 1 and mul ~= 3 and mul ~= 5 then mul = 1 end
+		_AutoRunLogic:ServerSetMul(player, mul)
 		local requests = self._T.entryRequests or {}
 		self._T.entryRequests = requests
 		local now = math.floor(DateTime.UtcNow.Elapsed / 1000)
-		if (requests[senderUserId] or 0) > now then return end
+		if (requests[senderId] or 0) > now then return end
 		-- 각인 변경분이 남아 있으면 탑에 들어가기 전에 저장
 		local engrave = player:GetComponent("script.PlayerEngrave")
 		if engrave ~= nil and engrave.Loaded then
@@ -28,14 +44,21 @@ script LobbyManager extends Component
 			local unlocked = engrave.ClearedFloor + 1
 			if floors ~= nil then unlocked = math.min(unlocked, floors:GetRowCount()) end
 			if stage < 1 or stage > unlocked then return end
-			requests[senderUserId] = now + 10
-			if not engrave:ConsumeEntryEnergy() then
-				requests[senderUserId] = 0
+			requests[senderId] = now + 10
+			-- 보상 배수: PlayerEngrave 는 고치지 않고, 기존 소모 함수가 읽는 비용만 소모 직전 배수로 바꿨다가 되돌린다
+			local baseCost = engrave.EnergyCost
+			engrave.EnergyCost = baseCost * mul
+			local paid = engrave:ConsumeEntryEnergy()
+			engrave.EnergyCost = baseCost
+			if not paid then
+				requests[senderId] = 0
+				log("[VRF] play energy denied mul=" .. tostring(mul))
 				return
 			end
+			_AutoRunLogic:SetPaidMul(senderId, mul)
 			engrave.SelectedStage = stage
 			engrave:Flush()
-			log("[VRF] play stage=" .. tostring(engrave.SelectedStage) .. " unlocked=" .. tostring(unlocked))
+			log("[VRF] play stage=" .. tostring(engrave.SelectedStage) .. " unlocked=" .. tostring(unlocked) .. " mul=" .. tostring(mul) .. " cost=" .. tostring(baseCost * mul))
 		else
 			return
 		end

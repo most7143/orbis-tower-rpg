@@ -254,13 +254,22 @@ script ResultPopupLogic extends Logic
 			self:SetImage(p .. "Star" .. tostring(j), now & b ~= 0 and self.StarFilled or self.StarEmpty)
 		end
 		-- 전투 보상: 실제로 받은 것만
-		self:SetText("battleRewardsPlaque/battleRewardsTitle", "전투 보상", nil)
+		-- 보상 배수(3·5배 입장): 제목에 "×3" (보상 수치는 서버가 이미 배수로 지급·표시)
+		local mul = mgr.RewardMul
+		if mgr.RunMode == "boss" or (mul ~= 3 and mul ~= 5) then mul = 1 end
+		self:SetText("battleRewardsPlaque/battleRewardsTitle", mul > 1 and ("전투 보상 ×" .. tostring(mul)) or "전투 보상", nil)
 		local items = {}
 		-- 금색 메소(아웃게임 재화)를 맨 앞에. 스킬북은 보상에서 제거되어 표시하지 않는다.
 		if mgr.RunGoldMeso > 0 then table.insert(items, { icon = self.IconGoldMeso, name = "금색 메소", n = mgr.RunGoldMeso, center = true }) end
 		if mgr.RunDiamonds > 0 then table.insert(items, { icon = self.IconDiamond, name = "다이아", n = mgr.RunDiamonds }) end
 		if mgr.RunFeathers > 0 then table.insert(items, { icon = self.IconFeather, name = "깃털", n = mgr.RunFeathers }) end
-		if mgr.RunScrolls > 0 then table.insert(items, { icon = self.IconScroll, name = "주문서", n = mgr.RunScrolls }) end
+		-- 2026-12-01: 주문서는 장비 뽑기 경험치로 바뀌어 들어간다(1장 = 경험치 1)
+		-- 2026-12-01 보완: 장 수가 아니라 경험치 값(하급·중급·상급 1·3·10, GearConfig ScrollToGachaExp1~3 × 배수)
+		if mgr.RunScrolls > 0 then
+			local gexp = mgr.RunScrollExp
+			if gexp <= 0 then gexp = mgr.RunScrolls end
+			table.insert(items, { icon = self.IconScroll, name = "장비 뽑기 경험치", n = gexp })
+		end
 		-- 보스전 경험의 서 (BossResult "id:step:gold:s:m:l:...")
 		if bossRun and mgr.BossResult ~= "" then
 			local v = {}
@@ -465,10 +474,20 @@ script ResultPopupLogic extends Logic
 		end
 		local eng = self:Engrave()
 		if eng == nil or not eng.EnergyLoaded then self:Message("입장 에너지를 불러오는 중입니다") return end
-		if eng.Energy < eng.EnergyCost then self:Message("입장 에너지가 부족합니다") return end
+		-- 다시 도전은 직전 판 배수로 (에너지도 배수만큼)
+		if eng.Energy < eng.EnergyCost * self:RetryMul(mgr0) then self:Message("입장 에너지가 부족합니다") return end
 		local mgr = self:GetManager()
 		if mgr ~= nil and mgr.ResultAccountSaved then mgr:RequestRetry() end
 		log("[VRF] retry clicked")
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer RetryMul(Component mgr)
+		-- 다시 도전 배수 = 직전 판 보상 배수 (보스전·1배는 1).
+		if mgr == nil or mgr.RunMode == "boss" then return 1 end
+		local m = mgr.RewardMul
+		if m ~= 3 and m ~= 5 then return 1 end
+		return m
 	end
 
 	@ExecSpace("ClientOnly")
@@ -515,7 +534,7 @@ script ResultPopupLogic extends Logic
 		end
 		-- 다시 도전 비용
 		local eng = self:Engrave()
-		local cost = eng ~= nil and eng.EnergyCost or 3
+		local cost = (eng ~= nil and eng.EnergyCost or 3) * self:RetryMul(mgr)
         local accountLine = "계정 경험치 저장 재시도 중"
         if mgr.ResultAccountSaved and eng ~= nil then
             accountLine = "계정 EXP +" .. tostring(mgr.ResultAccountExp) .. "   Lv." .. tostring(mgr.ResultAccountBeforeLevel)

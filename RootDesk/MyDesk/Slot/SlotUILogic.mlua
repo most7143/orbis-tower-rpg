@@ -1,9 +1,9 @@
 @Logic
 script SlotUILogic extends Logic
 
-	-- 장비 화면 (GrowthUI 1번 탭): 아래 편성 칸(1~3) 선택, 왼쪽 부위 선택, 오른쪽 현재 상태와 다음 단계, 주문서 선택과 강화.
-	-- 메소 재화 개편: 강화 비용 = 금색 메소(단계별, GearCostTable). 주문서는 부위 무관 공용 확률 보정(없음/하급/중급/상급 중 1장 선택, 없이도 강화 가능).
-	-- 데이터는 로컬 플레이어의 PlayerGear(GearData·ScrollData·GearSeq 동기화)에서 읽고, 강화는 서버에 칸 번호와 함께 요청한다 (5-B).
+	-- 장비 화면 (GrowthUI 1번 탭): 아래 편성 칸(1~3) 선택, 왼쪽 부위 선택, 오른쪽 [장비] / [잠재능력].
+	-- 2026-12-01 장비 뽑기·합성: 주문서 강화를 없애고 [장비] 패널(장착 장비 큰 칸·능력치, 그 부위 보유 격자, 장착/해제·자동 장착·합성)로 바꿨다.
+	-- 데이터는 로컬 플레이어의 PlayerGear(InvData·EquipData·GearData·GearSeq 동기화)에서 읽고, 장착·자동 장착은 서버에 요청만 한다.
 	-- 칸 이름은 PlayerEngrave 편성(MainJob·CompJob·Comp2Job, 읽기만) + PlayerRoster 현재 차수 이름.
 	property string RootPath = "/ui/GrowthUI/Root/Slot"
 	property integer MaxLevel = 30
@@ -27,7 +27,7 @@ script SlotUILogic extends Logic
 	property number GlowTime = 1.2
 	property number GradeTextDarken = 0.78
 	-- 부위 칸 등급 테두리 (키트 grade_rare/epic/unique/legendary): 장비 등급 1~4. 칸 안에는 등급 글자를 쓰지 않는다
-	property string GradeFrameRUIDs = "0aacf0c90bbd46b4834d47782713f48b,01282a12c74443fba53c9d30aeee6154,e04b1be31b934305bf220a3074e3ecf4,d344afeb7a5746d99bb144c2bedec5b3"
+	property string GradeFrameRUIDs = "0651eaceea5942f0956265b7fe562383,2eecb0de78614114b965666c4a8f1859,d000eb9c8d3048a8881869779ff3fc74,42a54156f5c94d94b846dca7b6c3b120"
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -39,7 +39,11 @@ script SlotUILogic extends Logic
 		self._T.open = false
 		self._T.slot = "Weapon"
 		self._T.slotNo = 1
-		self._T.mode = "scroll"
+		self._T.mode = "equip"
+		self._T.selId = 0
+		self._T.cells = {}
+		self._T.cellItems = {}
+		self._T.gridSig = ""
 		self._T.nameTimer = 0
 		self._T.partyNames = {}
 		self._T.tier = 0
@@ -62,14 +66,6 @@ script SlotUILogic extends Logic
 				self:Refresh()
 			end)
 		end
-		for tier = 0, 3 do
-			local value = tier
-			self:Bind(self:Get("/Card" .. tostring(value)), function()
-				if self._T.busy > 0 then return end
-				self._T.tier = value
-				self:Refresh()
-			end)
-		end
 		for no = 1, self.PartySlots do
 			local value = no
 			self:Bind(self:Get("/Party" .. tostring(value)), function()
@@ -79,13 +75,17 @@ script SlotUILogic extends Logic
 			end)
 			_GrowthUILogic:StyleButton(self:Get("/Party" .. tostring(value)))
 		end
-		self:Bind(self:Get("/ModeScroll"), function() self:SetMode("scroll") end)
+		self:Bind(self:Get("/ModeScroll"), function() self:SetMode("equip") end)
 		self:Bind(self:Get("/ModePot"), function() self:SetMode("pot") end)
 		_GrowthUILogic:StyleButton(self:Get("/ModeScroll"))
 		_GrowthUILogic:StyleButton(self:Get("/ModePot"))
 		self:Bind(self:Get("/Upgrade"), function()
-			if self._T.mode == "pot" then self:UseCube() else self:Upgrade() end
+			if self._T.mode == "pot" then self:UseCube() end
 		end)
+		-- [장비] 패널: 장착/해제, 자동 장착(파랑 특수), 합성 창 열기
+		self:Bind(self:Get("/Equip/BtnWear"), function() self:WearSelected() end)
+		self:Bind(self:Get("/Equip/BtnAuto"), function() self:AutoEquip() end)
+		self:Bind(self:Get("/Equip/BtnFuse"), function() _EquipFusionUILogic:Open(self._T.slot) end)
 		-- 잠재능력 모드 (5-E): 큐브 카드 4장, 구매, 대기 결과 선택
 		for i = 1, 4 do
 			local index = i
@@ -100,14 +100,12 @@ script SlotUILogic extends Logic
 			_GrowthUILogic:StyleButton(cubeBtn)
 		end
 		self:Bind(self:Get("/Pot/Buy"), function() self:Buy() end)
+		self:Bind(self:Get("/Pot/BuyGold"), function() self:BuyGold() end)
 		self:Bind(self:Get("/Pot/Keep"), function() self:Choose(0) end)
 		self:Bind(self:Get("/Pot/Take"), function() self:Choose(1) end)
 		_GrowthUILogic:StyleButton(self:Get("/Pot/Buy"))
 		_GrowthUILogic:StyleButton(self:Get("/Pot/Keep"))
 		_GrowthUILogic:StyleButton(self:Get("/Pot/Take"))
-		for tier = 0, 3 do
-			_GrowthUILogic:StyleButton(self:Get("/Card" .. tostring(tier)))
-		end
 		_GrowthUILogic:StyleButton(self:Get("/Upgrade"))
 		for i = 1, 2 do
 			local fx = self:Get("/Fx" .. tostring(i))
@@ -117,7 +115,7 @@ script SlotUILogic extends Logic
 				table.insert(self.clickHandlers, { entity = fx, eventHandler = h, isFx = true })
 			end
 		end
-		log("[VRF] equipment layout original-outline=127x209 displayed=381x627 slots=132 icons=64 reused=5")
+		log("[VRF] SlotUILogic equip panel ready grid=" .. tostring(isvalid(self:Get("/Equip/Grid/Item"))))
 		log("[VRF] SlotUILogic gear tab parts=" .. tostring(#self._T.slots) .. " partySlots=" .. tostring(self.PartySlots) .. " partyOrder=right-to-left gradeFrame=on")
 		log("[VRF] SlotUILogic begin slots=" .. tostring(#self._T.slots) .. " miles=" .. tostring(#self._T.miles))
 	end
@@ -268,7 +266,8 @@ script SlotUILogic extends Logic
 		self._T.busy = 0
 		self._T.open = true
 		-- 모드·칸·부위·큐브 선택은 탭을 닫았다 열어도 유지한다 (큐브가 잠겼으면 주문서 강화로)
-		if self._T.mode == "pot" and not _UnlockRules:IsOpenLocal("Cube") then self._T.mode = "scroll" end
+		if self._T.mode == "pot" and not _UnlockRules:IsOpenLocal("Cube") then self._T.mode = "equip" end
+		self._T.gridSig = ""
 		root:SetEnable(true)
 		self:ApplyMode()
 		self:RefreshPartyNames()
@@ -336,10 +335,10 @@ script SlotUILogic extends Logic
 		-- 잠재능력(큐브)은 계정 레벨 해금 전에는 비활성 + "Lv.N 해금"
 		local potOpen = _UnlockRules:IsOpenLocal("Cube")
 		if self._T.mode == "pot" and not potOpen and not busy then
-			self._T.mode = "scroll"
+			self._T.mode = "equip"
 			self:ApplyMode()
 		end
-		_UIButtonLogic:SetSelected(self:Get("/ModeScroll"), self._T.mode == "scroll")
+		_UIButtonLogic:SetSelected(self:Get("/ModeScroll"), self._T.mode == "equip")
 		_UIButtonLogic:SetDisabled(self:Get("/ModeScroll"), busy)
 		local modePot = self:Get("/ModePot")
 		if isvalid(modePot) and isvalid(modePot.TextGUIRendererComponent) then
@@ -354,20 +353,36 @@ script SlotUILogic extends Logic
 		_UIButtonLogic:SetSelected(modePot, self._T.mode == "pot")
 		_UIButtonLogic:SetDisabled(modePot, busy or not potOpen)
 		for _, id in ipairs(self._T.slots) do
-			-- 부위 칸 글자는 "+12" 만, 등급은 칸 테두리 색(키트 등급 테두리)으로 구분
+			-- 부위 칸: 장착 장비가 있으면 컬러 아이콘 + 등급 배경·테두리 + 칸 안 단계 숫자, 없으면 어두운 실루엣.
+			-- [잠재능력] 모드에서는 테두리를 잠재 등급으로 보여 준다(아이콘은 그대로).
 			local partInfo = self:Get("/Slot_" .. id .. "/Info")
 			local pc = (gearAll[slotNo] or {})[id] or { lv = 0, grade = 1 }
-			if isvalid(partInfo) then partInfo.TextGUIRendererComponent.Text = "+" .. tostring(pc.lv) end
-			self:SetGradeFrame(self:Get("/Slot_" .. id .. "/Grade"), pc.grade or 1)
-			_UIButtonLogic:SetSelected(self:Get("/Slot_" .. id), id == slot)
+			local item = gear:EquippedItem(slotNo, id)
+			local cellE = self:Get("/Slot_" .. id)
+			_EquipUILogic:SetCell(cellE, item)
+			if isvalid(partInfo) then
+				if item ~= nil then partInfo.TextGUIRendererComponent.Text = tostring(item.tier) else partInfo.TextGUIRendererComponent.Text = "" end
+			end
+			if self._T.mode == "pot" then
+				local gb = self:Get("/Slot_" .. id .. "/GBg")
+				if isvalid(gb) then gb:SetEnable(false) end
+				self:SetGradeFrame(self:Get("/Slot_" .. id .. "/Grade"), pc.grade or 1)
+			end
+			_UIButtonLogic:SetSelected(cellE, id == slot)
 			local slotIcon = self:Get("/Slot_" .. id .. "/Icon")
-			if isvalid(slotIcon) then slotIcon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor end
+			if isvalid(slotIcon) then
+				slotIcon:SetEnable(item == nil)
+				slotIcon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor
+			end
 			-- 선택 부위 강조: 키트 fx_select_loop 맥동
 			local sel = self:Get("/Slot_" .. id .. "/Selected")
 			if isvalid(sel) then _MainPanelLogic:UiPulse(sel, id == slot) end
 		end
 		local icon = self:Get("/Preview/Icon")
+		local eqItem = gear:EquippedItem(slotNo, slot)
+		_EquipUILogic:SetCell(self:Get("/Preview"), eqItem)
 		if isvalid(icon) then
+			icon:SetEnable(eqItem == nil)
 			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.slotIcon[slot])
 			icon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor
 		end
@@ -375,84 +390,219 @@ script SlotUILogic extends Logic
 			self:RefreshPot(gear, gearAll, busy)
 			return
 		end
-		-- 현재 상태 → 다음 단계
-		local statName = self._T.statName[slot] or ""
-		local who = self._T.partyNames[slotNo] or ""
-		local head = who
-		if head == "" then head = tostring(slotNo) end
-		local info = head .. " · " .. name .. " 슬롯  +" .. tostring(lv) .. "  " .. self:GradeTag(gear, cell.grade or 1) .. "\n\n"
-		if lv >= self.MaxLevel then
-			info = info .. "장비 " .. statName .. "  +" .. self:Num(self.StatStep * lv) .. "%\n최대 단계입니다"
+		self:RefreshEquip(gear, busy)
+	end
+
+	-- ───────────────────────── [장비] 패널 (2026-12-01) ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method string SlotJob(integer no)
+		-- 편성 칸 직업 (PlayerEngrave, 읽기만).
+		local eng = self:GetEngrave()
+		if eng == nil then return "" end
+		if no == 1 then return eng.MainJob or "" end
+		if no == 2 then return eng.CompJob or "" end
+		if no == 3 then return eng.Comp2Job or "" end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method table EquipWhere(Component gear)
+		-- 장비 번호 → 장착 칸 번호.
+		local out = {}
+		for no, parts in pairs(gear:ParseEquip(gear.EquipData)) do
+			for _, id in pairs(parts) do out[id] = no end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PartItems(Component gear, string part, string job)
+		-- 그 부위 보유 장비: 장착할 수 있는 것 먼저, 높은 단계 순(같으면 번호 순).
+		local list = {}
+		for _, it in pairs(gear:ParseInv(gear.InvData)) do
+			if it.part == part then table.insert(list, it) end
+		end
+		table.sort(list, function(a, b)
+			local wa = gear:CanWear(a, job)
+			local wb = gear:CanWear(b, job)
+			if wa ~= wb then return wa end
+			if a.tier ~= b.tier then return a.tier > b.tier end
+			return a.id < b.id
+		end)
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshEquip(Component gear, boolean busy)
+		-- [장비] 패널: 장착 장비 큰 칸·능력치, 고른 보유 장비 비교, 그 부위 보유 격자, 버튼 상태.
+		local slot = self._T.slot
+		local slotNo = self._T.slotNo
+		local job = self:SlotJob(slotNo)
+		local inv = gear:ParseInv(gear.InvData)
+		local where = self:EquipWhere(gear)
+		local eqItem = gear:EquippedItem(slotNo, slot)
+		if self._T.selId > 0 and (inv[self._T.selId] == nil or inv[self._T.selId].part ~= slot) then self._T.selId = 0 end
+		local sel = nil
+		if self._T.selId > 0 then sel = inv[self._T.selId] end
+		local eqId = 0
+		if eqItem ~= nil then eqId = eqItem.id end
+		-- 정보 글자
+		local who = self._T.partyNames[slotNo] or tostring(slotNo)
+		local statName = _EquipUILogic:StatName(slot)
+		local text = who .. " · " .. (self._T.slotName[slot] or "") .. "\n"
+		if eqItem ~= nil then
+			text = text .. _EquipUILogic:ItemLine(gear, eqItem) .. "\n"
+			text = text .. "장비 " .. statName .. "  +" .. _EquipUILogic:Num(_EquipUILogic:StatPct(gear, eqItem.tier)) .. "%"
+			local potPct = (gear:PotMul(eqItem.tier) - 1) * 100
+			if potPct > 0 then text = text .. "   잠재능력 <color=#347F24>+" .. _EquipUILogic:Num(potPct) .. "%</color>" end
 		else
-			info = info .. "장비 " .. statName .. "  +" .. self:Num(self.StatStep * lv) .. "%  →  <color=#347F24>+" .. self:Num(self.StatStep * (lv + 1)) .. "%</color>\n"
-			info = info .. "누적 추가 확률  +" .. self:Num(bonus) .. "%\n"
-			for _, m in ipairs(self._T.miles) do
-				if m.slot == slot and m.level > lv then
-					info = info .. "다음 보너스 (" .. tostring(math.floor(m.level)) .. "단계)  " .. m.desc
-					break
+			text = text .. "<color=#A7AEB6>장착 장비 없음</color>"
+		end
+		if sel ~= nil and sel.id ~= eqId then
+			local cur = 0
+			if eqItem ~= nil then cur = _EquipUILogic:StatPct(gear, eqItem.tier) end
+			local nv = _EquipUILogic:StatPct(gear, sel.tier)
+			local col = "#347F24"
+			if nv < cur then col = "#D94545" elseif nv == cur then col = "#5C6675" end
+			text = text .. "\n→ " .. _EquipUILogic:ItemLine(gear, sel) .. "   <color=" .. col .. ">+" .. _EquipUILogic:Num(nv) .. "%</color>"
+			if not gear:CanWear(sel, job) then text = text .. "   <color=#D94545>다른 직업 장비</color>" end
+		end
+		self:SetText("/Info", text)
+		-- 보유 격자
+		local list = self:PartItems(gear, slot, job)
+		local sig = slot .. "|" .. tostring(slotNo) .. "|" .. job .. "|" .. gear.InvData .. "|" .. gear.EquipData .. "|" .. tostring(self._T.selId)
+		if sig ~= self._T.gridSig then
+			self._T.gridSig = sig
+			self:FillGrid(gear, list, job, where)
+		end
+		-- 버튼
+		local wear = self:Get("/Equip/BtnWear")
+		local label = "장착"
+		local canPress = false
+		if sel ~= nil then
+			if sel.id == eqId then
+				label = "해제"
+				canPress = true
+			else
+				canPress = gear:CanWear(sel, job)
+			end
+		elseif eqItem ~= nil then
+			label = "해제"
+			canPress = true
+		end
+		if isvalid(wear) then
+			wear.TextGUIRendererComponent.Text = label
+			_UIButtonLogic:SetDisabled(wear, busy or not canPress)
+		end
+		_UIButtonLogic:SetDisabled(self:Get("/Equip/BtnAuto"), busy or next(inv) == nil)
+		_UIButtonLogic:SetDisabled(self:Get("/Equip/BtnFuse"), busy)
+		self:SetText("/Msg", self._T.msg or "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillGrid(Component gear, table list, string job, table where)
+		-- 격자 칸: 템플릿을 복제해 재사용(모자라면 더 만들고 남으면 끔). 칸마다 아이콘·등급·단계, 장착 칸 번호, 다른 직업은 어둡게, 고른 칸 테두리.
+		local tpl = self:Get("/Equip/Grid/Item")
+		if not isvalid(tpl) then return end
+		self._T.cellItems = {}
+		for i, it in ipairs(list) do
+			local cellE = self._T.cells[i]
+			if cellE == nil or not isvalid(cellE) then
+				cellE = tpl:Clone("Item_" .. tostring(i))
+				self._T.cells[i] = cellE
+				local index = i
+				self:Bind(cellE, function() self:OnCell(index) end)
+			end
+			self._T.cellItems[i] = it
+			cellE:SetEnable(true)
+			_EquipUILogic:SetCell(cellE, it)
+			local dim = cellE:GetChildByName("Dim")
+			if isvalid(dim) then dim:SetEnable(not gear:CanWear(it, job)) end
+			local eq = cellE:GetChildByName("Eq")
+			local no = where[it.id]
+			if isvalid(eq) then
+				eq:SetEnable(no ~= nil)
+				if no ~= nil then eq.TextGUIRendererComponent.Text = tostring(no) end
+			end
+			local selE = cellE:GetChildByName("Sel")
+			if isvalid(selE) then selE:SetEnable(it.id == self._T.selId) end
+		end
+		for i = #list + 1, #self._T.cells do
+			local cellE = self._T.cells[i]
+			if isvalid(cellE) then cellE:SetEnable(false) end
+		end
+		log("[VRF] slot equip grid part=" .. self._T.slot .. " n=" .. tostring(#list) .. " pool=" .. tostring(#self._T.cells))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnCell(integer index)
+		-- 격자 칸 고르기(같은 칸을 다시 누르면 고름 해제).
+		local it = self._T.cellItems[index]
+		if it == nil then return end
+		if self._T.selId == it.id then self._T.selId = 0 else self._T.selId = it.id end
+		self._T.msg = ""
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void WearSelected()
+		-- 장착/해제 요청: 고른 장비가 지금 장착 장비면 해제, 아니면 장착. 고른 것이 없으면 해제.
+		local gear = self:GetGear()
+		if gear == nil or not gear.GearLoaded or self._T.busy > 0 then return end
+		local slotNo = self._T.slotNo
+		local slot = self._T.slot
+		local eqItem = gear:EquippedItem(slotNo, slot)
+		local id = self._T.selId
+		if id <= 0 or (eqItem ~= nil and eqItem.id == id) then id = 0 end
+		if id == 0 and eqItem == nil then return end
+		self._T.busy = self.BusyTimeout
+		self._T.msg = ""
+		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
+		gear:RequestEquip(slotNo, slot, id)
+		self:Refresh()
+		log("[VRF] slot ui equip s" .. tostring(slotNo) .. " " .. slot .. " id=" .. tostring(id))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AutoEquip()
+		-- 자동 장착 요청.
+		local gear = self:GetGear()
+		if gear == nil or not gear.GearLoaded or self._T.busy > 0 then return end
+		self._T.busy = self.BusyTimeout
+		self._T.msg = ""
+		gear:RequestAutoEquip()
+		self:Refresh()
+		log("[VRF] slot ui autoequip")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleEquipResult(Component gear, string code, string result)
+		-- 장착·자동 장착 결과 → 메시지와 연출.
+		local f = gear:Split(result, ":")
+		if code == "ok" then
+			if f[1] == "eequip" then
+				self._T.selId = 0
+				if f[4] == "0" then
+					self._T.msg = "해제했습니다"
+				else
+					self._T.msg = "<color=#347F24>장착했습니다</color>"
+					self:PlayFx(true)
+				end
+			elseif f[1] == "eautoeq" then
+				self._T.selId = 0
+				if f[2] == "0" then
+					self._T.msg = "이미 가장 좋은 장비입니다"
+				else
+					self._T.msg = "<color=#347F24>" .. tostring(f[2]) .. "칸 바꿨습니다</color>"
+					self:PlayFx(true)
 				end
 			end
-		end
-		self:SetText("/Info", info)
-		-- 공용 주문서 카드: 0 = 없음, 1~3 = 하급·중급·상급 (보정 %p와 보유 장수). 보유 0장 카드는 고를 수 없다.
-		local us = gear:ParseUScrolls(gear.UScrollData)
-		if self._T.tier > 0 and (us[self._T.tier] or 0) < 1 then self._T.tier = 0 end
-		local maxed = lv >= self.MaxLevel
-		for tier = 0, 3 do
-			local card = self:Get("/Card" .. tostring(tier))
-			local cardIcon = self:Get("/Card" .. tostring(tier) .. "/Icon")
-			if tier == 0 then
-				self:SetText("/Card0/Name", "주문서 없음")
-				self:SetText("/Card0/Count", "기본 확률")
-			else
-				if isvalid(cardIcon) then cardIcon.SpriteGUIRendererComponent.ImageRUID = DataRef(self.ScrollIconRUID) end
-				local n = us[tier] or 0
-				self:SetText("/Card" .. tostring(tier) .. "/Name", self._T.tierNames[tier] or "")
-				local countText = "+" .. self:Num(gear:ScrollBonus(tier)) .. "%p · " .. tostring(n) .. "장"
-				if n < 1 then countText = "<color=#D94545>" .. countText .. "</color>" end
-				self:SetText("/Card" .. tostring(tier) .. "/Count", countText)
-			end
-			local selected = tier == self._T.tier
-			_UIButtonLogic:SetSelected(card, selected)
-			_UIButtonLogic:SetDisabled(card, busy or maxed or (tier > 0 and (us[tier] or 0) < 1))
-			local nameText = self:Get("/Card" .. tostring(tier) .. "/Name")
-			if isvalid(nameText) then
-				if selected then nameText.TextGUIRendererComponent.FontColor = self.SelectedTextColor else nameText.TextGUIRendererComponent.FontColor = self.NormalTextColor end
-			end
-		end
-		-- 강화 비용 (금색 메소) · 보유
-		local cost = gear:ScrollCost(lv)
-		local gold = gear.GoldMeso
-		local enough = gold >= cost
-		local costColor = "#242B36"
-		if not enough then costColor = "#D94545" end
-		if maxed then
-			self:SetText("/Cost/Amount", "-")
 		else
-			self:SetText("/Cost/Amount", "<color=" .. costColor .. ">" .. self:Comma(cost) .. "</color>")
+			local errs = { err_lobby = "로비에서만 바꿀 수 있습니다", err_job = "<color=#D94545>직업이 맞지 않습니다</color>", err_arg = "잘못된 요청입니다" }
+			self._T.msg = errs[code] or ("요청 실패 (" .. tostring(code) .. ")")
 		end
-		self:SetText("/Have", "보유  <color=" .. costColor .. ">" .. self:Comma(gold) .. "</color>")
-		-- 최종 성공 확률 = 기본 + 주문서 보정 + 실패 누적
-		local base = gear:SlotBaseRate(lv)
-		local plus = gear:ScrollBonus(self._T.tier)
-		local rate = gear:ScrollFinalRate(lv, self._T.tier, bonus)
-		local msg = ""
-		if maxed then
-			self:SetText("/Rate", "최대 단계")
-			self:SetText("/RateDetail", "")
-			self:SetText("/RateBonus", "")
-		else
-			self:SetText("/Rate", self:Num(rate) .. "%")
-			local detail = "기본 " .. self:Num(base) .. "%"
-			if plus > 0 then detail = detail .. "  +  주문서 <color=#347F24>" .. self:Num(plus) .. "%p</color>" end
-			if bonus > 0 then detail = detail .. "  +  누적 " .. self:Num(bonus) .. "%p" end
-			self:SetText("/RateDetail", detail)
-			self:SetText("/RateBonus", "실패하면 추가 성공 확률이 쌓입니다 (지금 +" .. self:Num(bonus) .. "%p)")
-			if not enough then msg = "<color=#D94545>금색 메소가 부족합니다</color>" end
-		end
-		if self._T.msg ~= nil and self._T.msg ~= "" then msg = self._T.msg end
-		self:SetText("/Msg", msg)
-		_UIButtonLogic:SetDisabled(self:Get("/Upgrade"), busy or maxed or not enough or (self._T.tier > 0 and (us[self._T.tier] or 0) < 1))
+		log("[VRF] slot ui equip result " .. tostring(code) .. " " .. result)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -465,25 +615,6 @@ script SlotUILogic extends Logic
 			str = string.sub(str, 1, string.len(str) - 3)
 		end
 		return str .. out
-	end
-
-	@ExecSpace("ClientOnly")
-	method void Upgrade()
-		-- 강화하기: 결과가 돌아올 때까지 다시 누를 수 없다.
-		local gear = self:GetGear()
-		if gear == nil or not gear.GearLoaded or self._T.busy > 0 then return end
-		-- 클라이언트 사전 검사(단계·금색 메소·주문서). 서버(PlayerGear.DoScroll)가 다시 검증한다.
-		local slot = self._T.slot
-		local lv = self:CellOf(gear, self._T.slotNo, slot).lv
-		if lv >= self.MaxLevel then return end
-		if gear.GoldMeso < gear:ScrollCost(lv) then return end
-		if self._T.tier > 0 and (gear:ParseUScrolls(gear.UScrollData)[self._T.tier] or 0) < 1 then return end
-		self._T.busy = self.BusyTimeout
-		self._T.msg = ""
-		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
-		gear:RequestScroll(self._T.slotNo, slot, self._T.tier)
-		self:Refresh()
-		log("[VRF] slot ui request s" .. tostring(self._T.slotNo) .. " " .. slot .. " tier=" .. tostring(self._T.tier) .. " cost=" .. tostring(gear:ScrollCost(lv)) .. " gold=" .. tostring(gear.GoldMeso))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -514,14 +645,16 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method boolean CanUpgradeAny()
-		-- 성장 탭 알림: 편성 칸 1~3 중 금색 메소로 지금 강화할 수 있는 부위가 있는지 (최대 단계 제외).
+		-- 성장 탭 알림(2026-12-01): 합성할 수 있는 장비 묶음(장착 중 아닌 같은 부위·단계 3개)이 있으면 true.
 		local gear = self:GetGear()
-		if gear == nil or not gear.GearLoaded or self._T.slots == nil then return false end
-		local gearAll = gear:ParseGear(gear.GearData)
-		for no = 1, self.PartySlots do
-			for _, id in ipairs(self._T.slots) do
-				local c = (gearAll[no] or {})[id] or { lv = 0 }
-				if c.lv < self.MaxLevel and gear.GoldMeso >= gear:ScrollCost(c.lv) then return true end
+		if gear == nil or not gear.GearLoaded then return false end
+		local where = self:EquipWhere(gear)
+		local cnt = {}
+		for id, it in pairs(gear:ParseInv(gear.InvData)) do
+			if where[id] == nil and it.tier < 22 then
+				local k = it.part .. tostring(it.tier)
+				cnt[k] = (cnt[k] or 0) + 1
+				if cnt[k] >= 3 then return true end
 			end
 		end
 		return false
@@ -542,28 +675,16 @@ script SlotUILogic extends Logic
 			self._T.busy = 0
 			local result = gear.GearResult or ""
 			local head = string.sub(result, 1, 4)
-			if head == "cube" or head == "pend" or head == "choo" or head == "buy:" or result == "buy" then
+			if head == "cube" or head == "pend" or head == "choo" or head == "buy:" or head == "buyg" or result == "buy" then
 				-- 잠재능력 결과 (큐브·대기·선택·구매)
 				self:HandlePotResult(gear, gear.GearMsg, result)
-			else
-				self._T.msg = ""
-				if gear.GearMsg == "ok" and string.sub(result, 1, 7) == "scroll:" then
-					local f = gear:Split(result, ":")
-					self:PlayFx(f[5] == "1")
-				elseif gear.GearMsg == "err_lobby" then
-					self._T.msg = "로비에서만 강화할 수 있습니다"
-				elseif gear.GearMsg == "err_scroll" then
-					self._T.msg = "주문서가 부족합니다"
-				elseif gear.GearMsg == "err_meso" then
-					self._T.msg = "금색 메소가 부족합니다"
-				elseif gear.GearMsg == "err_max" then
-					self._T.msg = "최대 단계입니다"
-				end
+			elseif string.sub(result, 1, 6) == "eequip" or string.sub(result, 1, 7) == "eautoeq" then
+				self:HandleEquipResult(gear, gear.GearMsg, result)
 			end
 			self:Refresh()
 		end
-		-- 금색 메소·공용 주문서 보유가 바뀌면(불러오기 완료 등) 비용·버튼 상태를 다시 그린다
-		local walletSig = tostring(gear.GoldMeso) .. "|" .. gear.UScrollData
+		-- 보유·장착이 바뀌면(뽑기·합성·불러오기 완료 등) 다시 그린다
+		local walletSig = gear.InvData .. "|" .. gear.EquipData
 		if walletSig ~= self._T.walletSig then
 			self._T.walletSig = walletSig
 			self:Refresh()
@@ -626,20 +747,20 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ApplyMode()
-		-- 모드별로 보이는 위젯을 켜고 끈다. 잠재능력 모드에서는 주문서 전용 위젯을 숨기고 Pot 묶음을 켠다.
+		-- 모드별로 보이는 위젯을 켜고 끈다: [장비] = Equip 묶음·메시지, [잠재능력] = Pot 묶음·큐브 사용 버튼.
 		local pot = self._T.mode == "pot"
-		local scrollOnly = { "/CardLabel", "/Card0", "/Card1", "/Card2", "/Card3", "/CostLabel", "/Cost", "/Have", "/RateTitle", "/Rate", "/RateDetail", "/RateBonus", "/SetHead", "/Div2", "/Msg" }
-		for _, path in ipairs(scrollOnly) do
-			local e = self:Get(path)
-			if isvalid(e) then e:SetEnable(not pot) end
-		end
+		local equip = self:Get("/Equip")
+		if isvalid(equip) then equip:SetEnable(not pot) end
+		local msgE = self:Get("/Msg")
+		if isvalid(msgE) then msgE:SetEnable(not pot) end
 		local potRoot = self:Get("/Pot")
 		if isvalid(potRoot) then potRoot:SetEnable(pot) end
 		local upgrade = self:Get("/Upgrade")
 		if isvalid(upgrade) then
-			upgrade:SetEnable(true)
-			if pot then upgrade.TextGUIRendererComponent.Text = "큐브 사용" else upgrade.TextGUIRendererComponent.Text = "강화하기" end
+			upgrade:SetEnable(pot)
+			if pot then upgrade.TextGUIRendererComponent.Text = "큐브 사용" end
 		end
+		self._T.gridSig = ""
 		if not pot then
 			self._T.glow = 0
 			self:SetGlowAlpha(0)
@@ -729,7 +850,9 @@ script SlotUILogic extends Logic
 	method string LineText(Component gear, string part, table line, boolean locked)
 		-- 잠재 줄 한 개: "[에픽] 공격력 +6%" (줄 등급은 등급 색), 잠긴 줄은 앞에 [잠금].
 		if line == nil then return "" end
-		local text = self:GradeTagShort(gear, line.g) .. " " .. gear:LineLabel(part, line.id, line.g)
+		-- 줄 수치는 장착 장비 단계 보너스를 곱한 값(PotMul)으로 보여 준다
+		local mul = gear:PotMul(gear:EquippedTier(self._T.slotNo, part))
+		local text = self:GradeTagShort(gear, line.g) .. " " .. gear:LineLabelMul(part, line.id, line.g, mul)
 		if locked then text = "<color=#5C6675>[잠금]</color> " .. text end
 		return text
 	end
@@ -783,7 +906,12 @@ script SlotUILogic extends Logic
 		local pendInfo = nil
 		if pend ~= nil then pendInfo = gear:CubeInfo(pend.kind) end
 		-- 등급
-		self:SetText("/Pot/Grade", "잠재능력  " .. self:GradeTag(gear, cell.grade))
+		-- 장비 단계 보너스: 잠재 줄 값 × (1 + 0.025 × (단계 − 1))
+		local eqTier = gear:EquippedTier(slotNo, slot)
+		local bonusPct = (gear:PotMul(eqTier) - 1) * 100
+		local gradeText = "잠재능력  " .. self:GradeTag(gear, cell.grade)
+		if bonusPct > 0 then gradeText = gradeText .. "  <size=22><color=#347F24>+" .. gear:NumStr(bonusPct) .. "%</color></size>" end
+		self:SetText("/Pot/Grade", gradeText)
 		-- 확률·천장
 		local rate = ""
 		if info ~= nil then
@@ -883,8 +1011,19 @@ script SlotUILogic extends Logic
 				_UIButtonLogic:SetDisabled(buy, busy or dia < price)
 			end
 		end
+		-- 금색 메소 구매 버튼 (가격 0이면 숨김). 보유 다이아 글자는 버튼 상태로 대신해 끈다
+		local goldPrice = 0
+		if info ~= nil then goldPrice = gear:CubeGoldPrice(info.kind) end
+		local buyGold = self:Get("/Pot/BuyGold")
+		if isvalid(buyGold) then
+			buyGold:SetEnable(goldPrice > 0)
+			if goldPrice > 0 then
+				buyGold.TextGUIRendererComponent.Text = "메소 " .. self:Comma(goldPrice)
+				_UIButtonLogic:SetDisabled(buyGold, busy or gear.GoldMeso < goldPrice)
+			end
+		end
 		if isvalid(diaText) then
-			diaText:SetEnable(price > 0)
+			diaText:SetEnable(false)
 			local dc = "#5C6675"
 			if dia < price then dc = "#D94545" end
 			diaText.TextGUIRendererComponent.Text = "보유 다이아 <color=" .. dc .. ">" .. tostring(dia) .. "</color>"
@@ -921,8 +1060,12 @@ script SlotUILogic extends Logic
 		local who = self._T.partyNames[slotNo] or ""
 		local head = who
 		if head == "" then head = tostring(slotNo) end
-		local text = head .. " · " .. (self._T.slotName[slot] or "") .. "\n"
-		text = text .. "주문서 +" .. tostring(cell.lv) .. " · 장비 " .. (self._T.statName[slot] or "") .. " +" .. self:Num(self.StatStep * cell.lv) .. "%\n"
+		local text = head .. " · " .. (self._T.slotName[slot] or "")
+		if eqTier > 0 then
+			text = text .. " · 장비 " .. tostring(eqTier) .. "단계\n"
+		else
+			text = text .. " · <color=#A7AEB6>장비 없음</color>\n"
+		end
 		local sum = gear:PotSum(gear.GearData, slotNo)
 		local parts = {}
 		for _, id in ipairs(self._T.potOrder) do
@@ -930,7 +1073,7 @@ script SlotUILogic extends Logic
 			if v ~= nil and v ~= 0 then
 				local label = self._T.potLabel[id] or id
 				local a, b = string.find(label, "{v}", 1, true)
-				if a ~= nil then label = string.sub(label, 1, a - 1) .. gear:NumStr(v) .. string.sub(label, b + 1) end
+				if a ~= nil then label = string.sub(label, 1, a - 1) .. _EquipUILogic:Num(v) .. string.sub(label, b + 1) end
 				table.insert(parts, label)
 			end
 		end
@@ -993,6 +1136,19 @@ script SlotUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void BuyGold()
+		-- 고른 큐브 1개를 금색 메소로 구매 (서버가 가격·보유 검사).
+		local gear = self:GetGear()
+		if gear == nil or not gear.GearLoaded or self._T.busy > 0 then return end
+		if gear:CubeGoldPrice(self._T.cube) <= 0 then return end
+		self._T.busy = self.BusyTimeout
+		self._T.potMsg = ""
+		gear:RequestBuyCubeGold(self._T.cube, 1)
+		self:Refresh()
+		log("[VRF] slot ui buy gold kind=" .. self._T.cube)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void HandlePotResult(Component gear, string code, string result)
 		-- 서버 결과 → 한국어 메시지와 등급 상승 강조.
 		local f = gear:Split(result, ":")
@@ -1023,7 +1179,7 @@ script SlotUILogic extends Logic
 				else
 					self:SetPotMsg("새 옵션을 적용했습니다", "")
 				end
-			elseif f[1] == "buy" then
+			elseif f[1] == "buy" or f[1] == "buyg" then
 				local info = gear:CubeInfo(f[2] or "")
 				local name = "큐브"
 				if info ~= nil then name = info.name end
@@ -1042,6 +1198,7 @@ script SlotUILogic extends Logic
 				err_nopend = "선택할 새 옵션이 없습니다",
 				err_buy = "구매할 수 없는 큐브입니다",
 				err_dia = "다이아가 부족합니다",
+				err_meso = "금색 메소가 부족합니다",
 			}
 			self:SetPotMsg(errs[code] or ("요청 실패 (" .. tostring(code) .. ")"), "#D94545")
 		end

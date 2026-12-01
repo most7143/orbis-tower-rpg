@@ -3,6 +3,7 @@ script PlayerGear extends Component
 
 	-- 편성 칸 장비 계정 데이터: 칸(1~3) × 부위(5) = 15칸의 주문서 단계·잠재능력, 주문서·큐브 보유. (저장 키 OrbisGearV1)
 	-- 금색 메소(gm, 슬롯 강화 비용)와 공용 주문서(us, 하급·중급·상급 확률 보정)도 여기 저장한다. 옛 부위별 주문서(sc)는 처음 1회 공용으로 합산(usm).
+	-- 장비 뽑기·합성(2026-12-01): 보유 장비(직업·부위·단계), 칸×부위 장착, 뽑기 레벨·경험치를 같은 키에 저장(ei/ee/gl/gx/en/emig). 슬롯 강화(주문서)는 사용처를 없앴고 잠재능력만 남는다.
 	-- 처음 1회 옛 계정 공용 슬롯(OrbisSlot, 읽기만)을 세 칸 모두에 복사한다. 5-B: 주문서 강화 요청(RequestScroll)과 판 주문서 저장(AddScrolls·Flush). 5-D: 큐브 사용·대기 선택·다이아 구매(RequestCube / RequestCubeChoose / RequestBuyCube), 첫 클리어·별 상자 큐브 소급(CheckCubeRewards).
 	property string GearKey = "OrbisGearV1"
 	property string OldSlotKey = "OrbisSlot"
@@ -39,6 +40,20 @@ script PlayerGear extends Component
 	-- 마지막 결과 상세
 	@Sync
 	property string GearResult = ""
+	-- 장비 뽑기·합성: 보유 장비 "번호:직업번호:부위번호:단계,..." (직업번호 0=공용 1~5=EquipJobs 순서, 부위번호 1~5=부위 순서)
+	@Sync
+	property string InvData = ""
+	-- 장착 "칸/부위:번호,..." (번호 0 = 비어 있음은 적지 않음)
+	@Sync
+	property string EquipData = ""
+	-- 장비 뽑기 레벨·경험치
+	@Sync
+	property integer GachaLv = 1
+	@Sync
+	property integer GachaExp = 0
+	-- 보유 주문서 → 장비 뽑기 경험치 1회 전환 결과 "하급:중급:상급:경험치:이전레벨:새레벨" (이번 접속에서 전환했을 때만, 토스트용)
+	@Sync
+	property string ScrollConvNote = ""
 
 	@HideFromInspector
 	property boolean GearDirty = false
@@ -75,6 +90,7 @@ script PlayerGear extends Component
 		if self.RewardTimer <= 0 then
 			self.RewardTimer = 1
 			self:CheckCubeRewards()
+			self:CheckEquip()
 		end
 	end
 
@@ -233,6 +249,38 @@ script PlayerGear extends Component
 		else
 			log_warning("[VRF] gear GearCostTable missing")
 		end
+		-- 장비 뽑기·합성 표
+		self._T.eitems = {}
+		local eiRows = 0
+		local ei = _DataService:GetTable("EquipItemTable")
+		if ei ~= nil then
+			for i = 1, ei:GetRowCount() do
+				local k = ei:GetCell(i, "Key")
+				if k ~= nil and k ~= "" then
+					self._T.eitems[k] = { name = ei:GetCell(i, "Name") or k, ruid = ei:GetCell(i, "IconRUID") or "", col = math.floor(tonumber(ei:GetCell(i, "AtlasCol")) or 0), row = math.floor(tonumber(ei:GetCell(i, "AtlasRow")) or 0), req = math.floor(tonumber(ei:GetCell(i, "ReqLevel")) or 0) }
+					eiRows = eiRows + 1
+				end
+			end
+		else
+			log_warning("[VRF] gear EquipItemTable missing")
+		end
+		self._T.egacha = {}
+		local egRows = 0
+		local eg = _DataService:GetTable("EquipGachaTable")
+		if eg ~= nil then
+			for i = 1, eg:GetRowCount() do
+				local lv = math.floor(tonumber(eg:GetCell(i, "Level")) or 0)
+				if lv > 0 then
+					local w = {}
+					for t = 1, 12 do w[t] = tonumber(eg:GetCell(i, "W" .. tostring(t))) or 0 end
+					self._T.egacha[lv] = { need = math.floor(tonumber(eg:GetCell(i, "NeedExp")) or 0), guar = math.floor(tonumber(eg:GetCell(i, "GuaranteeTier")) or 1), w = w }
+					egRows = egRows + 1
+				end
+			end
+		else
+			log_warning("[VRF] gear EquipGachaTable missing")
+		end
+		log("[VRF] equip tables items=" .. tostring(eiRows) .. " gacha=" .. tostring(egRows))
 		local gradeRows = 0
 		for _, _g in pairs(self._T.grades) do gradeRows = gradeRows + 1 end
 		log("[VRF] gear tables parts=" .. table.concat(self._T.parts, ",") .. " grade=" .. tostring(gradeRows) .. " cube=" .. tostring(#self._T.cubes) .. " pot=" .. tostring(potRows) .. " cfg=" .. tostring(cfgRows) .. " cost=" .. tostring(costRows))
@@ -419,14 +467,148 @@ script PlayerGear extends Component
 	end
 
 	method table PotSum(string gearData, integer slotNo)
-		-- 그 칸 5부위 잠재능력 합계 { [효과] = 합 } (GearData 문자열 기준, 양쪽 공용).
+		-- 그 칸 5부위 잠재능력 합계 { [효과] = 합 } (GearData 문자열 기준, 양쪽 공용). 줄 값 × 장비 단계 보너스(PotMul, 장착 장비 단계).
 		local out = {}
 		local slot = self:ParseGear(gearData)[slotNo] or {}
 		for part, rec in pairs(slot) do
+			local mul = self:PotMul(self:EquippedTier(slotNo, part))
 			for _, l in ipairs(rec.lines) do
-				local v = self:LineValue(part, l.id, l.g)
+				local v = self:LineValue(part, l.id, l.g) * mul
 				if v ~= 0 then out[l.id] = (out[l.id] or 0) + v end
 			end
+		end
+		return out
+	end
+
+	-- ───────────────────────── 장비 뽑기·합성 (양쪽 공용 계산) ─────────────────────────
+
+	method table EquipJobs()
+		-- 직업 전용 장비의 직업 순서 (InvData 직업번호 1~5).
+		return { "Hero", "Bowmaster", "NightLord", "Bishop", "Viper" }
+	end
+
+	method integer JobCode(string job)
+		-- 직업 → 번호 (공용 Any = 0, 모르는 직업 = -1).
+		if job == "Any" then return 0 end
+		for i, j in ipairs(self:EquipJobs()) do if j == job then return i end end
+		return -1
+	end
+
+	method integer PartCode(string part)
+		-- 부위 → 번호 (부위 순서 1~5, 모르면 0).
+		for i, p in ipairs(self:Parts()) do if p == part then return i end end
+		return 0
+	end
+
+	method number PotMul(integer tier)
+		-- 잠재 줄 값 배율 = 1 + EquipPotStep × (장비 단계 − 1). 장비 없음(0)은 1.
+		if tier == nil or tier < 1 then return 1 end
+		return 1 + self:Cfg("EquipPotStep", 0.025) * (tier - 1)
+	end
+
+	method number EquivLevel(integer tier)
+		-- 장비 단계 → 같은 효과의 옛 슬롯 강화 단계(소수) = 최고 단계 × (단계 / 22)^1.15. 최고 단계 장비 = 옛 최고 단계와 같은 값.
+		if tier == nil or tier < 1 then return 0 end
+		local maxT = math.max(1, self:Cfg("EquipMaxTier", 22))
+		local maxLv = self:Cfg("ScrollMaxLevel", 30)
+		local v = maxLv * ((math.min(tier, maxT) / maxT) ^ self:Cfg("EquipStatPow", 1.15))
+		return math.floor(v * 100 + 0.5) / 100
+	end
+
+	method integer GradeOfTier(integer tier)
+		-- 단계 → 등급 0 일반(1~5) / 1 레어(6~10) / 2 에픽(11~15) / 3 유니크(16~19) / 4 레전더리(20~22).
+		if tier >= 20 then return 4 end
+		if tier >= 16 then return 3 end
+		if tier >= 11 then return 2 end
+		if tier >= 6 then return 1 end
+		return 0
+	end
+
+	method any ItemInfo(string job, string part, integer tier)
+		-- EquipItemTable 행 { name, ruid, col, row, req } (없으면 nil).
+		self:EnsureTables()
+		return self._T.eitems[job .. "_" .. part .. "_" .. tostring(tier)]
+	end
+
+	method table ParseInv(string data)
+		-- InvData → { [번호] = { id, job, part, tier } } (캐시: 같은 문자열이면 다시 자르지 않는다).
+		if self._T.invCacheKey == data and self._T.invCache ~= nil then return self._T.invCache end
+		local out = {}
+		local jobs = self:EquipJobs()
+		local parts = self:Parts()
+		for _, entry in ipairs(self:Split(data, ",")) do
+			local f = self:Split(entry, ":")
+			if #f >= 4 then
+				local id = self:ToInt(f[1])
+				local jc = self:ToInt(f[2])
+				local job = "Any"
+				if jc >= 1 then job = jobs[jc] or "Any" end
+				local part = parts[self:ToInt(f[3])]
+				if id > 0 and part ~= nil then out[id] = { id = id, job = job, part = part, tier = math.max(1, self:ToInt(f[4])) } end
+			end
+		end
+		self._T.invCacheKey = data
+		self._T.invCache = out
+		return out
+	end
+
+	method table ParseEquip(string data)
+		-- EquipData → { [칸] = { [부위] = 번호 } }.
+		if self._T.eqCacheKey == data and self._T.eqCache ~= nil then return self._T.eqCache end
+		local out = {}
+		for _, entry in ipairs(self:Split(data, ",")) do
+			local f = self:Split(entry, ":")
+			local k = nil
+			if #f >= 2 then k = self:ParseKey(f[1]) end
+			if k ~= nil then
+				if out[k.no] == nil then out[k.no] = {} end
+				out[k.no][k.part] = self:ToInt(f[2])
+			end
+		end
+		self._T.eqCacheKey = data
+		self._T.eqCache = out
+		return out
+	end
+
+	method any EquippedItem(integer slotNo, string part)
+		-- 동기화 문자열 기준 그 칸·부위 장착 장비 { id, job, part, tier } (없으면 nil). 양쪽 공용.
+		local id = (self:ParseEquip(self.EquipData)[slotNo] or {})[part] or 0
+		if id <= 0 then return nil end
+		return self:ParseInv(self.InvData)[id]
+	end
+
+	method integer EquippedTier(integer slotNo, string part)
+		-- 그 칸·부위 장착 장비 단계 (없으면 0).
+		local it = self:EquippedItem(slotNo, part)
+		if it == nil then return 0 end
+		return it.tier
+	end
+
+	method integer GachaNeed(integer lv)
+		-- 그 뽑기 레벨에서 다음 레벨까지 필요 경험치 (최고 레벨 = 0).
+		self:EnsureTables()
+		local row = self._T.egacha[lv]
+		if row == nil or lv >= math.floor(self:Cfg("EquipGachaMaxLevel", 10)) then return 0 end
+		return row.need
+	end
+
+	method integer GachaGuar(integer lv)
+		-- 그 레벨 10회 보장 단계.
+		self:EnsureTables()
+		local row = self._T.egacha[lv]
+		if row == nil then return 1 end
+		return row.guar
+	end
+
+	method table GachaRates(integer lv)
+		-- 그 레벨의 단계별 확률(%) { [단계] = % } (가중치 합으로 나눔).
+		self:EnsureTables()
+		local row = self._T.egacha[lv] or self._T.egacha[1] or { w = {} }
+		local total = 0
+		for t = 1, 12 do total = total + (row.w[t] or 0) end
+		local out = {}
+		for t = 1, 12 do
+			if total > 0 then out[t] = (row.w[t] or 0) * 100 / total else out[t] = 0 end
 		end
 		return out
 	end
@@ -593,6 +775,15 @@ script PlayerGear extends Component
 		self._T.gold = 0
 		self._T.us = { 0, 0, 0 }
 		self._T.usm = false
+		self._T.usx = false
+		-- 장비 뽑기·합성
+		self._T.einv = {}
+		self._T.eeq = {}
+		self._T.enext = 1
+		self._T.glv = 1
+		self._T.gexp = 0
+		self._T.emig = false
+		self._T.unknownInv = {}
 	end
 
 	@ExecSpace("ServerOnly")
@@ -664,6 +855,11 @@ script PlayerGear extends Component
 		end
 		if not self._T.usm then
 			self:MigrateScrolls()
+			needSave = true
+		end
+		-- 2026-12-01: 남은 공용 주문서를 장비 뽑기 경험치로 1회 전환(하급 1 · 중급 3 · 상급 10, GearConfig ScrollConvExp1~3)
+		if not self._T.usx then
+			self:ConvertScrolls()
 			needSave = true
 		end
 		self:FillMissing()
@@ -753,7 +949,8 @@ script PlayerGear extends Component
 			if eq ~= nil then
 				local k = string.sub(part, 1, eq - 1)
 				local v = string.sub(part, eq + 1)
-				if k == "v" or k == "mig" or k == "gift" or k == "cube" or k == "sc" or k == "bf" or k == "bs" or k == "g" or k == "p" or k == "gm" or k == "us" or k == "usm" then
+				if k == "v" or k == "mig" or k == "gift" or k == "cube" or k == "sc" or k == "bf" or k == "bs" or k == "g" or k == "p" or k == "gm" or k == "us" or k == "usm"
+					or k == "ei" or k == "ee" or k == "gl" or k == "gx" or k == "en" or k == "emig" or k == "usx" then
 					kv[k] = v
 				elseif k ~= "" then
 					if self._T.extra[k] == nil then table.insert(self._T.extraKeys, k) end
@@ -764,6 +961,7 @@ script PlayerGear extends Component
 		self._T.mig = self:ToInt(kv["mig"]) == 1
 		self._T.gift = self:ToInt(kv["gift"]) == 1
 		self._T.usm = self:ToInt(kv["usm"]) == 1
+		self._T.usx = self:ToInt(kv["usx"]) == 1
 		self._T.gold = self:ToInt(kv["gm"])
 		self._T.us = self:ParseUScrolls(kv["us"] or "")
 		for _, entry in ipairs(self:Split(kv["cube"] or "", ",")) do
@@ -814,6 +1012,34 @@ script PlayerGear extends Component
 				table.insert(self._T.unknownPend, entry)
 			end
 		end
+		-- 장비 뽑기·합성: 보유 "번호:직업:부위:단계,...", 장착 "칸/부위:번호,...", 뽑기 레벨·경험치, 다음 번호, 이전 표시
+		local maxT = math.floor(self:Cfg("EquipMaxTier", 22))
+		for _, entry in ipairs(self:Split(kv["ei"] or "", ",")) do
+			local f = self:Split(entry, ":")
+			local id = 0
+			if #f >= 4 then id = self:ToInt(f[1]) end
+			if id > 0 and self._T.partSet[f[3]] and self:JobCode(f[2]) >= 0 then
+				self._T.einv[id] = { id = id, job = f[2], part = f[3], tier = math.max(1, math.min(maxT, self:ToInt(f[4]))) }
+				if id >= self._T.enext then self._T.enext = id + 1 end
+			elseif entry ~= "" then
+				table.insert(self._T.unknownInv, entry)
+			end
+		end
+		for _, entry in ipairs(self:Split(kv["ee"] or "", ",")) do
+			local f = self:Split(entry, ":")
+			local k = nil
+			if #f >= 2 then k = self:ParseKey(f[1]) end
+			local id = 0
+			if k ~= nil then id = self:ToInt(f[2]) end
+			if k ~= nil and k.no >= 1 and k.no <= slots and self._T.partSet[k.part] and self._T.einv[id] ~= nil and self._T.einv[id].part == k.part then
+				if self._T.eeq[k.no] == nil then self._T.eeq[k.no] = {} end
+				self._T.eeq[k.no][k.part] = id
+			end
+		end
+		self._T.enext = math.max(self._T.enext, self:ToInt(kv["en"]))
+		self._T.glv = math.max(1, math.min(math.floor(self:Cfg("EquipGachaMaxLevel", 10)), self:ToInt(kv["gl"])))
+		self._T.gexp = self:ToInt(kv["gx"])
+		self._T.emig = self:ToInt(kv["emig"]) == 1
 		self._T.decoding = false
 	end
 
@@ -917,6 +1143,13 @@ script PlayerGear extends Component
 		table.insert(parts, "gm=" .. tostring(math.floor(self._T.gold or 0)))
 		table.insert(parts, "us=" .. self:EncodeUScrolls())
 		if self._T.usm == true then table.insert(parts, "usm=1") end
+		table.insert(parts, "ei=" .. self:EncodeInv(true, false))
+		table.insert(parts, "ee=" .. self:EncodeEquip())
+		table.insert(parts, "gl=" .. tostring(math.floor(self._T.glv or 1)))
+		table.insert(parts, "gx=" .. tostring(math.floor(self._T.gexp or 0)))
+		table.insert(parts, "en=" .. tostring(math.floor(self._T.enext or 1)))
+		if self._T.emig == true then table.insert(parts, "emig=1") end
+		if self._T.usx == true then table.insert(parts, "usx=1") end
 		for _, k in ipairs(self._T.extraKeys or {}) do
 			table.insert(parts, k .. "=" .. tostring(self._T.extra[k]))
 		end
@@ -932,6 +1165,56 @@ script PlayerGear extends Component
 		self.PendData = self:EncodePend(false)
 		self.GoldMeso = math.floor(self._T.gold or 0)
 		self.UScrollData = self:EncodeUScrolls()
+		self:SyncEquip()
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SortedInvIds()
+		-- 보유 장비 번호 오름차순.
+		local ids = {}
+		for id, _ in pairs(self._T.einv or {}) do table.insert(ids, id) end
+		table.sort(ids)
+		return ids
+	end
+
+	@ExecSpace("ServerOnly")
+	method string EncodeInv(boolean withUnknown, boolean compact)
+		-- 보유 장비. 저장용 "번호:직업:부위:단계"(+모르는 원문), 동기화용 compact "번호:직업번호:부위번호:단계".
+		local parts = {}
+		for _, id in ipairs(self:SortedInvIds()) do
+			local it = self._T.einv[id]
+			if compact then
+				table.insert(parts, tostring(id) .. ":" .. tostring(self:JobCode(it.job)) .. ":" .. tostring(self:PartCode(it.part)) .. ":" .. tostring(math.floor(it.tier)))
+			else
+				table.insert(parts, tostring(id) .. ":" .. it.job .. ":" .. it.part .. ":" .. tostring(math.floor(it.tier)))
+			end
+		end
+		if withUnknown then
+			for _, e in ipairs(self._T.unknownInv or {}) do table.insert(parts, e) end
+		end
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
+	method string EncodeEquip()
+		-- 장착 "칸/부위:번호,..." (칸·부위 순서, 빈 칸 생략).
+		local parts = {}
+		for no = 1, self:SlotCount() do
+			for _, part in ipairs(self._T.parts or {}) do
+				local id = ((self._T.eeq or {})[no] or {})[part] or 0
+				if id > 0 then table.insert(parts, tostring(no) .. "/" .. part .. ":" .. tostring(id)) end
+			end
+		end
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncEquip()
+		-- 장비 Sync 문자열·뽑기 레벨을 다시 쓴다.
+		self.InvData = self:EncodeInv(false, true)
+		self.EquipData = self:EncodeEquip()
+		self.GachaLv = math.floor(self._T.glv or 1)
+		self.GachaExp = math.floor(self._T.gexp or 0)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -980,8 +1263,8 @@ script PlayerGear extends Component
 		-- 확률 = min(100, 기본 확률 + 주문서 보정 + 실패 누적 추가 확률). 성공 +1단계·추가확률 0, 실패 시 추가확률 누적.
 		if senderUserId ~= self.Entity.PlayerComponent.UserId or not self.GearLoaded then return end
 		-- 계정 레벨 해금(UnlockTable Slot) 전에는 막는다.
-		if not _UnlockRules:IsOpen(self.Entity, "Slot") then self:Reply("err_locked", "scroll") return end
-		self:DoScroll(slotNo, part, tier)
+		-- 2026-12-01 장비 뽑기·합성으로 대체: 주문서 강화 요청은 더 이상 처리하지 않는다(DoScroll·표는 되돌리기용으로 남김).
+		self:Reply("err_removed", "scroll")
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1124,15 +1407,522 @@ script PlayerGear extends Component
 		return self:Reply("ok", "buy:" .. kind .. ":" .. tostring(n))
 	end
 
+	-- ───────────────────────── 장비 뽑기·합성·장착 (2026-12-01) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void ConvertScrolls()
+		-- 처음 1회: 공용 주문서 보유(하급·중급·상급)를 장비 뽑기 경험치로 바꾸고 보유를 0으로. usx=1 로 다시 하지 않는다.
+		local us = self._T.us or { 0, 0, 0 }
+		local n1 = math.floor(us[1] or 0)
+		local n2 = math.floor(us[2] or 0)
+		local n3 = math.floor(us[3] or 0)
+		local exp = n1 * math.floor(self:Cfg("ScrollConvExp1", 1)) + n2 * math.floor(self:Cfg("ScrollConvExp2", 3)) + n3 * math.floor(self:Cfg("ScrollConvExp3", 10))
+		local lv0 = self._T.glv or 1
+		self:AddGachaExp(exp)
+		self._T.us = { 0, 0, 0 }
+		self._T.usx = true
+		if exp > 0 then self.ScrollConvNote = tostring(n1) .. ":" .. tostring(n2) .. ":" .. tostring(n3) .. ":" .. tostring(exp) .. ":" .. tostring(lv0) .. ":" .. tostring(self._T.glv) end
+		log("[VRF] equip scroll convert low=" .. tostring(n1) .. " mid=" .. tostring(n2) .. " high=" .. tostring(n3) .. " exp+" .. tostring(exp) .. " lv=" .. tostring(lv0) .. "->" .. tostring(self._T.glv) .. " gx=" .. tostring(self._T.gexp))
+	end
+
+	method integer CubeGoldPrice(string kind)
+		-- 큐브 금색 메소 가격 (GearConfig CubeGold+종류, 0 = 금색 메소로 살 수 없음).
+		return math.max(0, math.floor(self:Cfg("CubeGold" .. kind, 0)))
+	end
+
+	method string LineLabelMul(string part, string id, integer g, number mul)
+		-- 장비 단계 보너스(mul)를 곱한 줄 글자 "공격력 +4.1%" (소수 한 자리).
+		self:EnsureTables()
+		local label = id .. " {v}"
+		for _, row in ipairs(self._T.pot[part] or {}) do
+			if row.id == id then label = row.label end
+		end
+		local v = math.floor(self:LineValue(part, id, g) * (mul or 1) * 10 + 0.5) / 10
+		local vs = tostring(v)
+		if v == math.floor(v) then vs = tostring(math.floor(v)) end
+		local a, b = string.find(label, "{v}", 1, true)
+		if a == nil then return label end
+		return string.sub(label, 1, a - 1) .. vs .. string.sub(label, b + 1)
+	end
+
+	@ExecSpace("Server")
+	method void RequestBuyCubeGold(string kind, integer n)
+		-- 금색 메소로 큐브 구매 (로비 전용, n = 1 또는 10).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId or not self.GearLoaded then return end
+		if not _UnlockRules:IsOpen(self.Entity, "Cube") then self:Reply("err_locked", "buyg") return end
+		self:DoBuyCubeGold(kind, n)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoBuyCubeGold(string kind, integer n)
+		-- 금색 메소 구매 본체: 서버가 가격·보유를 검사하고 차감·지급·저장. 결과 "buyg:종류:개수".
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) or map.Name ~= self.LobbyMapName then return self:Reply("err_lobby", "buyg") end
+		local info = self:CubeInfo(kind)
+		if info == nil or (n ~= 1 and n ~= 10) then return self:Reply("err_arg", "buyg") end
+		local price = self:CubeGoldPrice(kind)
+		if price <= 0 then return self:Reply("err_buy", "buyg:" .. kind) end
+		local cost = price * n
+		if (self._T.gold or 0) < cost then return self:Reply("err_meso", "buyg:" .. kind .. ":" .. tostring(n)) end
+		self._T.gold = self._T.gold - cost
+		self._T.cubeCnt[kind] = (self._T.cubeCnt[kind] or 0) + n
+		self:SaveGear()
+		log("[VRF] gear buy gold " .. kind .. " x" .. tostring(n) .. " cost=" .. tostring(cost) .. " gold=" .. tostring(self._T.gold) .. " have=" .. tostring(self._T.cubeCnt[kind]))
+		return self:Reply("ok", "buyg:" .. kind .. ":" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugScrollConvertAgain(integer n1, integer n2, integer n3)
+		-- 테스트: 공용 주문서를 넣고 전환 표시를 지워 1회 전환을 다시 실행·저장.
+		if not self.GearLoaded then return end
+		self._T.us = { n1, n2, n3 }
+		self:ConvertScrolls()
+		self:SaveGear()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddGachaExp(integer n)
+		-- 장비 뽑기 경험치 +n, 레벨업 (최고 레벨이면 경험치 0 고정). 저장은 부른 쪽이 한다.
+		if n <= 0 then return end
+		local maxLv = math.floor(self:Cfg("EquipGachaMaxLevel", 10))
+		if self._T.glv >= maxLv then
+			self._T.gexp = 0
+			return
+		end
+		self._T.gexp = self._T.gexp + n
+		while self._T.glv < maxLv do
+			local need = self:GachaNeed(self._T.glv)
+			if need <= 0 or self._T.gexp < need then break end
+			self._T.gexp = self._T.gexp - need
+			self._T.glv = self._T.glv + 1
+			log("[VRF] equip gacha levelup lv=" .. tostring(self._T.glv))
+		end
+		if self._T.glv >= maxLv then self._T.gexp = 0 end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string SlotJob(integer slotNo)
+		-- 편성 칸 직업 (PlayerEngrave MainJob·CompJob·Comp2Job, 아직 못 읽었으면 "").
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if eng == nil or not eng.SkillLoaded then return "" end
+		if slotNo == 1 then return eng.MainJob or "" end
+		if slotNo == 2 then return eng.CompJob or "" end
+		if slotNo == 3 then return eng.Comp2Job or "" end
+		return ""
+	end
+
+	method boolean CanWear(table item, string job)
+		-- 망토(공용)는 누구나, 나머지는 칸 직업과 장비 직업이 같아야 한다.
+		if item == nil then return false end
+		if item.job == "Any" then return true end
+		return job ~= "" and item.job == job
+	end
+
+	@ExecSpace("ServerOnly")
+	method table EquippedSet()
+		-- 장착 중인 장비 번호 { [번호] = "칸/부위" }.
+		local out = {}
+		for no, parts in pairs(self._T.eeq or {}) do
+			for part, id in pairs(parts) do
+				if id > 0 then out[id] = tostring(no) .. "/" .. part end
+			end
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer InvCount()
+		-- 보유 장비 수.
+		local n = 0
+		for _, _it in pairs(self._T.einv or {}) do n = n + 1 end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method table NewItem(string job, string part, integer tier)
+		-- 새 장비를 보유 목록에 넣고 돌려준다 (번호 = enext).
+		local id = math.floor(self._T.enext or 1)
+		self._T.enext = id + 1
+		local it = { id = id, job = job, part = part, tier = tier }
+		self._T.einv[id] = it
+		return it
+	end
+
+	@ExecSpace("ServerOnly")
+	method string RandomJobFor(string part)
+		-- 부위에 맞는 무작위 직업 (망토는 공용 Any).
+		if part == "Cape" then return "Any" end
+		local jobs = self:EquipJobs()
+		return jobs[_UtilLogic:RandomIntegerRange(1, #jobs)]
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer RollTier(integer lv, integer minTier)
+		-- 그 레벨 가중치로 단계 1~12 중 하나 (minTier 이상만, 그 범위 가중치가 0이면 minTier).
+		local row = self._T.egacha[lv] or self._T.egacha[1] or { w = {} }
+		local maxT = math.floor(self:Cfg("EquipGachaMaxTier", 12))
+		local total = 0
+		for t = minTier, maxT do total = total + (row.w[t] or 0) end
+		if total <= 0 then return minTier end
+		local x = _UtilLogic:RandomDouble() * total
+		for t = minTier, maxT do
+			x = x - (row.w[t] or 0)
+			if x < 0 then return t end
+		end
+		return maxT
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean EquipLobby()
+		-- 장비 요청은 로비에서만.
+		local map = self.Entity.CurrentMap
+		return isvalid(map) and map.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean EquipEditable(string fromUserId)
+		-- 본인 요청 + 불러오기 완료 + 장비 해금(UnlockTable Slot).
+		if fromUserId ~= self.Entity.PlayerComponent.UserId or not self.GearLoaded then return false end
+		return true
+	end
+
+	@ExecSpace("Server")
+	method void RequestEquipGacha(integer count)
+		-- 장비 뽑기 (1회 / 10회, 다이아). 서버가 비용·보유 상한·확률을 모두 계산한다.
+		if not self:EquipEditable(senderUserId) then return end
+		if not _UnlockRules:IsOpen(self.Entity, "Slot") then self:Reply("err_locked", "egacha") return end
+		self:DoEquipGacha(count)
+	end
+
+	@ExecSpace("Server")
+	method void RequestEquip(integer slotNo, string part, integer itemId)
+		-- 장착(itemId > 0) / 해제(itemId = 0).
+		if not self:EquipEditable(senderUserId) then return end
+		self:DoEquip(slotNo, part, itemId)
+	end
+
+	@ExecSpace("Server")
+	method void RequestAutoEquip()
+		-- 자동 장착 (모든 칸·부위).
+		if not self:EquipEditable(senderUserId) then return end
+		self:DoAutoEquip()
+	end
+
+	@ExecSpace("Server")
+	method void RequestFuse(string part, integer tier)
+		-- 합성 1회 (같은 부위·단계 3개 → 단계 +1).
+		if not self:EquipEditable(senderUserId) then return end
+		self:DoFuse(part, tier)
+	end
+
+	@ExecSpace("Server")
+	method void RequestAutoFuse()
+		-- 자동 합성 (낮은 단계부터 모두).
+		if not self:EquipEditable(senderUserId) then return end
+		self:DoAutoFuse()
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoEquipGacha(integer count)
+		-- 뽑기 본체. 결과 "egacha:개수:번호.번호...:이전레벨:새레벨". 10회는 1개 이상이 그 레벨 보장 단계 이상.
+		if not self:EquipLobby() then return self:Reply("err_lobby", "egacha") end
+		if count ~= 1 and count ~= 10 then return self:Reply("err_arg", "egacha") end
+		local hold = math.floor(self:Cfg("EquipHoldMax", 300))
+		if self:InvCount() + count > hold then return self:Reply("err_full", "egacha:" .. tostring(self:InvCount())) end
+		local cost = math.floor(self:Cfg("EquipPull1Cost", 100))
+		if count == 10 then cost = math.floor(self:Cfg("EquipPull10Cost", 900)) end
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if roster == nil then return self:Reply("err_arg", "egacha") end
+		if not roster:SpendDiamonds(cost) then return self:Reply("err_dia", "egacha:" .. tostring(count)) end
+		local lv0 = self._T.glv
+		local row = self._T.egacha[lv0] or { guar = 1 }
+		local tiers = {}
+		local best = 0
+		for i = 1, count do
+			local t = self:RollTier(lv0, 1)
+			tiers[i] = t
+			if t > best then best = t end
+		end
+		if count == 10 and best < row.guar then
+			tiers[count] = self:RollTier(lv0, row.guar)
+		end
+		local ids = {}
+		local parts = self:Parts()
+		local logParts = {}
+		for i = 1, count do
+			local part = parts[_UtilLogic:RandomIntegerRange(1, #parts)]
+			local it = self:NewItem(self:RandomJobFor(part), part, tiers[i])
+			table.insert(ids, tostring(it.id))
+			table.insert(logParts, it.job .. "/" .. part .. "/" .. tostring(it.tier))
+		end
+		self:AddGachaExp(count)
+		self:SaveGear()
+		log("[VRF] equip gacha n=" .. tostring(count) .. " cost=" .. tostring(cost) .. " lv=" .. tostring(lv0) .. "->" .. tostring(self._T.glv) .. " exp=" .. tostring(self._T.gexp)
+			.. " guar=" .. tostring(row.guar) .. " items=" .. table.concat(logParts, ",") .. " hold=" .. tostring(self:InvCount()) .. " dia=" .. tostring(roster.Diamonds))
+		return self:Reply("ok", "egacha:" .. tostring(count) .. ":" .. table.concat(ids, ".") .. ":" .. tostring(lv0) .. ":" .. tostring(self._T.glv))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoEquip(integer slotNo, string part, integer itemId)
+		-- 장착·해제 본체. 다른 칸에 끼운 장비면 그 칸에서 빼서 옮긴다. 직업이 맞지 않으면 거절.
+		if not self:EquipLobby() then return self:Reply("err_lobby", "eequip") end
+		if slotNo < 1 or slotNo > self:SlotCount() or not self._T.partSet[part] then return self:Reply("err_arg", "eequip") end
+		if self._T.eeq[slotNo] == nil then self._T.eeq[slotNo] = {} end
+		if itemId <= 0 then
+			local old = self._T.eeq[slotNo][part] or 0
+			self._T.eeq[slotNo][part] = nil
+			self:SaveGear()
+			log("[VRF] equip unequip s" .. tostring(slotNo) .. " " .. part .. " id=" .. tostring(old))
+			return self:Reply("ok", "eequip:" .. tostring(slotNo) .. ":" .. part .. ":0")
+		end
+		local it = self._T.einv[itemId]
+		if it == nil or it.part ~= part then return self:Reply("err_arg", "eequip") end
+		local job = self:SlotJob(slotNo)
+		if not self:CanWear(it, job) then return self:Reply("err_job", "eequip:" .. tostring(slotNo) .. ":" .. part .. ":" .. tostring(itemId)) end
+		local where = self:EquippedSet()[itemId]
+		if where ~= nil then
+			local k = self:ParseKey(where)
+			if k ~= nil and self._T.eeq[k.no] ~= nil then self._T.eeq[k.no][k.part] = nil end
+		end
+		self._T.eeq[slotNo][part] = itemId
+		self:SaveGear()
+		log("[VRF] equip wear s" .. tostring(slotNo) .. " " .. part .. " id=" .. tostring(itemId) .. " " .. it.job .. " t" .. tostring(it.tier) .. " job=" .. job .. " moved=" .. tostring(where))
+		return self:Reply("ok", "eequip:" .. tostring(slotNo) .. ":" .. part .. ":" .. tostring(itemId))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoAutoEquip()
+		-- 자동 장착: 칸 1→3 순서로 부위마다 장착할 수 있는(직업 일치) 가장 높은 단계 장비를 끼운다(같은 장비를 두 칸에 쓰지 않음).
+		if not self:EquipLobby() then return self:Reply("err_lobby", "eautoeq") end
+		local used = {}
+		local changes = 0
+		local logs = {}
+		for no = 1, self:SlotCount() do
+			local job = self:SlotJob(no)
+			if self._T.eeq[no] == nil then self._T.eeq[no] = {} end
+			for _, part in ipairs(self._T.parts) do
+				local best = nil
+				for _, id in ipairs(self:SortedInvIds()) do
+					local it = self._T.einv[id]
+					if not used[id] and it.part == part and self:CanWear(it, job) then
+						if best == nil or it.tier > best.tier then best = it end
+					end
+				end
+				local old = self._T.eeq[no][part] or 0
+				if best ~= nil then
+					used[best.id] = true
+					if old ~= best.id then changes = changes + 1 end
+					self._T.eeq[no][part] = best.id
+					table.insert(logs, tostring(no) .. string.sub(part, 1, 2) .. "=" .. tostring(best.tier))
+				elseif old > 0 then
+					local cur = self._T.einv[old]
+					if cur ~= nil and self:CanWear(cur, job) and not used[old] then
+						used[old] = true
+					else
+						self._T.eeq[no][part] = nil
+						changes = changes + 1
+					end
+				end
+			end
+		end
+		self:SaveGear()
+		log("[VRF] equip auto changes=" .. tostring(changes) .. " " .. table.concat(logs, ","))
+		return self:Reply("ok", "eautoeq:" .. tostring(changes))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table FuseIds(string part, integer tier)
+		-- 합성에 쓸 수 있는(장착 중 아닌) 그 부위·단계 장비 번호 (오름차순).
+		local eq = self:EquippedSet()
+		local out = {}
+		for _, id in ipairs(self:SortedInvIds()) do
+			local it = self._T.einv[id]
+			if it.part == part and it.tier == tier and eq[id] == nil then table.insert(out, id) end
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method any FuseOnce(string part, integer tier)
+		-- 합성 1회(저장 안 함): 재료 3개(번호 낮은 것부터) 제거, 단계 +1 새 장비(직업 무작위). 못 하면 nil.
+		local need = math.max(2, math.floor(self:Cfg("EquipFuseCount", 3)))
+		if tier >= math.floor(self:Cfg("EquipMaxTier", 22)) or tier < 1 then return nil end
+		local ids = self:FuseIds(part, tier)
+		if #ids < need then return nil end
+		for i = 1, need do self._T.einv[ids[i]] = nil end
+		return self:NewItem(self:RandomJobFor(part), part, tier + 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoFuse(string part, integer tier)
+		-- 합성 본체. 결과 "efuse:부위:단계:새번호".
+		if not self:EquipLobby() then return self:Reply("err_lobby", "efuse") end
+		if not self._T.partSet[part] then return self:Reply("err_arg", "efuse") end
+		if tier >= math.floor(self:Cfg("EquipMaxTier", 22)) then return self:Reply("err_max", "efuse:" .. part .. ":" .. tostring(tier)) end
+		local it = self:FuseOnce(part, tier)
+		if it == nil then return self:Reply("err_fuse", "efuse:" .. part .. ":" .. tostring(tier)) end
+		self:SaveGear()
+		log("[VRF] equip fuse " .. part .. " t" .. tostring(tier) .. "->" .. tostring(it.tier) .. " job=" .. it.job .. " id=" .. tostring(it.id) .. " hold=" .. tostring(self:InvCount()))
+		return self:Reply("ok", "efuse:" .. part .. ":" .. tostring(tier) .. ":" .. tostring(it.id))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoAutoFuse()
+		-- 자동 합성: 부위마다 낮은 단계부터 3개 묶음을 모두 합성(만든 장비도 다음 단계 재료). 결과 "eauto:횟수:새번호.새번호...".
+		if not self:EquipLobby() then return self:Reply("err_lobby", "eauto") end
+		local maxT = math.floor(self:Cfg("EquipMaxTier", 22))
+		local n = 0
+		local made = {}
+		local sum = {}
+		for _, part in ipairs(self._T.parts) do
+			for t = 1, maxT - 1 do
+				while true do
+					local it = self:FuseOnce(part, t)
+					if it == nil then break end
+					n = n + 1
+					made[it.id] = true
+					sum[part .. tostring(it.tier)] = (sum[part .. tostring(it.tier)] or 0) + 1
+				end
+			end
+		end
+		local ids = {}
+		for id, _ in pairs(made) do
+			if self._T.einv[id] ~= nil then table.insert(ids, id) end
+		end
+		table.sort(ids)
+		local idText = {}
+		for _, id in ipairs(ids) do table.insert(idText, tostring(id)) end
+		if n > 0 then self:SaveGear() end
+		local sl = {}
+		for k, v in pairs(sum) do table.insert(sl, k .. "x" .. tostring(v)) end
+		log("[VRF] equip autofuse n=" .. tostring(n) .. " result=" .. table.concat(idText, ".") .. " made=" .. table.concat(sl, ",") .. " hold=" .. tostring(self:InvCount()))
+		return self:Reply("ok", "eauto:" .. tostring(n) .. ":" .. table.concat(idText, "."))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CheckEquip()
+		-- 1초마다: (1) 옛 주문서 +N → 장비 1회 이전(편성을 읽을 수 있을 때), (2) 칸 직업과 맞지 않는 장착 장비 자동 해제.
+		if not self.GearLoaded or self._T.decoding == true then return end
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if eng == nil or not eng.SkillLoaded then return end
+		local changed = false
+		if not self._T.emig then
+			self:MigrateScrollEquip()
+			changed = true
+		end
+		for no = 1, self:SlotCount() do
+			local job = self:SlotJob(no)
+			for part, id in pairs(self._T.eeq[no] or {}) do
+				local it = self._T.einv[id]
+				if it == nil or not self:CanWear(it, job) then
+					self._T.eeq[no][part] = nil
+					changed = true
+					log("[VRF] equip auto-unequip s" .. tostring(no) .. " " .. part .. " id=" .. tostring(id) .. " job=" .. job)
+				end
+			end
+		end
+		if changed then self:SaveGear() end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MigrateScrollEquip()
+		-- 처음 1회: 칸마다 옛 주문서 강화 +N(N ≥ 1)을 그 칸 직업의 그 부위 장비(단계 min(12, 1 + floor(N/2)))로 바꿔 장착한다. 잠재 줄·옛 단계 값은 그대로 둔다. emig=1.
+		local made = {}
+		for no = 1, self:SlotCount() do
+			local job = self:SlotJob(no)
+			for _, part in ipairs(self._T.parts) do
+				local c = (self._T.gear[no] or {})[part]
+				local lv = 0
+				if c ~= nil then lv = c.lv end
+				local j = job
+				if part == "Cape" then j = "Any" end
+				if lv >= 1 and j ~= "" then
+					local tier = math.min(math.floor(self:Cfg("EquipGachaMaxTier", 12)), 1 + lv // 2)
+					local it = self:NewItem(j, part, tier)
+					if self._T.eeq[no] == nil then self._T.eeq[no] = {} end
+					self._T.eeq[no][part] = it.id
+					table.insert(made, tostring(no) .. "/" .. part .. "+" .. tostring(lv) .. "->" .. j .. "t" .. tostring(tier) .. "#" .. tostring(it.id))
+				end
+			end
+		end
+		self._T.emig = true
+		log("[VRF] equip scroll migrate n=" .. tostring(#made) .. " " .. table.concat(made, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugEquipGive(string job, string part, integer tier, integer n)
+		-- 테스트: 장비 n개 지급 후 저장.
+		if not self.GearLoaded or not self._T.partSet[part] or self:JobCode(job) < 0 then return end
+		for i = 1, n do self:NewItem(job, part, math.max(1, math.min(22, tier))) end
+		self:SaveGear()
+		log("[VRF] equip debug give " .. job .. "/" .. part .. "/" .. tostring(tier) .. " x" .. tostring(n) .. " hold=" .. tostring(self:InvCount()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugEquipRemoveFrom(integer fromId)
+		-- 테스트 정리: 번호 fromId 이상 장비를 모두 지우고(장착도 해제) 저장. 이전으로 생긴 장비(더 낮은 번호)는 남는다.
+		if not self.GearLoaded then return end
+		local n = 0
+		for _, id in ipairs(self:SortedInvIds()) do
+			if id >= fromId then
+				self._T.einv[id] = nil
+				n = n + 1
+			end
+		end
+		for no, parts in pairs(self._T.eeq) do
+			for part, id in pairs(parts) do
+				if self._T.einv[id] == nil then parts[part] = nil end
+			end
+		end
+		self:SaveGear()
+		log("[VRF] equip debug remove from=" .. tostring(fromId) .. " n=" .. tostring(n) .. " hold=" .. tostring(self:InvCount()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugGachaSet(integer lv, integer exp)
+		-- 테스트: 뽑기 레벨·경험치 설정 후 저장.
+		if not self.GearLoaded then return end
+		self._T.glv = math.max(1, math.min(math.floor(self:Cfg("EquipGachaMaxLevel", 10)), lv))
+		self._T.gexp = math.max(0, exp)
+		self:SaveGear()
+		log("[VRF] equip debug gacha lv=" .. tostring(self._T.glv) .. " exp=" .. tostring(self._T.gexp))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugEquipSim(integer n, integer lv)
+		-- 테스트: 그 레벨 단계 분포를 n회 굴려 % 로그(저장·보유 변화 없음).
+		local cnt = {}
+		for i = 1, n do
+			local t = self:RollTier(lv, 1)
+			cnt[t] = (cnt[t] or 0) + 1
+		end
+		local parts = {}
+		for t = 1, 12 do table.insert(parts, tostring(t) .. "=" .. tostring(math.floor((cnt[t] or 0) * 1000 / math.max(1, n) + 0.5) / 10)) end
+		log("[VRF] equip sim lv=" .. tostring(lv) .. " n=" .. tostring(n) .. " " .. table.concat(parts, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugEquipMigrateAgain()
+		-- 테스트: 이전 표시를 지워 다음 1초 점검에서 주문서 → 장비 이전을 다시 실행하게 한다.
+		self._T.emig = false
+		log("[VRF] equip debug migrate reset")
+	end
+
 	-- ───────────────────────── 판에서 쓰는 지급·저장 ─────────────────────────
 
 	@ExecSpace("ServerOnly")
 	method void AddScrolls(string part, integer tier, integer n)
 		-- 판 중 주문서 획득: 부위와 상관없이 같은 단계 공용 주문서로 보유만 늘리고 표시 (저장은 Flush). part는 옛 호출 호환용(무시).
+		-- 2026-12-01: 주문서 강화 삭제. 주문서 보상은 장비 뽑기 경험치로 바꿔 준다(하급·중급·상급 1장 = ScrollToGachaExp1~3).
 		if not self.GearLoaded or n <= 0 or tier < 1 or tier > 3 then return end
-		self._T.us[tier] = (self._T.us[tier] or 0) + n
-		self.UScrollData = self:EncodeUScrolls()
+		local exp = n * math.floor(self:Cfg("ScrollToGachaExp" .. tostring(tier), tier))
+		self:AddGachaExp(exp)
+		self:SyncEquip()
 		self.GearDirty = true
+		log("[VRF] equip scroll->gachaExp tier=" .. tostring(tier) .. " n=" .. tostring(n) .. " exp+" .. tostring(exp) .. " lv=" .. tostring(self._T.glv) .. " exp=" .. tostring(self._T.gexp))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1230,10 +2020,17 @@ script PlayerGear extends Component
 		if not self.GearLoaded then return data end
 		for no = 1, self:SlotCount() do
 			local lvs = {}
+			-- 2026-12-01: 부위 능력치는 옛 주문서 단계 대신 장착 장비 단계의 같은 효과 단계(EquivLevel, 소수)를 쓴다
+			local tiers = {}
 			for _, part in ipairs(self._T.parts) do
-				local c = (self._T.gear[no] or {})[part]
-				lvs[part] = c ~= nil and c.lv or 0
+				local id = ((self._T.eeq or {})[no] or {})[part] or 0
+				local it = (self._T.einv or {})[id]
+				local t = 0
+				if it ~= nil then t = it.tier end
+				lvs[part] = self:EquivLevel(t)
+				table.insert(tiers, string.sub(part, 1, 2) .. tostring(t) .. "=" .. tostring(lvs[part]))
 			end
+			log("[VRF] equip run slot" .. tostring(no) .. " " .. table.concat(tiers, ","))
 			local md = self:MileData(lvs)
 			data.slots[no] = { lv = lvs, bonus = md.bonus, pot = self:PotSum(self.GearData, no) }
 			if no == 1 then data.party = md end

@@ -66,6 +66,9 @@ script RegionSelectLogic extends Logic
 		self:OnClick("sectionPrev", function() self:SetSection((self._T.sec or 1) - 1) end)
 		self:OnClick("sectionNext", function() self:SetSection((self._T.sec or 1) + 1) end)
 		self:OnClick("enter", function() self:Enter() end)
+		-- 보상 배수 화살표 (1배 ↔ 3배 ↔ 5배)
+		self:OnClick("enter/MulPrev", function() self:StepMul(-1) end)
+		self:OnClick("enter/MulNext", function() self:StepMul(1) end)
 		for i = 0, 2 do
 			local tier = i + 1
 			self:OnClick("sectionChestButton" .. tostring(i), function() self:Claim(tier) end)
@@ -262,6 +265,7 @@ script RegionSelectLogic extends Logic
 		self._T.sec = self:SectionOf(self._T.sel)
 		self._T.claiming = false
 		self._T.entering = false
+		_AutoRunLogic:EnsureClient()
 		self:Refresh()
 		-- 보스 개편 B7: [지역]/[보스] 탭 (보스 탭 화면은 BossSelectLogic)
 		if _BossSelectLogic ~= nil then _BossSelectLogic:OnRegionOpen(self.PendingBossTab) end
@@ -562,15 +566,51 @@ script RegionSelectLogic extends Logic
 		end
 		-- 입장 버튼: 잠김·불러오는 중·요청 중이면 비활성. 에너지 부족은 누르면 다이아 에너지 구매 창이 열린다 (Enter)
 		local eng = self:Engrave()
-		local canPay = eng ~= nil and eng.Loaded and eng.EnergyLoaded and eng.Energy >= eng.EnergyCost
+		local mul = self:RewardMul()
+		local cost = self:EntryCost()
+		local canPay = eng ~= nil and eng.Loaded and eng.EnergyLoaded and eng.Energy >= cost
 		local ready = eng ~= nil and eng.Loaded and eng.EnergyLoaded
 		local enter = self:E("enter")
 		if isvalid(enter) then enter.ButtonComponent.Enable = not locked and ready and not self._T.entering end
+		-- 보상 배수: 버튼 글자 "입장 ×3", 아래 에너지 줄은 배수만큼 소모(9·15) 표시. 화살표는 끝(1배·5배)에서 비활성
 		local label = "입장"
+		if mul > 1 then label = "입장 ×" .. tostring(mul) end
 		if locked then label = "잠긴 지역" elseif eng ~= nil and eng.EnergyLoaded and not canPay then label = "에너지 부족" end
+		_UIButtonLogic:SetDisabled(self:E("enter/MulPrev"), locked or mul <= 1)
+		_UIButtonLogic:SetDisabled(self:E("enter/MulNext"), locked or mul >= 5)
 		local textColor = (not locked and canPay) and Color(1, 0.957, 0.843, 1) or Color(0.42, 0.46, 0.51, 1)
 		self:SetText("enter/enterText", label, textColor)
 		self:RefreshEnergy()
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer RewardMul()
+		-- 지금 고른 보상 배수 (계정에 저장된 마지막 선택, 1·3·5).
+		local m = _AutoRunLogic.Mul
+		if m ~= 3 and m ~= 5 then return 1 end
+		return m
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer EntryCost()
+		-- 이번 입장 에너지 = 기본 비용 × 배수 (3 → 9 → 15).
+		local eng = self:Engrave()
+		local base = 3
+		if eng ~= nil then base = eng.EnergyCost end
+		return base * self:RewardMul()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StepMul(integer dir)
+		-- 배수 화살표: 1 → 3 → 5 (끝에서 멈춤). 저장은 AutoRunLogic.
+		local list = { 1, 3, 5 }
+		local cur = self:RewardMul()
+		local idx = 1
+		for i, v in ipairs(list) do if v == cur then idx = i end end
+		idx = math.max(1, math.min(#list, idx + dir))
+		_AutoRunLogic:ChooseMul(list[idx])
+		self:Refresh()
+		log("[VRF] region mul step dir=" .. tostring(dir) .. " mul=" .. tostring(list[idx]))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -581,12 +621,13 @@ script RegionSelectLogic extends Logic
 			self:SetText("energyPill/energy", "에너지 불러오는 중", nil)
 			return
 		end
-		local line = "에너지 " .. tostring(eng.EnergyCost) .. " 소모 · 보유 " .. tostring(eng.Energy) .. "/" .. tostring(eng.EnergyMax)
+		local cost = self:EntryCost()
+		local line = "에너지 " .. tostring(cost) .. " 소모 · 보유 " .. tostring(eng.Energy) .. "/" .. tostring(eng.EnergyMax)
 		if eng.Energy < eng.EnergyMax then
 			local left = math.max(0, eng.EnergyRemaining)
 			line = line .. string.format(" · %02d:%02d", math.floor(left / 60), left % 60)
 		end
-		local color = eng.Energy >= eng.EnergyCost and Color(0.14, 0.17, 0.21, 1) or Color(0.75, 0.22, 0.18, 1)
+		local color = eng.Energy >= cost and Color(0.14, 0.17, 0.21, 1) or Color(0.75, 0.22, 0.18, 1)
 		self:SetText("energyPill/energy", line, color)
 	end
 
@@ -633,9 +674,10 @@ script RegionSelectLogic extends Logic
 		if n > self:Unlocked() or self._T.entering then return end
 		local eng = self:Engrave()
 		if eng == nil or not eng.Loaded or not eng.EnergyLoaded then self:Hint("입장 에너지를 불러오는 중입니다") return end
-		if eng.Energy < eng.EnergyCost then
+		local mul = self:RewardMul()
+		if eng.Energy < self:EntryCost() then
 			_EnergyShopUILogic:Open()
-			log("[VRF] region enter energy short -> energy shop open")
+			log("[VRF] region enter energy short mul=" .. tostring(mul) .. " -> energy shop open")
 			return
 		end
 		local player = _UserService.LocalPlayer
@@ -646,9 +688,9 @@ script RegionSelectLogic extends Logic
 		self:Refresh()
 		_ScreenFadeLogic:FadeOut(function()
 			self:Close()
-			lobby:RequestPlay(n)
+			lobby:RequestPlayMul(n, mul)
 		end)
-		log("[VRF] region enter floor=" .. tostring(n))
+		log("[VRF] region enter floor=" .. tostring(n) .. " mul=" .. tostring(mul) .. " cost=" .. tostring(self:EntryCost()))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -742,6 +784,7 @@ script RegionSelectLogic extends Logic
 			self._T.tick = 0.25
 			local eng = self:Engrave()
 			local sig = eng ~= nil and (tostring(eng.StarSeq) .. ":" .. tostring(eng.Energy) .. ":" .. tostring(eng.EnergyLoaded) .. ":" .. tostring(eng.ClearedFloor)) or "-"
+			sig = sig .. ":" .. tostring(_AutoRunLogic.Seq)
 			if sig ~= self._T.sig then
 				self._T.sig = sig
 				self:Refresh()

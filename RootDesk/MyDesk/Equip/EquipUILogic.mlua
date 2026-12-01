@@ -1,0 +1,163 @@
+@Logic
+script EquipUILogic extends Logic
+
+	-- 장비 뽑기·합성 공용 화면 도우미 (2026-12-01): 장비 칸(키트 칸 + GBg·Grade·Mask/Atlas·Tier) 그리기, 등급 이름·색, 능력치 글자.
+	-- 아이콘은 직업별 묶음 그림(output/ui/equip_icons/manifest.json)이라 Mask 칸 안에서 Atlas 자식을 옮겨 한 칸만 보이게 한다.
+	-- 등급 1 레어 ~ 4 레전더리: 테두리 = gradethick_*(원본 IdleStoryUI potentialBorder 를 키트보다 2배 더 키운 80px·9-slice 32, 칸 크기 그대로 Sliced), 배경 = 키트 gradebg_*(연한 등급색). 0 일반 = 둘 다 끔.
+	property string GradeFrameRUIDs = "0651eaceea5942f0956265b7fe562383,2eecb0de78614114b965666c4a8f1859,d000eb9c8d3048a8881869779ff3fc74,42a54156f5c94d94b846dca7b6c3b120"
+	property string GradeBgRUIDs = "007f8f75b1a54fca8e0f18e95cb7bff9,4c3ba9cbf7a94aa4a151563ed45119d7,9f09e4abe59e4f5ba0dc48c1b7d8636a,217b364df8324d96a5cf2109e66d0756"
+	property string GradeNames = "일반,레어,에픽,유니크,레전더리"
+	-- 밝은 면 위 등급 글자색 (일반 회색 · 파랑 · 보라 · 금 · 초록, 등급색을 조금 어둡게)
+	property string GradeHex = "#5C6675,#2F7FB5,#7D49A9,#A87C0E,#4E8F33"
+	property integer AtlasCell = 96
+	property integer AtlasCols = 22
+	-- 부위 능력치 이름 (슬롯 강화가 주던 것과 같은 종류)
+	property number StatStep = 10
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 시작 로그.
+		self._T.convShown = ""
+		log("[VRF] EquipUILogic begin")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 보유 주문서 → 장비 뽑기 경험치 1회 전환 결과를 토스트로 한 번 알린다(PlayerGear.ScrollConvNote).
+		local gear = self:Gear()
+		if gear == nil or gear.ScrollConvNote == "" or gear.ScrollConvNote == self._T.convShown then return end
+		self._T.convShown = gear.ScrollConvNote
+		local f = gear:Split(gear.ScrollConvNote, ":")
+		local msg = "주문서 " .. tostring((tonumber(f[1]) or 0) + (tonumber(f[2]) or 0) + (tonumber(f[3]) or 0)) .. "장 → 장비 뽑기 경험치 +" .. (f[4] or "0")
+		if (tonumber(f[6]) or 0) > (tonumber(f[5]) or 0) then msg = msg .. " (Lv." .. (f[6] or "") .. ")" end
+		_UIToast:ShowMessage(msg)
+		log("[VRF] equip scroll convert toast " .. msg)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Gear()
+		-- 로컬 플레이어의 PlayerGear.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerGear")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table List(string s)
+		-- 쉼표 목록.
+		local out = {}
+		for v in string.gmatch(s, "[^,]+") do table.insert(out, v) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GradeName(integer grade)
+		-- 등급 이름 (0 일반 ~ 4 레전더리).
+		return self:List(self.GradeNames)[grade + 1] or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GradeColor(integer grade)
+		-- 등급 글자색 "#RRGGBB".
+		return self:List(self.GradeHex)[grade + 1] or "#5C6675"
+	end
+
+	@ExecSpace("ClientOnly")
+	method string StatName(string part)
+		-- 부위 능력치 이름.
+		local names = { Weapon = "공격력", Cap = "최대 체력", Coat = "방어력", Glove = "치명타", Cape = "명중률" }
+		return names[part] or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method number StatPct(Component gear, integer tier)
+		-- 장비 단계의 부위 능력치 증가 % (= 옛 슬롯 강화 단계당 10% × 같은 효과 단계).
+		if gear == nil or tier < 1 then return 0 end
+		return self.StatStep * gear:EquivLevel(tier)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Num(number v)
+		-- 소수 한 자리까지.
+		local r = math.floor(v * 10 + 0.5) / 10
+		if r == math.floor(r) then return tostring(math.floor(r)) end
+		return tostring(r)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ItemName(Component gear, table item)
+		-- 장비 이름 (표에 없으면 부위 이름).
+		if gear == nil or item == nil then return "" end
+		local info = gear:ItemInfo(item.job, item.part, item.tier)
+		if info == nil then return gear:PartName(item.part) end
+		return info.name
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetCell(Entity cell, table item)
+		-- 장비 칸 그리기: item = { job, part, tier } 또는 nil(빈 칸). 자식 GBg·Grade·Mask/Atlas·Tier.
+		if not isvalid(cell) then return end
+		local gear = self:Gear()
+		local gbg = cell:GetChildByName("GBg")
+		local grade = cell:GetChildByName("Grade")
+		local mask = cell:GetChildByName("Mask")
+		local tierText = cell:GetChildByName("Tier")
+		if item == nil or gear == nil then
+			if isvalid(gbg) then gbg:SetEnable(false) end
+			if isvalid(grade) then grade:SetEnable(false) end
+			if isvalid(mask) then mask:SetEnable(false) end
+			if isvalid(tierText) then tierText.TextGUIRendererComponent.Text = "" end
+			return
+		end
+		local g = gear:GradeOfTier(item.tier)
+		local frames = self:List(self.GradeFrameRUIDs)
+		local bgs = self:List(self.GradeBgRUIDs)
+		if isvalid(gbg) then
+			gbg:SetEnable(g >= 1)
+			if g >= 1 then
+				gbg.SpriteGUIRendererComponent.ImageRUID = DataRef(bgs[g])
+				gbg.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			end
+		end
+		if isvalid(grade) then
+			grade:SetEnable(g >= 1)
+			if g >= 1 then
+				grade.SpriteGUIRendererComponent.ImageRUID = DataRef(frames[g])
+				grade.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			end
+		end
+		if isvalid(tierText) then tierText.TextGUIRendererComponent.Text = tostring(item.tier) end
+		self:SetIcon(mask, item)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetIcon(Entity mask, table item)
+		-- Mask 칸 안 Atlas 를 그 장비 칸으로 옮긴다 (Mask 크기 기준 배율).
+		if not isvalid(mask) then return end
+		local gear = self:Gear()
+		local info = nil
+		if gear ~= nil and item ~= nil then info = gear:ItemInfo(item.job, item.part, item.tier) end
+		local atlas = mask:GetChildByName("Atlas")
+		if info == nil or not isvalid(atlas) then
+			mask:SetEnable(false)
+			return
+		end
+		-- 아이콘은 한 장씩 올린 그림(EquipItemTable.IconRUID)이라 Mask 칸 크기 그대로 채운다(묶음 그림 이동 없음)
+		local size = mask.UITransformComponent.RectSize.x
+		local spr = atlas.SpriteGUIRendererComponent
+		spr.ImageRUID = DataRef(info.ruid)
+		spr.Color = Color(1, 1, 1, 1)
+		local t = atlas.UITransformComponent
+		t.RectSize = Vector2(size, size)
+		t.anchoredPosition = Vector2(0, 0)
+		mask:SetEnable(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ItemLine(Component gear, table item)
+		-- "이름  12단계 · 에픽" (등급색).
+		if item == nil then return "" end
+		local g = gear:GradeOfTier(item.tier)
+		return self:ItemName(gear, item) .. "  <color=" .. self:GradeColor(g) .. ">" .. tostring(item.tier) .. "단계 · " .. self:GradeName(g) .. "</color>"
+	end
+end

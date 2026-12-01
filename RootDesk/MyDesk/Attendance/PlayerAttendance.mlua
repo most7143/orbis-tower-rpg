@@ -1,0 +1,288 @@
+@Component
+script PlayerAttendance extends Component
+
+	-- 출석 (7일 반복, 저장 키 OrbisAttendV1). DefaultPlayer 에 붙는다.
+	-- 한국 시간(UTC+9) 0시가 지나면 1칸을 받을 수 있다. 7칸을 다 받으면 다음 날 1일부터 다시 시작한다(빠진 날은 끊기지 않음).
+	-- 보상표: AttendanceTable(Day,Type,Amount) — Type = meso(금색 메소, PlayerGear) / dia(다이아, PlayerRoster) / energy(입장 에너지, PlayerEngrave 저장).
+	-- 모든 판단·지급은 서버에서 한다. 순서: 검사 → 출석 상태 먼저 저장(SetAndWait) → 성공 시 지급 → 결과 Sync (중복 지급 방지 우선).
+	-- 에너지는 공개 지급 함수가 없어 PlayerRoster.DoEnergyBuy 와 같은 방식(에너지 저장 키에 직접 저장)으로 준다. 실패하면 출석 상태를 되돌린다.
+	property string AttendKey = "OrbisAttendV1"
+	property string TableName = "AttendanceTable"
+	property string LobbyMapName = "Lobby"
+	property integer CycleDays = 7
+	property number LoadRetryDelay = 10
+
+	-- 불러오기 완료
+	@Sync
+	property boolean AttendLoaded = false
+	-- 이번 주기에 받은 칸 수 (0~7). 7이면 다음 수령 때 1일부터 다시
+	@Sync
+	property integer AttendCount = 0
+	-- 오늘 받을 수 있는지
+	@Sync
+	property boolean AttendCanClaim = false
+	-- 누적 출석 일수 (툴팁용)
+	@Sync
+	property integer AttendTotal = 0
+	-- 받기 요청 처리마다 +1 (클라이언트는 이 변화로 Msg·Result 를 읽는다)
+	@Sync
+	property integer AttendSeq = 0
+	-- 마지막 결과 코드: ok / done / busy / notready / lobby / energy_full / save_fail
+	@Sync
+	property string AttendMsg = ""
+	-- 실제 지급 "day:type:amount"
+	@Sync
+	property string AttendResult = ""
+
+	@HideFromInspector
+	property number RetryTimer = 0
+	@HideFromInspector
+	property number DayTimer = 0
+
+	-- ───────────────────────── 생명주기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 보상표를 읽고 저장된 출석 상태를 불러온다.
+		self._T.busy = false
+		self._T.loading = false
+		self:LoadTable()
+		self:LoadAttend()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 실패 시 재시도, 불러온 뒤에는 5초마다 날짜 변경만 확인 (저장 호출 없음).
+		if not self.AttendLoaded then
+			self.RetryTimer = self.RetryTimer - delta
+			if self.RetryTimer <= 0 then self:LoadAttend() end
+			return
+		end
+		self.DayTimer = self.DayTimer - delta
+		if self.DayTimer <= 0 then
+			self.DayTimer = 5
+			self:RefreshCanClaim()
+		end
+	end
+
+	-- ───────────────────────── 보상표 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void LoadTable()
+		-- AttendanceTable 을 self._T.rewards[day] = { type, amount } 로 캐시한다. 없으면 기본값.
+		self._T.rewards = {}
+		local ds = _DataService:GetTable(self.TableName)
+		if ds ~= nil then
+			for i = 1, ds:GetRowCount() do
+				local day = math.floor(tonumber(ds:GetCell(i, "Day")) or 0)
+				local kind = ds:GetCell(i, "Type") or ""
+				local amount = math.floor(tonumber(ds:GetCell(i, "Amount")) or 0)
+				if day >= 1 and day <= self.CycleDays and kind ~= "" and amount > 0 then
+					self._T.rewards[day] = { type = kind, amount = amount }
+				end
+			end
+		else
+			log_warning("[VRF] attend AttendanceTable missing, defaults")
+		end
+		local def = { { "meso", 10000 }, { "dia", 50 }, { "energy", 10 }, { "meso", 20000 }, { "dia", 100 }, { "energy", 15 }, { "dia", 300 } }
+		for d = 1, self.CycleDays do
+			if self._T.rewards[d] == nil and def[d] ~= nil then self._T.rewards[d] = { type = def[d][1], amount = def[d][2] } end
+		end
+		log("[VRF] attend table day7=" .. tostring(self._T.rewards[7].type) .. ":" .. tostring(self._T.rewards[7].amount))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Reward(integer day)
+		-- 해당 일차 보상 { type, amount }.
+		return self._T.rewards[day] or { type = "dia", amount = 0 }
+	end
+
+	-- ───────────────────────── 시각·저장 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method integer KstDay()
+		-- 한국 시간(UTC+9) 0시 기준 날짜 번호. 자정이 지나면 1 늘어난다 (PlayerRoster.KstDay 와 같은 식).
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		return math.floor((sec + 9 * 3600) / 86400)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Encode(integer count, integer day, integer total)
+		-- 저장 문자열 (JSON, 100바이트 미만).
+		return _HttpService:JSONEncode({ count = count, day = day, total = total })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadAttend()
+		-- 저장된 출석 상태를 읽는다. 처음이면(NotFound) 0칸·아직 받은 날 없음으로 시작 (저장은 첫 수령 때).
+		if self._T.loading == true then return end
+		self.RetryTimer = self.LoadRetryDelay
+		self._T.loading = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code, raw = ds:GetAndWait(self.AttendKey)
+		self._T.loading = false
+		if code ~= 0 and code ~= 1000002 then
+			log_warning("[VRF] attend load failed code=" .. tostring(code))
+			return
+		end
+		local count, day, total = 0, 0, 0
+		if code == 0 and raw ~= nil and raw ~= "" then
+			local ok, t = pcall(function() return _HttpService:JSONDecode(raw) end)
+			if not ok or type(t) ~= "table" then
+				log_warning("[VRF] attend invalid saved data; claim blocked")
+				return
+			end
+			count = math.max(0, math.min(self.CycleDays, math.floor(tonumber(t["count"]) or 0)))
+			day = math.max(0, math.floor(tonumber(t["day"]) or 0))
+			total = math.max(0, math.floor(tonumber(t["total"]) or 0))
+		end
+		self._T.day = day
+		self.AttendCount = count
+		self.AttendTotal = total
+		self.AttendLoaded = true
+		self:RefreshCanClaim()
+		log("[VRF] attend loaded code=" .. tostring(code) .. " count=" .. tostring(count) .. " day=" .. tostring(day) .. " today=" .. tostring(self:KstDay()) .. " can=" .. tostring(self.AttendCanClaim))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RefreshCanClaim()
+		-- 오늘 날짜가 마지막 수령 날짜보다 크면 받을 수 있다.
+		if not self.AttendLoaded then return end
+		local can = self:KstDay() > math.floor(self._T.day or 0)
+		if self.AttendCanClaim ~= can then
+			self.AttendCanClaim = can
+			if can then log("[VRF] attend day changed -> can claim count=" .. tostring(self.AttendCount)) end
+		end
+	end
+
+	-- ───────────────────────── 수령 ─────────────────────────
+
+	@ExecSpace("Server")
+	method void RequestClaim()
+		-- 클라이언트 받기 요청 (본인 확인 후 처리).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoClaim()
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean InLobby()
+		-- 로비 맵에 있는지.
+		local map = self.Entity.CurrentMap
+		return isvalid(map) and map.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoClaim()
+		-- 수령 처리. 돌려주는 값은 결과 코드.
+		if self._T.busy == true then return self:Reply("busy", "") end
+		if not self.AttendLoaded then return self:Reply("notready", "") end
+		if not self:InLobby() then return self:Reply("lobby", "") end
+		local today = self:KstDay()
+		local prevDay = math.floor(self._T.day or 0)
+		if today <= prevDay then
+			self:RefreshCanClaim()
+			return self:Reply("done", "")
+		end
+		local prevCount = self.AttendCount
+		local idx = prevCount + 1
+		if prevCount >= self.CycleDays then idx = 1 end
+		local rw = self:Reward(idx)
+		-- 지급 대상이 준비됐는지 먼저 확인 (저장 전에 거절해야 칸이 헛되이 넘어가지 않는다)
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if rw.type == "meso" and (gear == nil or not gear.GearLoaded) then return self:Reply("notready", "") end
+		if rw.type == "dia" and (roster == nil or not roster.RosterLoaded) then return self:Reply("notready", "") end
+		if rw.type == "energy" then
+			if eng == nil or not eng.EnergyLoaded then return self:Reply("notready", "") end
+			if eng._T.energyBusy == true then return self:Reply("busy", "") end
+			if roster ~= nil and roster._T.energyBuyBusy == true then return self:Reply("busy", "") end
+			eng:RechargeEnergyAt(math.floor(DateTime.UtcNow.Elapsed / 1000))
+			if eng.Energy >= eng.EnergyMax then return self:Reply("energy_full", "") end
+		end
+		self._T.busy = true
+		local newTotal = self.AttendTotal + 1
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.AttendKey, self:Encode(idx, today, newTotal))
+		if code ~= 0 then
+			self._T.busy = false
+			log_warning("[VRF] attend save failed code=" .. tostring(code))
+			return self:Reply("save_fail", tostring(code))
+		end
+		local given = rw.amount
+		if rw.type == "meso" then
+			gear:AddGoldMeso(rw.amount)
+			gear:Flush()
+		elseif rw.type == "dia" then
+			roster:GiveDiamonds(rw.amount)
+		elseif rw.type == "energy" then
+			given = self:GiveEnergy(eng, rw.amount, ds)
+			if given < 0 then
+				-- 에너지 저장 실패: 출석 상태를 이전으로 되돌린다
+				local back = ds:SetAndWait(self.AttendKey, self:Encode(prevCount, prevDay, self.AttendTotal))
+				self._T.busy = false
+				log_warning("[VRF] attend energy save failed -> rollback code=" .. tostring(back))
+				return self:Reply("save_fail", "energy")
+			end
+		end
+		self._T.day = today
+		self.AttendCount = idx
+		self.AttendTotal = newTotal
+		self._T.busy = false
+		self:RefreshCanClaim()
+		return self:Reply("ok", tostring(idx) .. ":" .. rw.type .. ":" .. tostring(given))
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer GiveEnergy(any engAny, integer amount, any ds)
+		-- 입장 에너지 지급(최대치까지). 성공이면 실제 늘어난 양, 저장 실패면 -1. 형식은 PlayerRoster.DoEnergyBuy 와 같다.
+		---@type PlayerEngrave
+		local eng = engAny
+		local now = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		eng:RechargeEnergyAt(now)
+		local before = eng.Energy
+		local newEnergy = math.min(eng.EnergyMax, eng.Energy + amount)
+		local nextAt = eng.EnergyNextAt
+		if newEnergy >= eng.EnergyMax then nextAt = 0 end
+		eng._T.energyBusy = true
+		local code = ds:SetAndWait(eng.EnergyKey, _HttpService:JSONEncode({ amount = newEnergy, next = nextAt }))
+		eng._T.energyBusy = false
+		if code ~= 0 then return -1 end
+		eng.Energy = newEnergy
+		eng.EnergyNextAt = nextAt
+		eng:RechargeEnergyAt(math.floor(DateTime.UtcNow.Elapsed / 1000))
+		log("[VRF] attend energy +" .. tostring(newEnergy - before) .. " = " .. tostring(eng.Energy))
+		return newEnergy - before
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Reply(string code, string result)
+		-- 결과를 Sync 값에 쓰고 로그를 남긴 뒤 코드를 돌려준다. 순번은 마지막에 올린다.
+		self.AttendMsg = code
+		self.AttendResult = result
+		self.AttendSeq = self.AttendSeq + 1
+		log("[VRF] attend reply " .. code .. " " .. result .. " count=" .. tostring(self.AttendCount))
+		return code
+	end
+
+	-- ───────────────────────── 테스트 전용 (메이커 플레이에서만) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void DebugSetState(integer count, integer daysAgo)
+		-- 테스트: 받은 칸 수와 마지막 수령일(오늘 - daysAgo, 0 이하 = 아직 받은 적 없음)을 저장한다.
+		if not Environment:IsMakerPlay() or not self.AttendLoaded then return end
+		local day = 0
+		if daysAgo > 0 then day = self:KstDay() - daysAgo end
+		local c = math.max(0, math.min(self.CycleDays, count))
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.AttendKey, self:Encode(c, day, self.AttendTotal))
+		self._T.day = day
+		self.AttendCount = c
+		self:RefreshCanClaim()
+		log("[VRF] attend debug count=" .. tostring(c) .. " day=" .. tostring(day) .. " code=" .. tostring(code) .. " can=" .. tostring(self.AttendCanClaim))
+	end
+
+end

@@ -82,6 +82,8 @@ script TarotLogic extends Logic
 	property string BookPath = "/ui/TarotUI/Choice/Pick/Book"
 	property Color BookCostColor = Color(1, 1, 1, 1)
 	property Color BookCostLackColor = Color(0.85, 0.27, 0.27, 1)
+	-- 오토 모드: 카드 등장 연출이 끝난 뒤 고르기까지 기다리는 시간(초)
+	property number AutoPickDelay = 0.6
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -916,6 +918,11 @@ script TarotLogic extends Logic
 		for i = 1, 3 do
 			if (mgr.ChoiceIds[tostring(i)] or "") ~= "" then self:RevealCard(i) end
 		end
+		-- 오토 모드: 카드가 다 올라온 시점(마지막 카드 등장 끝) 기록 → 그 뒤 AutoPickDelay 초에 무작위 1장
+		self._T.choiceT = 0
+		self._T.autoRevealEnd = 0.2 + math.max(0, #shown - 1) * self.RiseStep + self.RiseDur
+		self._T.autoAt = nil
+		self._T.autoDoneSeq = nil
 		log("[VRF] tarot choice filled seq=" .. tostring(mgr.ChoiceSeq) .. " cards=" .. tostring(#shown) .. " state=" .. mgr.RunState)
 	end
 
@@ -930,6 +937,32 @@ script TarotLogic extends Logic
 			self:PlaySfx(self.SfxPick, self.SfxPickVol, "pick")
 		end
 		log("[VRF] tarot pick " .. tostring(slot))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateAutoPick(Component mgr, number delta)
+		-- 오토 모드(판 매니저 AutoMode): 카드 등장 연출이 끝나고 AutoPickDelay 초 뒤 보이는 카드 중 무작위 1장을 고른다 (리롤은 하지 않음).
+		-- 고른 뒤 서버 응답 전까지 같은 카드 묶음(ChoiceSeq)은 다시 고르지 않는다. 오토를 도중에 켜면 그때부터 AutoPickDelay 뒤.
+		self._T.choiceT = (self._T.choiceT or 0) + delta
+		if not mgr.AutoMode then
+			self._T.autoAt = nil
+			return
+		end
+		if self._T.autoDoneSeq == mgr.ChoiceSeq then return end
+		if self._T.autoAt == nil then
+			self._T.autoAt = math.max((self._T.autoRevealEnd or 0.75), self._T.choiceT) + self.AutoPickDelay
+			log("[VRF] auto card armed seq=" .. tostring(mgr.ChoiceSeq) .. " at=" .. string.format("%.2f", self._T.autoAt))
+		end
+		if self._T.choiceT < self._T.autoAt then return end
+		local slots = {}
+		for i = 1, 3 do
+			if (mgr.ChoiceIds[tostring(i)] or "") ~= "" then table.insert(slots, i) end
+		end
+		if #slots == 0 then return end
+		self._T.autoDoneSeq = mgr.ChoiceSeq
+		local slot = slots[_UtilLogic:RandomIntegerRange(1, #slots)]
+		log("[VRF] auto card pick slot=" .. tostring(slot) .. " seq=" .. tostring(mgr.ChoiceSeq))
+		self:OnPick(slot)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1032,6 +1065,7 @@ script TarotLogic extends Logic
 			self:UpdateReroll(mgr)
 			self:UpdateBook(mgr)
 			self:UpdateChoiceAnim(delta)
+			self:UpdateAutoPick(mgr, delta)
 		else
 			self:Show("")
 		end
