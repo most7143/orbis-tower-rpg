@@ -1,0 +1,659 @@
+@Logic
+script QuestUILogic extends Logic
+
+	-- 퀘스트 화면 (ui/QuestUI, 그룹 정렬 29) + 로비 왼쪽 퀘스트 칸 (ui/LobbyUI Root/BtnQuest).
+	-- 서버 PlayerQuest 의 Sync 값을 읽어 표시만 한다. 수락·보상은 RequestAccept/RequestClaim → QuestSeq 변화로 결과 처리.
+	-- 흐름 (2026-12-02 개편): 받기 전 → 가운데 대화창(이전·다음, 마지막 줄 수락) → 수락하면 퀘스트 창.
+	--   진행 중·달성은 퀘스트 창만 (NPC·목표·보상·줄거리 1~2줄, 확인/보상 받기). 달성 때 줄거리 칸은 완료 대사.
+	-- 대사 칸을 눌러도 다음 줄 (글자가 다 나오기 전이면 먼저 전부 표시). 보상 칸은 아이콘+수량, 이름은 툴팁.
+
+	-- QuestUI 바인딩: 대화창
+	property Entity root = "d620b46e-23a5-497a-8748-14341eac1399"
+	property Entity talk = "22d2e06f-b689-43c9-af83-0eee5cf32522"
+	property Entity talkFrame = "e3b0f45c-bd0d-43a9-91dd-6e0da66d9664"
+	property TextGUIRendererComponent talkName = "efd80732-228f-41f1-b0ef-7ee72f412d35"
+	property SpriteGUIRendererComponent talkNpc = "4d1db5a6-e043-40b0-be3d-5de6c5b9cd05"
+	property Entity tapArea = "d0616b64-24cd-4655-8d10-617f6372a58a"
+	property TextGUIRendererComponent lineText = "335b96a0-1d6f-44bc-b3d3-cb8e428c8546"
+	property TextGUIRendererComponent talkNotice = "4b2132a1-e8e8-4aca-8370-ec83a6c70bb2"
+	property ButtonComponent btnPrev = "4371290e-7f33-451d-8e87-49060048af97"
+	property ButtonComponent btnNext = "1407375c-1351-4ff4-b0e6-7bccc3393780"
+	property ButtonComponent btnAccept = "ffbb32dd-5e4e-41a8-8f62-480b7953b473"
+	property ButtonComponent btnTalkClose = "f89429ea-1361-481c-b8c5-c518943b8900"
+	-- QuestUI 바인딩: 퀘스트 창
+	property Entity card = "775e2c56-9403-44c6-96c8-8dcd5b3f67d1"
+	property Entity cardFrame = "b3d79629-04d7-499b-9c39-b8ac41aca037"
+	property TextGUIRendererComponent titleText = "e4be9315-13e0-4972-9dae-1085018f4b5c"
+	property SpriteGUIRendererComponent cardNpc = "2b0c4b82-f2d5-44c5-b761-9c9f4ee2486a"
+	property TextGUIRendererComponent storyText = "2f43115e-ba62-43ee-85aa-1426a0851ccb"
+	property TextGUIRendererComponent goalText = "f423a841-ddc8-4dcf-b911-3c89cf28a579"
+	property Entity gaugeFill = "b8a27d02-ddfc-45ba-8f3c-f9b92e04ec94"
+	property TextGUIRendererComponent progText = "11c3d8e2-46ce-468d-95a1-1e0c6ae355d2"
+	property Entity rewards = "55323360-b7ad-4d26-8d1b-a5fee5ba4cc8"
+	property ButtonComponent btnAction = "6a4787f8-20b5-413a-8a7f-7f441578ff9c"
+	property ButtonComponent btnClose = "b10f1048-0a94-49c6-86b8-5128466f8a85"
+	property ButtonComponent btnGo = "580a5edf-d71c-414b-98f3-c2a43edbe7fe"
+	property TextGUIRendererComponent noticeText = "574bd033-400c-453f-be58-fc71dc2b7562"
+	-- LobbyUI 바인딩
+	property ButtonComponent btnQuest = "016b57fa-265a-47cf-a096-69675423adb1"
+	property SpriteGUIRendererComponent questIcon = "af209bc3-6873-4f7d-9389-1bf3cfd45a9d"
+	property Entity questDot = "64e77296-adc1-4a6f-9dd6-1e13fe24fc16"
+	property Entity questGauge = "75913ed1-149f-41a9-bc67-0b5077a9b6d9"
+	property Entity questFill = "e5b41494-f96c-4653-af39-2547a8ee44c6"
+	property Entity questSel = "13295128-0756-4658-b22b-063bfdcc45c9"
+	property Entity lobbyStage = "7349262b-7dfe-4296-87a2-479c8c772bdf"
+	property Entity lobbyRegion = "978f4f66-bf4a-48aa-bb6d-f9678a9d4bd3"
+
+	property string LobbyMapName = "Lobby"
+	-- 퀘스트 아이콘 (원본 UIWindow2.img/QuestIcon 0·1·2, 4프레임) — output/ui/quest/manifest.json
+	property string IconNew = "90f0182241064740964ba2a259fd82a3,cb87877f185c46c791cc6e3a1756905a,b5ecebe80e4c40be86567be2a2396424,eec5067175334fc7b939c4c2755eba51"
+	property string IconDoing = "69d5508156594fb2a53f0d3cf72fc0a5,e72bc223267e4e56878a0bb2cd69bf08,6ca4851d25e34c5f8dc69c9c539c4229,8f3d443376bd4df2b9586ba69c43f8e3"
+	property string IconDone = "e8cd280ea2fe4ccfbafff52821998e35,b89a1584430e4555b44e07ec4a3953f5,1b279507578d459293f34ac10d1b13cb,957770bf498e4be98045fc1ddbfe3dca"
+	-- NPC: 키=이름|애니메이션 클립|너비|높이 (MSW npc 리소스 묶음 첫 동작)
+	-- 2026-12-02 가이드 퀘스트 NPC 7명 (오르비스 원본, 웡키 제외): 키=이름|클립|원본 너비|원본 높이 (; 로 구분)
+	property string NpcList = "ifp=이프|9668cd0cf8744136a6024cbd5679b503|44|64;lisa=리사|84b13217f06346519d3db509b78ea8ef|52|72;neri=요정 네리|db06b62ac5aa44859709634931d5f626|72|88;edel=요정 에델|05e19af0768447a993058ab623d640da|72|88;shuri=슈리|daf8761ead8e4a2f87da3343d3993446|40|72;ick=시종 이크|b0142f946722461a8e1ad09a92a11350|72|48;minerva=여신 미네르바|3106f34872d04de58da29a4e7efb8e8e|76|92"
+	-- 보상 아이콘 (출석·로비 재화와 같은 그림)
+	property string MesoIcon = "02a489cccff24a139a6c3582a5871f58"
+	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
+	property string EnergyIcon = "3d5c35546d4944598ed6e1be129ff12b"
+	property number TypeSpeed = 40
+	property number GaugeWidth = 432
+	property number LobbyGaugeWidth = 76
+	property number NoticeDuration = 1.8
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		self._T.handlers = {}
+		self._T.lastSeq = nil
+		self._T.waiting = false
+		self._T.noticeT = 0
+		self._T.animT = 0
+		self._T.frame = 1
+		self:LoadTable()
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		if isvalid(self.btnQuest) then self.btnQuest.Entity:SetEnable(false) end
+		self:On(self.tapArea, UITouchDownEvent, function() self:OnTap() end)
+		self:Bind(self.btnPrev, function() self:OnPrev() end)
+		self:Bind(self.btnNext, function() self:OnTap() end)
+		self:Bind(self.btnAccept, function() self:OnAccept() end)
+		self:Bind(self.btnTalkClose, function() self:Close() end)
+		self:Bind(self.btnAction, function() self:OnAction() end)
+		self:Bind(self.btnGo, function() self:OnGo() end)
+		self:Bind(self.btnClose, function() self:Close() end)
+		self:Bind(self.btnQuest, function() self:OnQuestButton() end)
+		if isvalid(self.questDot) then
+			self.questDot:SetEnable(false)
+			_MainPanelLogic:UiNotify(self.questDot:GetChildByName("FxNotify"), true)
+		end
+		if isvalid(self.rewards) then
+			for i = 1, 2 do
+				local k = i
+				local cell = self.rewards:GetChildByName("R" .. tostring(i))
+				if isvalid(cell) then
+					local show = function() self:ShowRewardTip(k) end
+					self:On(cell, UITouchDownEvent, show)
+					_TooltipLogic:Register(cell, show)
+				end
+			end
+		end
+		log("[VRF] QuestUILogic begin (client) quests=" .. tostring(#(self._T.list or {})))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	-- ───────────────────────── 표 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method table Split(string s, string sep)
+		local out = {}
+		for part in string.gmatch(s or "", "[^" .. sep .. "]+") do table.insert(out, part) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LoadTable()
+		-- 표시용 퀘스트 표 (서버와 같은 QuestTable) + 보스 이름.
+		self._T.byId = {}
+		self._T.list = {}
+		self._T.bossName = {}
+		local bt = _DataService:GetTable("BossTable")
+		if bt ~= nil then
+			for i = 1, bt:GetRowCount() do self._T.bossName[bt:GetCell(i, "BossId") or ""] = bt:GetCell(i, "Name") or "" end
+		end
+		local ds = _DataService:GetTable("QuestTable")
+		if ds == nil then return end
+		for i = 1, ds:GetRowCount() do
+			local id = ds:GetCell(i, "Id") or ""
+			if id ~= "" then
+				local q = {
+					id = id, npc = ds:GetCell(i, "Npc") or "wonky", title = ds:GetCell(i, "Title") or "",
+					type = ds:GetCell(i, "Type") or "", target = ds:GetCell(i, "Target") or "",
+					count = math.max(1, math.floor(tonumber(ds:GetCell(i, "Count")) or 1)), rewards = {},
+					talkStart = self:Split(ds:GetCell(i, "TalkStart"), "|"), talkDone = ds:GetCell(i, "TalkDone") or "",
+					desc = ds:GetCell(i, "Desc") or "", unlock = ds:GetCell(i, "Unlock") or "", go = ds:GetCell(i, "Go") or "",
+				}
+				for _, k in ipairs({ "R1", "R2" }) do
+					local kind = ds:GetCell(i, k .. "Type") or ""
+					local amount = math.floor(tonumber(ds:GetCell(i, k .. "Amount")) or 0)
+					if kind ~= "" and amount > 0 then table.insert(q.rewards, { type = kind, amount = amount }) end
+				end
+				self._T.byId[id] = q
+				table.insert(self._T.list, q)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GoalText(table q)
+		local n = self:Comma(q.count)
+		if q.type == "floor" then return "오르비스 탑 " .. n .. "층 클리어" end
+		if q.type == "kill" then return "몬스터 " .. n .. "마리 처치" end
+		if q.type == "boss" then return (self._T.bossName[q.target] or q.target) .. " 처치" end
+		if q.type == "level" then return "계정 레벨 " .. n end
+		if q.type == "draw" then return "장비 뽑기 " .. n .. "회" end
+		if q.type == "fuse" then return "장비 합성 " .. n .. "회" end
+		if q.type == "attend" then return "출석 " .. n .. "회" end
+		return q.title
+	end
+
+	@ExecSpace("ClientOnly")
+	method table NpcInfo(string key)
+		local raw = ""
+		for entry in string.gmatch(self.NpcList, "[^;]+") do
+			local k, v = string.match(entry, "^([^=]+)=(.*)$")
+			if k == key then raw = v end
+		end
+		local p = self:Split(raw, "|")
+		return { name = p[1] or "", clip = p[2] or "", w = tonumber(p[3]) or 200, h = tonumber(p[4]) or 300 }
+	end
+
+	@ExecSpace("ClientOnly")
+	method string IconOf(string kind)
+		if kind == "meso" then return self.MesoIcon end
+		if kind == "energy" then return self.EnergyIcon end
+		return self.DiaIcon
+	end
+
+	@ExecSpace("ClientOnly")
+	method string NameOf(string kind)
+		if kind == "meso" then return "금색 메소" end
+		if kind == "energy" then return "입장 에너지" end
+		return "다이아"
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		local s = tostring(math.floor(n or 0))
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, string.len(s) - 3)
+		end
+		return s .. out
+	end
+
+	-- ───────────────────────── 조회 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Component Comp()
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerQuest")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean InLobby()
+		local player = _UserService.LocalPlayer
+		return isvalid(player) and isvalid(player.CurrentMap) and player.CurrentMap.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	-- ───────────────────────── 열기·대화 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnQuestButton()
+		-- 받기 전 → 대화창 / 진행 중·달성 → 퀘스트 창.
+		---@type PlayerQuest
+		local comp = self:Comp()
+		if comp == nil or not comp.QuestLoaded or comp.QuestCur == "" or not isvalid(self.root) then return end
+		local q = self._T.byId[comp.QuestCur]
+		if q == nil then return end
+		_TooltipLogic:Hide()
+		self._T.waiting = false
+		self.root:SetEnable(true)
+		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		if isvalid(self.talkNotice) then self.talkNotice.Entity:SetEnable(false) end
+		if comp.QuestState == 0 and #q.talkStart > 0 then
+			self:StartTalk(q)
+		else
+			self:OpenCard(q)
+		end
+		log("[VRF] quest open id=" .. q.id .. " st=" .. tostring(comp.QuestState))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetNpc(SpriteGUIRendererComponent spr, string key, number boxW, number boxH)
+		-- NPC 움직이는 그림을 칸 안에 비율 유지로 맞춘다 (칸 아래 기준).
+		if not isvalid(spr) then return end
+		local npc = self:NpcInfo(key)
+		spr.ImageRUID = DataRef(npc.clip)
+		local k = math.min(boxW / npc.w, boxH / npc.h)
+		spr.Entity.UITransformComponent.RectSize = Vector2(npc.w * k, npc.h * k)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StartTalk(table q)
+		-- 가운데 대화창 시작.
+		self._T.q = q
+		self._T.lines = q.talkStart
+		self._T.lineIdx = 1
+		self:SetNpc(self.talkNpc, q.npc, 196, 206)
+		if isvalid(self.talkName) then self.talkName.Text = self:NpcInfo(q.npc).name end
+		if isvalid(self.card) then self.card:SetEnable(false) end
+		if isvalid(self.talk) then
+			self.talk:SetEnable(true)
+			_MainPanelLogic:PopupOpen(self.talkFrame)
+		end
+		self:ShowLine()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowLine()
+		-- 현재 줄을 글자 단위로 나눠 한 글자씩 보이기 시작.
+		local s = self._T.lines[self._T.lineIdx] or ""
+		local chars = {}
+		for ch in string.gmatch(s, "[%z\1-\127\194-\244][\128-\191]*") do table.insert(chars, ch) end
+		self._T.chars = chars
+		self._T.shown = 0
+		self._T.typeT = 0
+		if isvalid(self.lineText) then self.lineText.Text = "" end
+		self:RefreshTalkButtons()
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean LineDone()
+		return self._T.chars == nil or self._T.shown >= #self._T.chars
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsLastLine()
+		return self._T.lines ~= nil and self._T.lineIdx >= #self._T.lines
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshTalkButtons()
+		-- 이전: 첫 줄이면 비활성 / 다음: 마지막 줄이 아니면 / 수락: 마지막 줄을 다 읽으면.
+		local last = self:IsLastLine()
+		if isvalid(self.btnPrev) then _UIButtonLogic:SetDisabled(self.btnPrev.Entity, (self._T.lineIdx or 1) <= 1 or self._T.waiting) end
+		if isvalid(self.btnNext) and self.btnNext.Entity.Enable == last then self.btnNext.Entity:SetEnable(not last) end
+		local acc = last
+		if isvalid(self.btnAccept) then
+			if self.btnAccept.Entity.Enable ~= acc then self.btnAccept.Entity:SetEnable(acc) end
+			if acc then _UIButtonLogic:SetDisabled(self.btnAccept.Entity, not self:LineDone() or self._T.waiting) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnTap()
+		-- 다음: 글자 다 보이기 → 다음 줄 (마지막 줄에서는 수락 버튼으로).
+		if not isvalid(self.talk) or not self.talk.Enable then return end
+		if not self:LineDone() then
+			self._T.shown = #self._T.chars
+			self:UpdateLineText()
+			return
+		end
+		if not self:IsLastLine() then
+			self._T.lineIdx = self._T.lineIdx + 1
+			self:ShowLine()
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPrev()
+		if not isvalid(self.talk) or not self.talk.Enable or (self._T.lineIdx or 1) <= 1 then return end
+		self._T.lineIdx = self._T.lineIdx - 1
+		self:ShowLine()
+		self._T.shown = #self._T.chars
+		self:UpdateLineText()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateLineText()
+		if not isvalid(self.lineText) then return end
+		self.lineText.Text = table.concat(self._T.chars, "", 1, self._T.shown)
+		if self:LineDone() then self:RefreshTalkButtons() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnAccept()
+		-- 대화 마지막 줄의 수락.
+		---@type PlayerQuest
+		local comp = self:Comp()
+		local q = self._T.q
+		if comp == nil or q == nil or self._T.waiting or comp.QuestCur ~= q.id or comp.QuestState ~= 0 then return end
+		self._T.waiting = true
+		self._T.waitT = 8
+		self:RefreshTalkButtons()
+		comp:RequestAccept()
+		log("[VRF] quest accept request " .. q.id)
+	end
+
+	-- ───────────────────────── 퀘스트 창 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OpenCard(table q)
+		self._T.q = q
+		self._T.sig = nil
+		if isvalid(self.talk) then self.talk:SetEnable(false) end
+		self:SetNpc(self.cardNpc, q.npc, 188, 204)
+		if isvalid(self.card) then
+			self.card:SetEnable(true)
+			_MainPanelLogic:PopupOpen(self.cardFrame)
+		end
+		self:RefreshCard(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshCard(boolean force)
+		---@type PlayerQuest
+		local comp = self:Comp()
+		local q = self._T.q
+		if comp == nil or q == nil or not isvalid(self.card) or not self.card.Enable then return end
+		local same = comp.QuestCur == q.id
+		local st = 0
+		if same then st = comp.QuestState end
+		local prog = 0
+		if same then prog = comp.QuestProg end
+		if same and st == 2 then prog = q.count end
+		local sig = q.id .. "|" .. tostring(st) .. "|" .. tostring(prog) .. "|" .. tostring(self._T.waiting)
+		if not force and self._T.sig == sig then return end
+		self._T.sig = sig
+		if isvalid(self.titleText) then self.titleText.Text = q.title end
+		if isvalid(self.goalText) then self.goalText.Text = self:GoalText(q) end
+		if isvalid(self.storyText) then
+			local story = q.desc
+			if st == 2 and q.talkDone ~= "" then story = self:NpcInfo(q.npc).name .. " : " .. string.gsub(q.talkDone, "|", " ") end
+			self.storyText.Text = story
+		end
+		local ratio = 0
+		if st >= 1 then ratio = math.min(1, prog / q.count) end
+		if isvalid(self.gaugeFill) then
+			local tr = self.gaugeFill.UITransformComponent
+			tr.RectSize = Vector2(math.max(1, self.GaugeWidth * ratio), tr.RectSize.y)
+			self.gaugeFill:SetEnable(ratio > 0)
+		end
+		-- 기능이 아직 잠겼으면 진행 숫자 대신 "Lv.N 해금" (계정 레벨 목표는 진행 숫자 그대로)
+		local locked = q.unlock ~= "" and q.type ~= "level" and not _UnlockRules:IsOpenLocal(q.unlock)
+		if isvalid(self.progText) then
+			if locked then self.progText.Text = _UnlockRules:LockText(q.unlock)
+			else self.progText.Text = self:Comma(math.min(prog, q.count)) .. " / " .. self:Comma(q.count) end
+		end
+		if isvalid(self.rewards) then
+			local n = #q.rewards
+			for i = 1, 2 do
+				local cell = self.rewards:GetChildByName("R" .. tostring(i))
+				if isvalid(cell) then
+					local rw = q.rewards[i]
+					cell:SetEnable(rw ~= nil)
+					if rw ~= nil then
+						local x = 0
+						if n == 2 then x = (i - 1.5) * 124 end
+						cell.UITransformComponent.anchoredPosition = Vector2(x, cell.UITransformComponent.anchoredPosition.y)
+						local icon = cell:GetChildByName("Icon")
+						if isvalid(icon) then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self:IconOf(rw.type)) end
+						local cnt = cell:GetChildByName("Count")
+						if isvalid(cnt) then cnt.TextGUIRendererComponent.Text = self:Comma(rw.amount) end
+					end
+				end
+			end
+		end
+		if isvalid(self.btnAction) then
+			local label = "확인"
+			if st == 2 then label = "보상 받기" end
+			if self.btnAction.Entity.TextGUIRendererComponent ~= nil then self.btnAction.Entity.TextGUIRendererComponent.Text = label end
+			_UIButtonLogic:SetDisabled(self.btnAction.Entity, self._T.waiting)
+		end
+		-- 바로가기(파랑): 진행 중이고 갈 곳이 있을 때만. 없으면 확인 버튼을 가운데로
+		local showGo = st == 1 and q.go ~= "" and isvalid(self.btnGo)
+		if isvalid(self.btnGo) and self.btnGo.Entity.Enable ~= showGo then self.btnGo.Entity:SetEnable(showGo) end
+		if isvalid(self.btnGo) and showGo then _UIButtonLogic:SetDisabled(self.btnGo.Entity, locked) end
+		if isvalid(self.btnAction) then
+			local tr = self.btnAction.Entity.UITransformComponent
+			local x = 0
+			if showGo then x = 150 end
+			if math.abs(tr.anchoredPosition.x - x) > 0.5 then tr.anchoredPosition = Vector2(x, tr.anchoredPosition.y) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnAction()
+		-- 보상 받기 / 확인(닫기).
+		---@type PlayerQuest
+		local comp = self:Comp()
+		local q = self._T.q
+		if comp == nil or q == nil or self._T.waiting then return end
+		if comp.QuestCur ~= q.id or comp.QuestState ~= 2 then
+			self:Close()
+			return
+		end
+		self._T.waiting = true
+		self._T.waitT = 8
+		self._T.sig = nil
+		comp:RequestClaim()
+		log("[VRF] quest claim request " .. q.id)
+		self:RefreshCard(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleReply(Component comp)
+		---@type PlayerQuest
+		local pq = comp
+		local wasWaiting = self._T.waiting
+		self._T.waiting = false
+		self._T.sig = nil
+		local msg = pq.QuestMsg
+		log("[VRF] quest reply client msg=" .. msg .. " result=" .. pq.QuestResult)
+		if not wasWaiting or not self:IsOpen() then return end
+		if msg == "ok" then
+			if string.sub(pq.QuestResult, 1, 6) == "claim:" then
+				self:Close()
+				return
+			end
+			-- 수락: 대화창 → 퀘스트 창
+			if self._T.q ~= nil then self:OpenCard(self._T.q) end
+			return
+		end
+		if msg ~= "busy" then
+			local texts = {
+				notready = "불러오는 중입니다",
+				lobby = "로비에서만 할 수 있습니다",
+				energy_full = "입장 에너지가 가득 찼습니다",
+				save_fail = "저장에 실패했습니다. 잠시 후 다시 시도해 주세요",
+			}
+			self:Notice(texts[msg] or "다시 시도해 주세요")
+		end
+		self:RefreshTalkButtons()
+		self:RefreshCard(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Notice(string text)
+		-- 열린 창(대화창 또는 퀘스트 창)의 짧은 안내.
+		local n = self.noticeText
+		if isvalid(self.talk) and self.talk.Enable then n = self.talkNotice end
+		if not isvalid(n) then return end
+		n.Text = text
+		n.Entity:SetEnable(true)
+		-- 퀘스트 창 안내는 줄거리 칸 자리에 뜬다: 그동안 줄거리 숨김
+		if n == self.noticeText and isvalid(self.storyText) then self.storyText.Entity:SetEnable(false) end
+		self._T.noticeT = self.NoticeDuration
+		self._T.noticeEnt = n.Entity
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowRewardTip(integer i)
+		local q = self._T.q
+		if q == nil or q.rewards[i] == nil or not isvalid(self.rewards) then return end
+		local rw = q.rewards[i]
+		_TooltipLogic:ShowText(self.rewards:GetChildByName("R" .. tostring(i)), self:NameOf(rw.type), self:Comma(rw.amount))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnGo()
+		-- 바로가기: 창을 닫고 그 기능 화면을 연다.
+		local q = self._T.q
+		if q == nil or q.go == "" then return end
+		local go = q.go
+		self:Close()
+		local ok, err = pcall(function()
+			if go == "stage" or go == "boss" then _LobbyUILogic:OpenStageSelect()
+			elseif go == "equip" then
+				-- 장비 뽑기: 하단 '뽑기' 탭의 [장비] 탭
+				_MainNavUILogic:SelectTab(4)
+				_EquipGachaUILogic:SetTab(2)
+			elseif go == "fuse" then _SlotUILogic:Open()
+			elseif go == "chargacha" then
+				_MainNavUILogic:SelectTab(4)
+				_EquipGachaUILogic:SetTab(1)
+			elseif go == "engrave" then _EngraveUILogic:Open()
+			elseif go == "relic" then _RelicUILogic:Open()
+			elseif go == "pet" then _PetUILogic:Open()
+			elseif go == "grace" then _GraceUILogic:Open()
+			elseif go == "cube" then _SlotUILogic:Open()
+			elseif go == "offline" then _OfflineUILogic:Open()
+			elseif go == "attend" then _AttendanceUILogic:Open() end
+		end)
+		log("[VRF] quest go " .. go .. " ok=" .. tostring(ok) .. " " .. tostring(err))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		if not self:IsOpen() then return end
+		_TooltipLogic:Hide()
+		self.root:SetEnable(false)
+		self._T.q = nil
+		log("[VRF] quest close")
+	end
+
+	-- ───────────────────────── 매 프레임 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		---@type PlayerQuest
+		local comp = self:Comp()
+		if comp ~= nil and comp.QuestLoaded then
+			if self._T.lastSeq == nil then
+				self._T.lastSeq = comp.QuestSeq
+			elseif comp.QuestSeq ~= self._T.lastSeq then
+				self._T.lastSeq = comp.QuestSeq
+				self._T.replyT = 0.15
+			end
+			if self._T.replyT ~= nil then
+				self._T.replyT = self._T.replyT - delta
+				if self._T.replyT <= 0 then
+					self._T.replyT = nil
+					self:HandleReply(comp)
+				end
+			end
+		end
+		if self._T.waiting then
+			self._T.waitT = (self._T.waitT or 0) - delta
+			if self._T.waitT <= 0 then
+				self._T.waiting = false
+				self._T.sig = nil
+				log_warning("[VRF] quest reply timeout")
+			end
+		end
+		local inLobby = self:InLobby()
+		if self:IsOpen() then
+			if not inLobby then self:Close() end
+		end
+		if self:IsOpen() then
+			-- 한 글자씩
+			if isvalid(self.talk) and self.talk.Enable and not self:LineDone() then
+				self._T.typeT = self._T.typeT + delta * self.TypeSpeed
+				local n = math.min(#self._T.chars, math.floor(self._T.typeT))
+				if n ~= self._T.shown then
+					self._T.shown = n
+					self:UpdateLineText()
+				end
+			end
+			self:RefreshCard(false)
+			if self._T.noticeT > 0 then
+				self._T.noticeT = self._T.noticeT - delta
+				if self._T.noticeT <= 0 and isvalid(self._T.noticeEnt) then
+					self._T.noticeEnt:SetEnable(false)
+					if isvalid(self.storyText) then self.storyText.Entity:SetEnable(true) end
+				end
+			end
+		end
+		self._T.tick = (self._T.tick or 0) - delta
+		if self._T.tick <= 0 then
+			self._T.tick = 0.25
+			self:RefreshLobbyButton(comp, inLobby)
+		end
+		-- 아이콘 크기는 고정(커졌다 작아지는 연출은 사용자 요청으로 뺐다).
+		if isvalid(self.questIcon) then
+			local tr = self.questIcon.Entity.UITransformComponent
+			if math.abs(tr.RectSize.x - 88) > 0.3 then tr.RectSize = Vector2(88, 88) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshLobbyButton(Component compAny, boolean inLobby)
+		-- 로비 퀘스트 칸: 상태별 아이콘(4프레임), 알림 점(받기 전·달성), 진행 막대(진행 중).
+		if not isvalid(self.btnQuest) then return end
+		---@type PlayerQuest
+		local comp = compAny
+		local hide = not inLobby or comp == nil or not comp.QuestLoaded or comp.QuestCur == ""
+			or (isvalid(self.lobbyStage) and self.lobbyStage.Enable) or (isvalid(self.lobbyRegion) and self.lobbyRegion.Enable)
+		local btn = self.btnQuest.Entity
+		if btn.Enable == hide then btn:SetEnable(not hide) end
+		if hide then return end
+		local st = comp.QuestState
+		local list = self.IconDoing
+		if st == 0 then list = self.IconNew end
+		if st == 2 then list = self.IconDone end
+		local frames = self:Split(list, ",")
+		self._T.frame = (self._T.frame % #frames) + 1
+		if isvalid(self.questIcon) then self.questIcon.ImageRUID = DataRef(frames[self._T.frame]) end
+		local dot = st ~= 1
+		if isvalid(self.questDot) and self.questDot.Enable ~= dot then self.questDot:SetEnable(dot) end
+		-- 받을 퀘스트·달성 퀘스트 알림은 빨간 점만 쓴다. 칸 배경을 없앤 뒤 네모 하이라이트(fx_select_loop)는 어색해서 쓰지 않는다.
+		if self._T.pulseOn ~= dot then
+			self._T.pulseOn = dot
+			if isvalid(self.questSel) and self.questSel.Enable then self.questSel:SetEnable(false) end
+		end
+		local q = self._T.byId[comp.QuestCur]
+		local showGauge = st == 1 and q ~= nil
+		if isvalid(self.questGauge) and self.questGauge.Enable ~= showGauge then self.questGauge:SetEnable(showGauge) end
+		if showGauge and isvalid(self.questFill) then
+			local tr = self.questFill.UITransformComponent
+			tr.RectSize = Vector2(math.max(1, self.LobbyGaugeWidth * math.min(1, comp.QuestProg / q.count)), tr.RectSize.y)
+		end
+	end
+
+end

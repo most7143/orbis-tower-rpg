@@ -146,9 +146,11 @@ script TowerRunManager extends Component
 	property string ShopJson = ""
 	@Sync
 	property integer ShopSeq = 0
-	-- 다시 뽑기 첫 비용(처치 메소 배수)과 누를 때마다 오르는 비율, 판매 환급 비율
+	-- 장신구 뽑기 (2026-12-02): 들를 때마다 첫 뽑기 무료, 그다음 비용 = 처치 메소 × ShopRerollMul, 뽑을 때마다 ShopRerollGrowth 배.
+	-- 천장: 유니크 이상 없이 GachaPityMax 번째 뽑기는 유니크 이상 확정 (판 안에서 이어짐).
 	property number ShopRerollMul = 2
-	property number ShopRerollGrowth = 1.5
+	property number ShopRerollGrowth = 2
+	property integer GachaPityMax = 10
 	property number ShopSellRate = 0.5
 	-- 판 안 메소 장비 강화 사용 안 함
 	property boolean InRunEnhanceDisabled = true
@@ -344,7 +346,7 @@ script TowerRunManager extends Component
 	@Sync
 	property integer BookSeq = 0
 	-- 상점 스테이지 오브젝트: 장신구 상인 → 마법의 서 → 포탈 순으로 자동 이동
-	property string MerchantRUID = "bcfe14337469478cb532b66d752269d1"
+	property string MerchantRUID = "123ef59be0304577baf79587399b6511"
 	property string BookRUID = "d16280b9ce154eba8882edbcc1bb312f"
 	property number MerchantX = -0.2
 	property number BookX = 1.4
@@ -4018,8 +4020,10 @@ script TowerRunManager extends Component
 		end
 		self:ClearPortals()
 		self:ClearNpcs()
-		self._T.acc = { {}, {}, {} }
+		self._T.acc = {}
 		self._T.accUndying = {}
+		self._T.pity = 0
+		self._T.pull = nil
 		self:SyncAccessories()
 		self.Level = startLevel
 		self.Exp = 0
@@ -5211,6 +5215,11 @@ script TowerRunManager extends Component
 		-- 클라이언트 메소 드롭 연출 신호 (KillSeq 변화 감지)
 		self.LastKillMeso = meso
 		self.KillSeq = self.KillSeq + 1
+		-- 퀘스트 누적: 몬스터 처치 (디버그 판 제외)
+		if not self._T.debugRun and isvalid(self._T.player) then
+			local quest = self._T.player:GetComponent("script.PlayerQuest")
+			if quest ~= nil then quest:AddCount("kill", 1) end
+		end
 		-- 하단 바 = 웨이브 진행 (처치마다 1칸, BeginWave가 ExpToNext를 웨이브 크기로 맞춤)
 		if self.StageLevelUp then self.Exp = math.min(self.ExpToNext, self.Exp + 1) end
 		-- 경험치 없음: 레벨업은 스테이지를 통과할 때만 (DoLevelUp)
@@ -6379,8 +6388,8 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method table RollAccessory(string slot)
-		-- 진열 장신구 1개: 종류 안에서 무작위 + 등급 확률 + 등급별 배율·부가 옵션.
+	method table RollAccessory(string slot, integer minGrade)
+		-- 뽑기 장신구 1개: 종류 안에서 무작위 + 등급 확률 + 등급별 배율·부가 옵션. minGrade 미만 등급은 확률 0 (천장).
 		local list = self._T.accBySlot[slot] or {}
 		if #list == 0 then return nil end
 		local d = list[_UtilLogic:RandomIntegerRange(1, #list)]
@@ -6389,7 +6398,8 @@ script TowerRunManager extends Component
 		local sum = 0
 		for i, g in ipairs(self._T.accGrades) do
 			chances[i] = g.chance
-			sum = sum + g.chance
+			if g.grade < minGrade then chances[i] = 0 end
+			sum = sum + chances[i]
 		end
 		local shift = math.min(chances[1] or 0, self:Bonus("ShopEpic") * sum / 100)
 		if shift > 0 and #chances > 1 then
@@ -6398,8 +6408,9 @@ script TowerRunManager extends Component
 			for i = 2, #chances do chances[i] = chances[i] + shift * (upper > 0 and self._T.accGrades[i].chance / upper or 1 / (#chances - 1)) end
 		end
 		local r = _UtilLogic:RandomDouble() * sum
-		local gr = self._T.accGrades[1]
+		local gr = self._T.accGrades[#self._T.accGrades]
 		for i, g in ipairs(self._T.accGrades) do
+			if chances[i] <= 0 then continue end
 			r = r - chances[i]
 			if r <= 0 then gr = g break end
 		end
@@ -6446,19 +6457,48 @@ script TowerRunManager extends Component
 		if key ~= "MesoPct" and isvalid(actor) then pot = pot + self:PetActorBonus(key) end
 		-- 각인 가속 루트: 쿨타임 감소는 전투 컴포넌트가 이 경로(CdReduce)로만 읽으므로 여기서 더한다 (구성원 전원)
 		if key == "CdReduce" and isvalid(actor) then pot = pot + self:TalentValue("CdReduce") end
+		-- 장신구 개편(2026-12-02): 파티 공용 3칸 → 모든 구성원에게 같은 값 + 같은 등급 2·3개 세트 효과.
 		local acc = self._T.acc
 		if acc == nil or self._T.accDefs == nil then return pot * sign end
-		local total = 0
+		local total = self:AccSetBonus(key)
+		for _, item in pairs(acc) do total = total + self:AccessoryValue(item, key) end
 		if key == "MesoPct" or not isvalid(actor) then
 			if key ~= "MesoPct" then return 0 end
-			for m = 1, 3 do
-				for _, item in pairs(acc[m] or {}) do total = total + self:AccessoryValue(item, key) end
-			end
 			return total
 		end
-		local index = self:GoddessActorIndex(actor)
-		for _, item in pairs(acc[index] or {}) do total = total + self:AccessoryValue(item, key) end
 		return (total + pot) * sign
+	end
+
+	@ExecSpace("ServerOnly")
+	method table AccSetDefs()
+		-- 같은 등급 세트: 에픽 = 보스 장신구, 유니크 = 여명, 레전더리 = 칠흑. 일반은 세트 없음.
+		-- [등급] = { [2] = { {효과, 값}, ... }, [3] = { ... } }  (3세트는 2세트 값을 대신한다)
+		return {
+			[3] = { [2] = { { "AtkPct", 5 } }, [3] = { { "AtkPct", 10 } } },
+			[4] = { [2] = { { "AtkPct", 8 } }, [3] = { { "AtkPct", 15 }, { "HpPct", 10 } } },
+			[5] = { [2] = { { "AtkPct", 12 } }, [3] = { { "AtkPct", 22 }, { "CritDmg", 15 } } },
+		}
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccSetBonus(string effect)
+		-- 공용 3칸 중 같은 등급 개수로 세트 효과 합계.
+		local counts = {}
+		for _, item in pairs(self._T.acc or {}) do
+			local g = tonumber(item.grade) or 1
+			counts[g] = (counts[g] or 0) + 1
+		end
+		local total = 0
+		for g, defs in pairs(self:AccSetDefs()) do
+			local n = math.min(3, counts[g] or 0)
+			local list = defs[n]
+			if list ~= nil then
+				for _, e in ipairs(list) do
+					if e[1] == effect then total = total + e[2] end
+				end
+			end
+		end
+		return total
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6491,9 +6531,11 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void SyncAccessories()
 		-- 장착 상태를 클라이언트로: "구성원번호=장신구" 를 / 로 이어 붙인다.
+		-- 파티 공용 3칸: "0=장신구" 를 / 로 이어 붙인다.
 		local parts = {}
-		for m = 1, 3 do
-			for _, item in pairs((self._T.acc or {})[m] or {}) do table.insert(parts, tostring(m) .. "=" .. self:EncodeAccessory(item)) end
+		for _, slot in ipairs({ "Ring", "Pendant", "Earring" }) do
+			local item = (self._T.acc or {})[slot]
+			if item ~= nil then table.insert(parts, "0=" .. self:EncodeAccessory(item)) end
 		end
 		self.AccessoryJson = table.concat(parts, "/")
 		self:RecalcStats()
@@ -6501,38 +6543,26 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void SyncShop()
-		-- 진열대·다시 뽑기 비용을 클라이언트로: "다시뽑기비용|칸번호=팔림(0/1)=장신구/..." 형식.
-		local parts = {}
-		for i, item in ipairs(self._T.shopItems or {}) do
-			local sold = "0"
-			if item.sold then sold = "1" end
-			table.insert(parts, tostring(i) .. "=" .. sold .. "=" .. self:EncodeAccessory(item))
-		end
-		self.ShopJson = tostring(self._T.shopReroll or 0) .. "|" .. table.concat(parts, "/")
+		-- 뽑기 상태를 클라이언트로: "다음비용|천장횟수|천장최대|뽑은장신구(없으면 빈칸)|뽑은번호".
+		local cost = self._T.shopReroll or 0
+		if self._T.shopFree then cost = 0 end
+		local pulled = ""
+		if self._T.pull ~= nil then pulled = self:EncodeAccessory(self._T.pull) end
+		self.ShopJson = tostring(cost) .. "|" .. tostring(self._T.pity or 0) .. "|" .. tostring(self.GachaPityMax) .. "|" .. pulled .. "|" .. tostring(self._T.pullNo or 0)
 		self.ShopSeq = self.ShopSeq + 1
 	end
 
 	@ExecSpace("ServerOnly")
-	method void RollShopStock()
-		-- 진열대: 반지·펜던트·귀고리 1칸씩.
-		local items = {}
-		for _, slot in ipairs({ "Ring", "Pendant", "Earring" }) do
-			local it = self:RollAccessory(slot)
-			if it ~= nil then table.insert(items, it) end
-		end
-		self._T.shopItems = items
-	end
-
-	@ExecSpace("ServerOnly")
 	method void OpenWorkshop()
-		-- 정비소 입장: 진열대를 새로 채우고 다시 뽑기 비용을 처음 값으로.
+		-- 장신구 뽑기 입장: 첫 뽑기 무료, 다음 비용은 처음 값으로. 천장 횟수는 판 안에서 이어진다.
 		self:LoadAccessoryTables()
-		self:RollShopStock()
+		self._T.pull = nil
 		self._T.shopReroll = math.max(1, math.floor(self:KillMeso() * self.ShopRerollMul + 0.5))
+		self._T.shopFree = true
 		self:SyncShop()
 		self:SyncAccessories()
 		self.RunState = "SHOP"
-		log("[VRF] workshop open items=" .. tostring(#(self._T.shopItems or {})) .. " reroll=" .. tostring(self._T.shopReroll))
+		log("[VRF] workshop open cost=" .. tostring(self._T.shopReroll) .. " pity=" .. tostring(self._T.pity or 0))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6542,77 +6572,77 @@ script TowerRunManager extends Component
 		return isvalid(player) and player.PlayerComponent.UserId == uid and self.RunState == "SHOP"
 	end
 
-	@ExecSpace("ServerOnly")
-	method void SellAccessory(integer who, string slot)
-		-- 끼워 둔 장신구 판매 (산 값의 절반 환급).
-		local item = ((self._T.acc or {})[who] or {})[slot]
-		if item == nil then return end
-		local back = math.floor((item.price or 0) * self.ShopSellRate + 0.5)
-		self.Meso = self.Meso + back
-		self._T.acc[who][slot] = nil
-		log("[VRF] accessory sold who=" .. tostring(who) .. " " .. item.id .. " +" .. tostring(back))
-	end
-
 	@ExecSpace("Server")
-	method void RequestShopBuy(integer index, integer who)
-		-- 진열 장신구 구매 → 그 구성원의 같은 종류 칸에 바로 장착 (끼워 둔 것은 판매).
+	method void RequestGachaPull()
+		-- 뽑기 1회 (뽑은 것을 장착·버리기 하기 전에는 다시 못 뽑는다).
 		if not self:ShopRequester(senderUserId) then return end
-		self:DoShopBuy(index, who)
+		self:DoGachaPull()
 	end
 
 	@ExecSpace("ServerOnly")
-	method void DoShopBuy(integer index, integer who)
-		-- 장신구 구매 실제 처리 (직접 구매 / 오토 공통).
-		if self.RunState ~= "SHOP" then return end
-		local item = (self._T.shopItems or {})[index]
-		if item == nil or item.sold or who < 1 or who > 3 then return end
-		if self.Meso < item.price then return end
-		self.Meso = self.Meso - item.price
-		self:SellAccessory(who, item.slot)
-		local own = { id = item.id, slot = item.slot, grade = item.grade, mul = item.mul, subs = item.subs, price = item.price }
-		self._T.acc[who][item.slot] = own
-		item.sold = true
-		self:SyncShop()
-		self:SyncAccessories()
-		log("[VRF] accessory buy " .. item.id .. " grade=" .. tostring(item.grade) .. " -> who " .. tostring(who))
-	end
-
-	@ExecSpace("Server")
-	method void RequestShopReroll()
-		-- 유료 다시 뽑기: 비용은 누를 때마다 오른다.
-		if not self:ShopRequester(senderUserId) then return end
+	method boolean DoGachaPull()
+		-- 뽑기 실제 처리 (직접 / 오토 공통). 종류(반지·펜던트·귀고리)도 무작위.
+		if self.RunState ~= "SHOP" or self._T.pull ~= nil then return false end
 		local cost = self._T.shopReroll or 0
-		if self.Meso < cost then return end
-		self.Meso = self.Meso - cost
-		self._T.shopReroll = math.floor(cost * self.ShopRerollGrowth + 0.5)
-		self:RollShopStock()
+		if self._T.shopFree then
+			cost = 0
+		elseif self.Meso < cost then
+			return false
+		end
+		local slots = { "Ring", "Pendant", "Earring" }
+		local pity = self._T.pity or 0
+		local minGrade = 0
+		if pity + 1 >= self.GachaPityMax then minGrade = 4 end
+		local it = self:RollAccessory(slots[_UtilLogic:RandomIntegerRange(1, 3)], minGrade)
+		if it == nil then return false end
+		if self._T.shopFree then
+			self._T.shopFree = false
+		else
+			self.Meso = self.Meso - cost
+			self._T.shopReroll = math.floor(cost * self.ShopRerollGrowth + 0.5)
+		end
+		if it.grade >= 4 then self._T.pity = 0 else self._T.pity = pity + 1 end
+		self._T.pull = it
+		self._T.pullNo = (self._T.pullNo or 0) + 1
 		self:SyncShop()
-		log("[VRF] workshop reroll paid=" .. tostring(cost) .. " next=" .. tostring(self._T.shopReroll))
+		log("[VRF] gacha pull " .. it.id .. " grade=" .. tostring(it.grade) .. " paid=" .. tostring(cost) .. " pity=" .. tostring(self._T.pity) .. " forced=" .. tostring(minGrade > 0))
+		return true
 	end
 
 	@ExecSpace("Server")
-	method void RequestAccUnequip(integer who, string slot)
-		-- 장신구 빼기 = 바로 판매.
+	method void RequestGachaEquip()
+		-- 뽑은 장신구를 같은 종류 공용 칸에 장착 (전에 낀 것은 사라진다).
 		if not self:ShopRequester(senderUserId) then return end
-		self:SellAccessory(who, slot)
+		self:DoGachaEquip()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoGachaEquip()
+		local it = self._T.pull
+		if it == nil then return end
+		self._T.acc = self._T.acc or {}
+		self._T.acc[it.slot] = { id = it.id, slot = it.slot, grade = it.grade, mul = it.mul, subs = it.subs, price = it.price }
+		self._T.pull = nil
+		self:SyncShop()
 		self:SyncAccessories()
+		log("[VRF] gacha equip " .. it.id .. " grade=" .. tostring(it.grade) .. " slot=" .. it.slot)
 	end
 
 	@ExecSpace("Server")
-	method void RequestAccMove(integer fromMember, integer toMember, string slot)
-		-- 구성원끼리 같은 종류 장신구 바꿔 끼기.
+	method void RequestGachaDiscard()
+		-- 뽑은 장신구 버리기.
 		if not self:ShopRequester(senderUserId) then return end
-		if fromMember < 1 or fromMember > 3 or toMember < 1 or toMember > 3 or fromMember == toMember then return end
-		local a = self._T.acc[fromMember][slot]
-		self._T.acc[fromMember][slot] = self._T.acc[toMember][slot]
-		self._T.acc[toMember][slot] = a
-		self:SyncAccessories()
+		if self._T.pull == nil then return end
+		log("[VRF] gacha discard " .. self._T.pull.id)
+		self._T.pull = nil
+		self:SyncShop()
 	end
 
 	@ExecSpace("Server")
 	method void RequestShopLeave()
 		-- 정비소 나가기 → 마법의 서로 걸어간다 (그다음 포탈).
 		if not self:ShopRequester(senderUserId) then return end
+		self._T.pull = nil
 		self:BeginPartyWalk(self.BookX - self.NpcStandGap, "book")
 	end
 
@@ -6710,32 +6740,20 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void AutoShop()
-		-- 정비소: 판 안 메소로 살 수 있는 장신구를 등급 높은 순으로 사서 빈 칸(구성원 순서)에 장착. 빈 칸이 없으면 사지 않는다. 그다음 바로 마법의 서로.
-		local list = {}
-		for i, it in ipairs(self._T.shopItems or {}) do
-			if not it.sold then table.insert(list, { i = i, it = it }) end
-		end
-		table.sort(list, function(a, b)
-			local ga = tonumber(a.it.grade) or 0
-			local gb = tonumber(b.it.grade) or 0
-			if ga ~= gb then return ga > gb end
-			return a.i < b.i
-		end)
-		local members = math.max(1, math.min(3, #self:Heroes()))
-		local bought = {}
-		for _, x in ipairs(list) do
-			if self.Meso >= (x.it.price or 0) then
-				for m = 1, members do
-					local own = (self._T.acc or {})[m]
-					if own ~= nil and own[x.it.slot] == nil then
-						self:DoShopBuy(x.i, m)
-						table.insert(bought, x.it.id .. "->" .. tostring(m))
-						break
-					end
-				end
+		-- 오토: 무료 뽑기 1회만 하고, 칸이 비었거나 등급이 더 높으면 장착 (아니면 버림). 그다음 바로 마법의 서로.
+		local got = "none"
+		if self:DoGachaPull() then
+			local it = self._T.pull
+			local cur = (self._T.acc or {})[it.slot]
+			if cur == nil or (tonumber(it.grade) or 0) > (tonumber(cur.grade) or 0) then
+				self:DoGachaEquip()
+				got = it.id
+			else
+				self._T.pull = nil
+				self:SyncShop()
 			end
 		end
-		log("[VRF] auto shop bought=" .. tostring(#bought) .. " " .. table.concat(bought, ",") .. " meso=" .. tostring(self.Meso))
+		log("[VRF] auto gacha equip=" .. got .. " meso=" .. tostring(self.Meso))
 		self:BeginPartyWalk(self.BookX - self.NpcStandGap, "book")
 	end
 
@@ -7124,7 +7142,7 @@ script TowerRunManager extends Component
 	method void SpawnShopNpcs()
 		-- 상점 스테이지 오브젝트: 장신구 상인과 마법의 서 (포탈 모델 재사용, 터치는 반응 없음).
 		self._T.npcs = {}
-		local list = { { x = self.MerchantX, ruid = self.MerchantRUID, label = "장신구 상인", scale = 1, y = 1.25 }, { x = self.BookX, ruid = self.BookRUID, label = "마법의 서", scale = self.BookScale, y = 2.25 } }
+		local list = { { x = self.MerchantX, ruid = self.MerchantRUID, label = "장신구 뽑기", scale = 0.85, y = 1.6 }, { x = self.BookX, ruid = self.BookRUID, label = "마법의 서", scale = self.BookScale, y = 2.25 } }
 		for k, d in ipairs(list) do
 			local ent = _SpawnService:SpawnByModelId(self.PortalModelId, "ShopNpc" .. tostring(k), Vector3(d.x, self.MonsterPos.y, 0), self.Entity)
 			if isvalid(ent) then

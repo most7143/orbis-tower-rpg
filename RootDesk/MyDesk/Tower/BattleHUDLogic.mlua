@@ -138,7 +138,8 @@ script BattleHUDLogic extends Logic
 		local running = mgr ~= nil and s ~= "WAIT" and s ~= "READY" and s ~= "RESULT" and s ~= "DEFEAT" and s ~= "JOBSELECT"
 		local panel = _MainPanelLogic.panelRoot
 		local panelOpen = isvalid(panel) and panel.Enable
-		local show = running and not panelOpen
+		-- 장신구 뽑기 창(SHOP)이 열려 있으면 창 위에 겹치므로 숨긴다
+		local show = running and not panelOpen and s ~= "SHOP"
 		if btn.Enable ~= show then btn:SetEnable(show) end
 		if mgr ~= nil then _AutoRunLogic:EnsureClient() end
 		-- 켜짐 값: 서버 저장값을 받았으면 클라이언트 값(누른 즉시 반영), 아니면 판 매니저 값
@@ -433,6 +434,18 @@ script BattleHUDLogic extends Logic
 		end
 		for k = 1, 3 do
 			local ck = k
+			-- 초상화를 누르면 직업 이름 (카드에 이름 글자를 쓰지 않음)
+			local face = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Portrait")
+			if isvalid(face) then
+				local showFace = function()
+					local t = (self._T.jobLabels or {})[ck]
+					if t == nil then _TooltipLogic:Hide() return end
+					_TooltipLogic:ShowText(face, t, "")
+				end
+				local hf = face:ConnectEvent(UITouchDownEvent, showFace)
+				table.insert(self._T.bossHandlers, { entity = face, evt = UITouchDownEvent, fn = hf })
+				_TooltipLogic:Register(face, showFace)
+			end
 			local res = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Res")
 			if isvalid(res) then
 				local show = function()
@@ -1160,6 +1173,12 @@ script BattleHUDLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
 		-- 매 프레임 판 상태(@Sync)를 읽어 HUD를 갱신한다.
+		if self._T.breakPulse ~= nil then
+			for key, t in pairs(self._T.breakPulse) do
+				local left = t - delta
+				if left <= 0 then self._T.breakPulse[key] = nil else self._T.breakPulse[key] = left end
+			end
+		end
 		local player = _UserService.LocalPlayer
 		if not isvalid(player) then return end
 		local map = player.CurrentMap
@@ -1304,6 +1323,45 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string BehaviorId(Component mgr, string skillId)
+		-- 칸에 보이는 새 스킬 Id → 돌파가 저장되는 동작 기준 Id (SkillAlias "동작=새 스킬"). 없으면 그대로.
+		for entry in string.gmatch(mgr.SkillAlias or "", "[^,]+") do
+			local p = string.find(entry, "=", 1, true)
+			if p ~= nil and string.sub(entry, p + 1) == skillId then return string.sub(entry, 1, p - 1) end
+		end
+		return skillId
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer BreakCount(Component mgr, string skillId)
+		-- 이번 판에 그 칸 스킬에 붙은 돌파 수 (서버 동기화 SkillBreaks, 최대 3칸 표시).
+		if mgr.SkillBreaks == nil then return 0 end
+		local raw = mgr.SkillBreaks[self:BehaviorId(mgr, skillId)] or ""
+		local n = 0
+		for _ in string.gmatch(raw, "[^,]+") do n = n + 1 end
+		return math.min(3, n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer BreakMax(string skillId)
+		-- 그 스킬에 고를 돌파가 있는지 (SkillBreakTable 옵션 수). 칸 Id·동작 Id 둘 다 본다.
+		if self._T.breakOpts == nil then
+			self._T.breakOpts = {}
+			local t = _DataService:GetTable("SkillBreakTable")
+			if t ~= nil then
+				for r = 1, t:GetRowCount() do
+					local id = t:GetCell(r, "SkillId") or ""
+					self._T.breakOpts[id] = (self._T.breakOpts[id] or 0) + 1
+				end
+			end
+		end
+		local player = _UserService.LocalPlayer
+		local mgr = (isvalid(player) and isvalid(player.CurrentMap)) and player.CurrentMap:GetComponent("script.TowerRunManager") or nil
+		local beh = mgr ~= nil and self:BehaviorId(mgr, skillId) or skillId
+		return math.max(self._T.breakOpts[skillId] or 0, self._T.breakOpts[beh] or 0)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void UpdateMember(Component mgr, integer k)
 		-- 구성원 k번 패널: 번호·직업, 체력(숫자)·마나 막대, 자원·쓰러짐, 장착 스킬 5칸(배운 스킬만 아이콘·레벨·쿨타임).
 		local base = "/ui/BattleHUD/Members/P" .. tostring(k)
@@ -1382,7 +1440,25 @@ script BattleHUDLogic extends Logic
 		end
 		if lv <= 0 then lv = mgr.Level end
 		-- 원본 교체: 카드 이름 줄은 "직업 Lv.n"만 (구성원 번호는 카드 위치로 구분)
-		setText("Job", label .. "  Lv." .. tostring(lv))
+		-- 2026-12-01: 이름 글자 대신 직업 초상화(CharJobTable IconRUID) + Lv
+		setText("Lv", "Lv." .. tostring(lv))
+		self._T.jobLabels = self._T.jobLabels or {}
+		self._T.jobLabels[k] = label
+		local face = get("Portrait")
+		if isvalid(face) then
+			if self._T.jobFaces == nil then
+				self._T.jobFaces = {}
+				local jt = _DataService:GetTable("CharJobTable")
+				if jt ~= nil then
+					for r = 1, jt:GetRowCount() do self._T.jobFaces[jt:GetCell(r, "JobId")] = jt:GetCell(r, "IconRUID") or "" end
+				end
+			end
+			local ruid = self._T.jobFaces[cc.JobId] or ""
+			local fs = face.SpriteGUIRendererComponent
+			if fs.ImageRUID.DataId ~= ruid then fs.ImageRUID = DataRef(ruid) end
+			local tint = down and Color(0.45, 0.45, 0.45, 1) or Color(1, 1, 1, 1)
+			if fs.Color ~= tint then fs.Color = tint end
+		end
 		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
 		setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), self.MemberBarWidth)
@@ -1453,11 +1529,36 @@ script BattleHUDLogic extends Logic
 			-- 원본 잠김(빈 칸 = 아직 없는 스킬) / 궁극기 게이지가 가득 찬 칸 = 파란 선택 발광(원본 quickSlot selected, 파랑 수정)
 			local lock = get(slot .. "/Lock")
 			if isvalid(lock) and lock.Enable ~= (info == nil) then lock:SetEnable(info == nil) end
+			-- 2026-12-01: 돌파 칸 3개(원본 skillGauge). 얻은 돌파 수만큼 불이 켜지고, 새로 얻으면 칸이 잠깐 빛난다
+			local nBreak = (info ~= nil and not info.ult) and self:BreakCount(mgr, info.id) or 0
+			local pips = get(slot .. "/Pips")
+			local showPips = info ~= nil and not info.ult and self:BreakMax(info.id) > 0
+			if isvalid(pips) then
+				if pips.Enable ~= showPips then pips:SetEnable(showPips) end
+				if showPips then
+					for j = 1, 3 do
+						local f = get(slot .. "/Pips/D" .. tostring(j) .. "/F")
+						if isvalid(f) and f.Enable ~= (j <= nBreak) then f:SetEnable(j <= nBreak) end
+					end
+				end
+			end
+			self._T.breakSeen = self._T.breakSeen or {}
+			local key = tostring(k) .. ":" .. tostring(i)
+			local prev = self._T.breakSeen[key]
+			local sid = info ~= nil and info.id or ""
+			if prev ~= nil and prev.id == sid and nBreak > prev.n then
+				self._T.breakPulse = self._T.breakPulse or {}
+				self._T.breakPulse[key] = 1.6
+				log("[VRF] break pulse member=" .. tostring(k) .. " slot=" .. tostring(i) .. " n=" .. tostring(nBreak))
+			end
+			self._T.breakSeen[key] = { id = sid, n = nBreak }
+			local pulse = (self._T.breakPulse or {})[key] or 0
 			local glow = get(slot .. "/Glow")
 			local ultFull = info ~= nil and info.ult and info.max > 0 and info.left <= 0
-			if isvalid(glow) and glow.Enable ~= ultFull then
-				glow:SetEnable(ultFull)
-				log("[VRF] ult glow member=" .. tostring(k) .. " slot=" .. tostring(i) .. " on=" .. tostring(ultFull))
+			local glowOn = ultFull or pulse > 0
+			if isvalid(glow) and glow.Enable ~= glowOn then
+				glow:SetEnable(glowOn)
+				log("[VRF] ult glow member=" .. tostring(k) .. " slot=" .. tostring(i) .. " on=" .. tostring(glowOn))
 			end
 			local cd = get(slot .. "/Cd")
 			if isvalid(cd) then

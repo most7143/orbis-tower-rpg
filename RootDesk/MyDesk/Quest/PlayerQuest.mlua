@@ -1,0 +1,368 @@
+@Component
+script PlayerQuest extends Component
+
+	-- 메인 퀘스트 줄 (한 번에 하나, QuestTable 의 Order 순서). DefaultPlayer 에 붙는다. 저장 키 OrbisQuestV1.
+	-- 상태: 0 받기 전 / 1 진행 중 / 2 달성(보상 대기). 모든 퀘스트를 끝내면 QuestCur = "".
+	-- 목표 종류:
+	--   도달형 floor(클리어 층) / level(계정 레벨) / boss(보스 1단계 이상 처치) — 현재 값을 읽어 판단 (수락 즉시 완료될 수 있음)
+	--   누적형 kill / draw / fuse / attend — 수락한 뒤 AddCount 로 센다 (디버그 판은 부르는 쪽에서 막음)
+	-- 모든 판단·지급은 서버. 보상 받기 순서: 검사 → 다음 상태 먼저 저장(SetAndWait) → 지급 → Sync (출석과 같은 방식, 중복 지급 방지).
+	property string QuestKey = "OrbisQuestV1"
+	property string TableName = "QuestTable"
+	property string LobbyMapName = "Lobby"
+	property number LoadRetryDelay = 10
+	property number SaveDelay = 15
+
+	@Sync
+	property boolean QuestLoaded = false
+	-- 지금 퀘스트 Id ("" = 전부 끝)
+	@Sync
+	property string QuestCur = ""
+	@Sync
+	property integer QuestState = 0
+	-- 진행값 (목표 수 Count 까지)
+	@Sync
+	property integer QuestProg = 0
+	-- 요청 처리마다 +1 (클라이언트는 이 변화로 Msg·Result 를 읽는다)
+	@Sync
+	property integer QuestSeq = 0
+	-- 마지막 결과: ok / busy / notready / lobby / state / energy_full / save_fail
+	@Sync
+	property string QuestMsg = ""
+	-- "accept:Q001" / "claim:Q001:dia:30,meso:5000"
+	@Sync
+	property string QuestResult = ""
+
+	@HideFromInspector
+	property number RetryTimer = 0
+	@HideFromInspector
+	property number EvalTimer = 0
+	@HideFromInspector
+	property number SaveTimer = 0
+
+	-- ───────────────────────── 생명주기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		self._T.busy = false
+		self._T.loading = false
+		self._T.dirty = false
+		self:LoadTable()
+		self:LoadQuest()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 재시도 / 2초마다 도달형 확인 / 누적값이 바뀌었으면 15초 뒤 한 번 저장.
+		if not self.QuestLoaded then
+			self.RetryTimer = self.RetryTimer - delta
+			if self.RetryTimer <= 0 then self:LoadQuest() end
+			return
+		end
+		self.EvalTimer = self.EvalTimer - delta
+		if self.EvalTimer <= 0 then
+			self.EvalTimer = 2
+			self:Evaluate()
+		end
+		if self._T.dirty == true then
+			self.SaveTimer = self.SaveTimer - delta
+			if self.SaveTimer <= 0 then self:SaveAsync() end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnEndPlay()
+		-- 나가기 전에 남은 누적값을 저장한다.
+		if self.QuestLoaded and self._T.dirty == true then self:SaveAsync() end
+	end
+
+	-- ───────────────────────── 퀘스트 표 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void LoadTable()
+		-- QuestTable → self._T.list(순서대로), self._T.byId[id] = { id, order, type, target, count, rewards = {{type, amount}} }.
+		self._T.list = {}
+		self._T.byId = {}
+		local ds = _DataService:GetTable(self.TableName)
+		if ds == nil then
+			log_warning("[VRF] quest QuestTable missing")
+			return
+		end
+		for i = 1, ds:GetRowCount() do
+			local id = ds:GetCell(i, "Id") or ""
+			local count = math.max(1, math.floor(tonumber(ds:GetCell(i, "Count")) or 1))
+			if id ~= "" then
+				local q = { id = id, order = math.floor(tonumber(ds:GetCell(i, "Order")) or i), type = ds:GetCell(i, "Type") or "", target = ds:GetCell(i, "Target") or "", count = count, rewards = {} }
+				for _, k in ipairs({ "R1", "R2" }) do
+					local kind = ds:GetCell(i, k .. "Type") or ""
+					local amount = math.floor(tonumber(ds:GetCell(i, k .. "Amount")) or 0)
+					if kind ~= "" and amount > 0 then table.insert(q.rewards, { type = kind, amount = amount }) end
+				end
+				table.insert(self._T.list, q)
+				self._T.byId[id] = q
+			end
+		end
+		table.sort(self._T.list, function(a, b) return a.order < b.order end)
+		log("[VRF] quest table n=" .. tostring(#self._T.list))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string NextId(string id)
+		-- 표 순서에서 id 다음 퀘스트 Id. id 가 "" 이면 첫 퀘스트, 마지막이면 "".
+		local list = self._T.list or {}
+		if id == "" then
+			if #list > 0 then return list[1].id end
+			return ""
+		end
+		for i, q in ipairs(list) do
+			if q.id == id then
+				if list[i + 1] ~= nil then return list[i + 1].id end
+				return ""
+			end
+		end
+		return ""
+	end
+
+	-- ───────────────────────── 저장 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method string Encode(string cur, integer state, integer prog)
+		return _HttpService:JSONEncode({ cur = cur, st = state, p = prog, v = 1 })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadQuest()
+		-- 저장된 상태를 읽는다. 처음이면 첫 퀘스트 받기 전으로 시작 (저장은 수락 때).
+		if self._T.loading == true then return end
+		self.RetryTimer = self.LoadRetryDelay
+		self._T.loading = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code, raw = ds:GetAndWait(self.QuestKey)
+		self._T.loading = false
+		if code ~= 0 and code ~= 1000002 then
+			log_warning("[VRF] quest load failed code=" .. tostring(code))
+			return
+		end
+		local cur, state, prog = self:NextId(""), 0, 0
+		if code == 0 and raw ~= nil and raw ~= "" then
+			local ok, t = pcall(function() return _HttpService:JSONDecode(raw) end)
+			if not ok or type(t) ~= "table" then
+				log_warning("[VRF] quest invalid saved data")
+				return
+			end
+			cur = tostring(t["cur"] or "")
+			state = math.max(0, math.min(2, math.floor(tonumber(t["st"]) or 0)))
+			prog = math.max(0, math.floor(tonumber(t["p"]) or 0))
+			-- 표에서 사라진 퀘스트면 다음 퀘스트 받기 전으로
+			if cur ~= "" and (self._T.byId or {})[cur] == nil then cur, state, prog = self:NextId(""), 0, 0 end
+		end
+		self.QuestCur = cur
+		self.QuestState = state
+		self.QuestProg = prog
+		self.QuestLoaded = true
+		self:Evaluate()
+		log("[VRF] quest loaded code=" .. tostring(code) .. " cur=" .. cur .. " st=" .. tostring(self.QuestState) .. " p=" .. tostring(self.QuestProg))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SaveAsync()
+		-- 누적 진행값 저장 (실패하면 다음 주기에 다시).
+		if self._T.busy == true then return end
+		self._T.dirty = false
+		self.SaveTimer = self.SaveDelay
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		ds:SetAsync(self.QuestKey, self:Encode(self.QuestCur, self.QuestState, self.QuestProg), function(errorCode, key)
+			if errorCode ~= 0 then
+				self._T.dirty = true
+				log_warning("[VRF] quest save failed code=" .. tostring(errorCode))
+			end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MarkDirty()
+		if self._T.dirty ~= true then
+			self._T.dirty = true
+			self.SaveTimer = self.SaveDelay
+		end
+	end
+
+	-- ───────────────────────── 진행 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method integer ReachValue(table q)
+		-- 도달형 현재 값. 누적형이면 -1.
+		if q.type == "floor" or q.type == "level" then
+			---@type PlayerEngrave
+			local eng = self.Entity:GetComponent("script.PlayerEngrave")
+			if eng == nil then return 0 end
+			if q.type == "floor" then return eng.ClearedFloor end
+			if not eng.AccountLoaded then return 0 end
+			return eng.AccountLevel
+		end
+		if q.type == "boss" then
+			---@type PlayerBoss
+			local pb = self.Entity:GetComponent("script.PlayerBoss")
+			if pb == nil then return 0 end
+			if pb:BestStep(q.target) >= 1 then return 1 end
+			return 0
+		end
+		return -1
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Evaluate()
+		-- 진행 중인 도달형 퀘스트의 진행값을 갱신하고, 목표를 채우면 달성(2)으로.
+		if not self.QuestLoaded or self.QuestCur == "" or self.QuestState ~= 1 then return end
+		local q = (self._T.byId or {})[self.QuestCur]
+		if q == nil then return end
+		local v = self:ReachValue(q)
+		if v >= 0 then
+			local p = math.min(q.count, v)
+			if p ~= self.QuestProg then self.QuestProg = p end
+		end
+		if self.QuestProg >= q.count then
+			self.QuestState = 2
+			self:MarkDirty()
+			log("[VRF] quest done " .. q.id .. " type=" .. q.type)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddCount(string kind, integer n)
+		-- 누적형 입구. 각 기능의 성공 지점에서 부른다 (디버그 판은 부르는 쪽에서 막음).
+		if not self.QuestLoaded or self.QuestState ~= 1 or n <= 0 then return end
+		local q = (self._T.byId or {})[self.QuestCur]
+		if q == nil or q.type ~= kind then return end
+		self.QuestProg = math.min(q.count, self.QuestProg + n)
+		self:MarkDirty()
+		self:Evaluate()
+	end
+
+	-- ───────────────────────── 요청 ─────────────────────────
+
+	@ExecSpace("Server")
+	method void RequestAccept()
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoAccept()
+	end
+
+	@ExecSpace("Server")
+	method void RequestClaim()
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoClaim()
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean InLobby()
+		local map = self.Entity.CurrentMap
+		return isvalid(map) and map.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoAccept()
+		-- 받기 전(0) → 진행 중(1). 도달형은 바로 진행값을 채운다.
+		if self._T.busy == true then return self:Reply("busy", "") end
+		if not self.QuestLoaded then return self:Reply("notready", "") end
+		if not self:InLobby() then return self:Reply("lobby", "") end
+		if self.QuestCur == "" or self.QuestState ~= 0 then return self:Reply("state", "") end
+		self._T.busy = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.QuestKey, self:Encode(self.QuestCur, 1, 0))
+		self._T.busy = false
+		if code ~= 0 then return self:Reply("save_fail", tostring(code)) end
+		self.QuestState = 1
+		self.QuestProg = 0
+		self._T.dirty = false
+		self:Evaluate()
+		return self:Reply("ok", "accept:" .. self.QuestCur)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoClaim()
+		-- 달성(2) → 보상 지급 후 다음 퀘스트 받기 전(0).
+		if self._T.busy == true then return self:Reply("busy", "") end
+		if not self.QuestLoaded then return self:Reply("notready", "") end
+		if not self:InLobby() then return self:Reply("lobby", "") end
+		local q = (self._T.byId or {})[self.QuestCur]
+		if q == nil or self.QuestState ~= 2 then return self:Reply("state", "") end
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		---@type PlayerAttendance
+		local att = self.Entity:GetComponent("script.PlayerAttendance")
+		-- 지급 대상 준비 확인 (저장 전에 거절)
+		for _, rw in ipairs(q.rewards) do
+			if rw.type == "meso" and (gear == nil or not gear.GearLoaded) then return self:Reply("notready", "") end
+			if rw.type == "dia" and (roster == nil or not roster.RosterLoaded) then return self:Reply("notready", "") end
+			if rw.type == "energy" then
+				if eng == nil or not eng.EnergyLoaded or att == nil then return self:Reply("notready", "") end
+				if eng._T.energyBusy == true then return self:Reply("busy", "") end
+				if roster ~= nil and roster._T.energyBuyBusy == true then return self:Reply("busy", "") end
+				eng:RechargeEnergyAt(math.floor(DateTime.UtcNow.Elapsed / 1000))
+				if eng.Energy >= eng.EnergyMax then return self:Reply("energy_full", "") end
+			end
+		end
+		self._T.busy = true
+		local nextId = self:NextId(q.id)
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.QuestKey, self:Encode(nextId, 0, 0))
+		if code ~= 0 then
+			self._T.busy = false
+			return self:Reply("save_fail", tostring(code))
+		end
+		local given = {}
+		for _, rw in ipairs(q.rewards) do
+			local amount = rw.amount
+			if rw.type == "meso" then
+				gear:AddGoldMeso(rw.amount)
+				gear:Flush()
+			elseif rw.type == "dia" then
+				roster:GiveDiamonds(rw.amount)
+			elseif rw.type == "energy" then
+				amount = att:GiveEnergy(eng, rw.amount, ds)
+				if amount < 0 then
+					-- 에너지 저장 실패: 이 퀘스트 달성 상태로 되돌린다 (다른 보상은 이미 지급됐을 수 있어 에너지를 맨 뒤에 둔다)
+					local back = ds:SetAndWait(self.QuestKey, self:Encode(q.id, 2, self.QuestProg))
+					self._T.busy = false
+					log_warning("[VRF] quest energy save failed -> rollback code=" .. tostring(back))
+					return self:Reply("save_fail", "energy")
+				end
+			end
+			table.insert(given, rw.type .. ":" .. tostring(amount))
+		end
+		self.QuestCur = nextId
+		self.QuestState = 0
+		self.QuestProg = 0
+		self._T.dirty = false
+		self._T.busy = false
+		return self:Reply("ok", "claim:" .. q.id .. ":" .. table.concat(given, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Reply(string code, string result)
+		self.QuestMsg = code
+		self.QuestResult = result
+		self.QuestSeq = self.QuestSeq + 1
+		log("[VRF] quest reply " .. code .. " " .. result .. " cur=" .. self.QuestCur .. " st=" .. tostring(self.QuestState))
+		return code
+	end
+
+	-- ───────────────────────── 테스트 전용 (메이커 플레이에서만) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void DebugSet(string id, integer state, integer prog)
+		-- 테스트: 퀘스트 상태를 메모리에만 바꾼다 (저장하지 않음).
+		if not Environment:IsMakerPlay() then return end
+		self.QuestCur = id
+		self.QuestState = state
+		self.QuestProg = prog
+		self._T.dirty = false
+		self:Evaluate()
+		log("[VRF] quest debug cur=" .. id .. " st=" .. tostring(self.QuestState) .. " p=" .. tostring(self.QuestProg))
+	end
+
+end
