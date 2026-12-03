@@ -1,0 +1,149 @@
+@Logic
+script CubeResultUILogic extends Logic
+
+	-- 큐브 결과 창 (2026-12-03, CubeResultUI): 왼쪽 이전 옵션 → 오른쪽 바뀐 옵션.
+	-- 내용은 SlotUILogic 이 만들어 Render 로 넘기고, 버튼은 SlotUILogic 의 PopupAgain / PopupKeep / PopupOk 를 부른다.
+	property Entity rootEntity = "c8bb7dfb-872d-4b55-98cd-ce74889b0409"
+	property Entity boxEntity = "1fa28972-a433-4931-a779-89ee38b853a4"
+	property string BodyPath = "/ui/CubeResultUI/Root/Frame/Body"
+	property string HeaderPath = "/ui/CubeResultUI/Root/Frame/Header"
+	property string PotDotRUIDs = "df687e8bbc7741baadb84f3f816df4cc,9da19a3bb8874a958bb27fad4c7017ec,4558bbf0a3234329bfe1f7907ae323a0,15961b8267114daba5dde46edcbe0b07"
+
+	@HideFromInspector
+	property table clickHandlers = {}
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼 연결, 처음에는 닫힘.
+		self.clickHandlers = {}
+		self._T.open = false
+		self:Bind(self:E("/BtnAgain"), function() _SlotUILogic:PopupAgain() end)
+		self:Bind(self:E("/BtnKeep"), function() _SlotUILogic:PopupKeep() end)
+		self:Bind(self:E("/BtnOk"), function() _SlotUILogic:PopupOk() end)
+		self:Bind(_EntityService:GetEntityByPath(self.HeaderPath .. "/Close"), function() self:Close() end)
+		if isvalid(self.rootEntity) then self.rootEntity:SetEnable(false) end
+		log("[VRF] CubeResultUILogic begin root=" .. tostring(isvalid(self.rootEntity)))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self.clickHandlers) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
+		end
+		self.clickHandlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		return _EntityService:GetEntityByPath(self.BodyPath .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(Entity entity, any fn)
+		if not isvalid(entity) then return end
+		local h = entity:ConnectEvent(ButtonClickEvent, function(e)
+			if not entity.EnabledInHierarchy or not entity.ButtonComponent.Enable then return end
+			_UISoundLogic:PlayClick()
+			fn()
+		end)
+		table.insert(self.clickHandlers, { entity = entity, eventHandler = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		return self._T.open == true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		if not isvalid(self.rootEntity) then return end
+		if self._T.open then return end
+		self._T.open = true
+		self.rootEntity:SetEnable(true)
+		_MainPanelLogic:PopupOpen(self.boxEntity)
+		log("[VRF] cube result open")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		self._T.open = false
+		if isvalid(self.rootEntity) then self.rootEntity:SetEnable(false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(string rel, string text)
+		local e = self:E(rel)
+		if isvalid(e) and e.TextGUIRendererComponent ~= nil then e.TextGUIRendererComponent.Text = text end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetDot(string rel, integer g)
+		-- 줄 앞 원작 등급 점. g 가 0 이면 끈다.
+		local e = self:E(rel)
+		if not isvalid(e) then return end
+		local list = {}
+		for r in string.gmatch(self.PotDotRUIDs, "[^,]+") do table.insert(list, r) end
+		local ruid = nil
+		if g > 0 then ruid = list[math.max(1, math.min(4, g))] end
+		if ruid == nil then
+			e:SetEnable(false)
+			return
+		end
+		e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+		e:SetEnable(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Render(table d)
+		-- d = { title, icon, count, beforeTitle, afterTitle, before = {글자 3}, beforeG = {등급 3}, after, afterG, lock, pending, canAgain, busy }
+		local header = _EntityService:GetEntityByPath(self.HeaderPath .. "/Title")
+		if isvalid(header) then header.TextGUIRendererComponent.Text = d.title or "" end
+		local icon = self:E("/CubeIcon")
+		if isvalid(icon) and d.icon ~= nil and d.icon ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(d.icon) end
+		local cnt = tostring(d.count or 0)
+		if (d.count or 0) <= 0 then cnt = "<color=#D94545>" .. cnt .. "</color>" end
+		self:SetText("/CubeCount", "× " .. cnt)
+		self:SetText("/Before/Title", d.beforeTitle or "")
+		self:SetText("/After/Title", d.afterTitle or "")
+		for i = 1, 3 do
+			local n = tostring(i)
+			self:SetText("/Before/Line" .. n, (d.before or {})[i] or "")
+			self:SetText("/After/Line" .. n, (d.after or {})[i] or "")
+			self:SetDot("/Before/Line" .. n .. "/Dot", (d.beforeG or {})[i] or 0)
+			self:SetDot("/After/Line" .. n .. "/Dot", (d.afterG or {})[i] or 0)
+			for _, side in ipairs({ "/Before", "/After" }) do
+				local lk = self:E(side .. "/Line" .. n .. "/Lock")
+				if isvalid(lk) then lk:SetEnable(d.lock == i) end
+			end
+		end
+		local pending = d.pending == true
+		local busy = d.busy == true
+		local again = self:E("/BtnAgain")
+		local keep = self:E("/BtnKeep")
+		local ok = self:E("/BtnOk")
+		if isvalid(again) then
+			again:SetEnable(not pending)
+			_UIButtonLogic:SetDisabled(again, busy or not d.canAgain)
+		end
+		if isvalid(keep) then
+			keep:SetEnable(pending)
+			_UIButtonLogic:SetDisabled(keep, busy)
+		end
+		if isvalid(ok) then
+			local label = "확인"
+			if pending then label = "새 옵션 적용" end
+			for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+				local t = _EntityService:GetEntityByPath(ok.Path .. q)
+				if isvalid(t) then t.TextGUIRendererComponent.Text = label end
+			end
+			_UIButtonLogic:SetDisabled(ok, busy)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayUp(string key)
+		-- 등급 상승 연출 (바뀐 옵션 카드 위).
+		_MainPanelLogic:UiFx(self:E("/After/FxUp"), key)
+	end
+
+end

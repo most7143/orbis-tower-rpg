@@ -11,6 +11,8 @@ script CharacterUILogic extends Logic
 	property integer MaxJobCards = 5
 	property number BusyTimeout = 3
 	property number MsgDuration = 2.5
+	property integer DrawCostOne = 10
+	property integer DrawCostTen = 100
 	property Color TextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SubColor = Color(0.36, 0.40, 0.46, 1)
 	property Color GoodColor = Color(0.204, 0.498, 0.141, 1)
@@ -82,8 +84,18 @@ script CharacterUILogic extends Logic
 		end
 		_UIButtonLogic:UseTheme(self:E("Close"), "close")
 		self:Bind(self:E("Detail/BtnLv1"), function() self:OnLevel() end)
-		self:Bind(self:E("Detail/BtnPromote"), function() self:OnPromote(false) end)
-		self:Bind(self:E("Detail/BtnPromoteCommon"), function() self:OnPromote(true) end)
+		-- 전직 개편: 예전 전직 버튼 두 개 = 스킬 뽑기 1회·10회 (스킬북)
+		self:Bind(self:E("Detail/BtnPromote"), function() self:OnDraw(1) end)
+		self:Bind(self:E("Detail/BtnPromoteCommon"), function() self:OnDraw(10) end)
+		-- 스킬 풀 9칸: 누르면 그 스킬 정보, 보유 중이면 맞는 칸에 장착
+		self._T.poolSel = ""
+		self._T.drawSeq = -1
+		for k = 1, 9 do
+			local idx = k
+			local cell = self:E("Detail/Pool/P" .. tostring(k))
+			_UIButtonLogic:UseTheme(cell, "card")
+			self:Bind(cell, function() self:OnPoolPick(idx) end)
+		end
 		self:Bind(self:E("Detail/BtnUnlock"), function() self:OnUnlock() end)
 		self:Bind(self:E("Close"), function() self:Close() end)
 		-- 1~5차 미리보기 라디오: 고른 차수의 외형·이름·스킬 칸을 보여 준다 (저장 데이터는 그대로)
@@ -177,6 +189,7 @@ script CharacterUILogic extends Logic
 			self:Refresh()
 			return
 		end
+		self:CheckDrawResult()
 		if self:Signature(roster) ~= self._T.sig then self:Refresh() end
 	end
 
@@ -293,6 +306,8 @@ script CharacterUILogic extends Logic
 					name4 = jt:GetCell(i, "Name4") or id, icon = jt:GetCell(i, "IconRUID") or "",
 					-- 전투 개편: 직업 기본 공격 타입(P/M)·기본 속성
 					atkType = jt:GetCell(i, "AtkType") or "", element = jt:GetCell(i, "Element") or "",
+					-- 스킬 비용 방식 (cd 쿨타임 · mana 마나 · both 둘 다)
+					costMode = jt:GetCell(i, "CostMode") or "both",
 				})
 			end
 		end
@@ -422,6 +437,28 @@ script CharacterUILogic extends Logic
 		if eng ~= nil then party = eng.MainJob .. "," .. eng.CompJob .. "," .. eng.Comp2Job .. "," .. tostring(eng.SkillLoaded) end
 		return tostring(roster.RosterLoaded) .. "|" .. roster.CharData .. "|" .. roster.JobCards .. "|" .. tostring(roster.BookS) .. "," .. tostring(roster.BookM) .. "," .. tostring(roster.BookL)
 			.. "|" .. tostring(roster.CommonCards) .. "|" .. tostring(roster.Diamonds) .. "|" .. party
+			.. "|" .. self:DeckSig()
+	end
+
+	@ExecSpace("ClientOnly")
+	method string DeckSig()
+		-- 스킬 덱·스킬북 변화 감지용.
+		local deck = self:Deck()
+		local eng = self:Engrave()
+		local s = ""
+		if deck ~= nil then s = tostring(deck.DeckSeq) .. ":" .. tostring(deck.DeckLoaded) end
+		if eng ~= nil then s = s .. ":" .. tostring(eng.SkillBooks) end
+		return s
+	end
+
+	@ExecSpace("ClientOnly")
+	method any Deck()
+		-- 로컬 플레이어의 스킬 덱 (전직 개편).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		local d = player:GetComponent("script.PlayerSkillDeck")
+		if d == nil or not d.DeckLoaded then return nil end
+		return d
 	end
 
 	@ExecSpace("ClientOnly")
@@ -557,7 +594,7 @@ script CharacterUILogic extends Logic
 		if atMax then
 			self:SetText("Detail/LevelText", "Lv." .. tostring(level), nil)
 		else
-			self:SetText("Detail/LevelText", "Lv." .. tostring(level) .. "  /  관문 Lv." .. tostring(cap), nil)
+			self:SetText("Detail/LevelText", "Lv." .. tostring(level) .. "  /  " .. tostring(cap), nil)
 		end
 		-- 경험치 막대 (폭 < 24면 숨김: 슬라이스 경계 보호)
 		local need = roster:NeedExp(level)
@@ -599,7 +636,11 @@ script CharacterUILogic extends Logic
 		self:SetText("Detail/BtnLv1", "레벨업", nil)
 		self:SetButton("Detail/BtnLv1", canOne and not busy)
 		-- 스킬 (미리보기 차수 기준: 그 차수에 쓸 수 있는 칸만 밝게)
+		-- 전직 개편: 칸 열림은 레벨 기준 (미리보기 차수면 그 차수 시작 레벨)
+		self._T.skillLevel = level
+		if self._T.previewing then self._T.skillLevel = roster:StartLevel(pt) end
 		self:RefreshSkills(job, pt, maxTier)
+		self:RefreshPool(job, c.unlocked, busy)
 		-- 전직·해금
 		local jobCards = cards[job] or 0
 		local cc = roster.CommonCards
@@ -610,29 +651,20 @@ script CharacterUILogic extends Logic
 			self:SetShown("Detail/BtnPromoteCommon", false)
 			self:SetShown("Detail/BtnUnlock", true)
 			self:SetButton("Detail/BtnUnlock", cc >= 1 and not busy)
-		elseif tier >= maxTier then
-			self:SetText("Detail/PromoteTitle", "최고 차수", nil)
-			self:SetText("Detail/PromoteInfo", "", nil)
-			self:SetShown("Detail/BtnPromote", false)
-			self:SetShown("Detail/BtnPromoteCommon", false)
-			self:SetShown("Detail/BtnUnlock", false)
 		else
-			local nextTier = tier + 1
-			local needCards = roster:PromoteCards(nextTier)
-			self:SetText("Detail/PromoteTitle", "다음 차수  " .. roster:TierName(job, nextTier), nil)
-			local atCap = level >= cap
-			local ok = atCap and jobCards + cc >= needCards
-			local infoColor = self.BadColor
-			if ok then infoColor = self.GoodColor end
-			self:SetText("Detail/PromoteInfo", "Lv." .. tostring(cap) .. " · 전용 카드 " .. tostring(jobCards) .. "/" .. tostring(needCards) .. " · 공용 " .. tostring(cc), infoColor)
+			-- 전직 개편: 전직 대신 스킬 뽑기 (스킬북). 안내 문구는 숨기고 버튼 글자에 비용만.
+			local eng = self:Engrave()
+			local books = eng ~= nil and eng.SkillBooks or 0
+			self:SetText("Detail/PromoteTitle", "", nil)
+			self:SetText("Detail/PromoteInfo", "", nil)
 			self:SetShown("Detail/BtnUnlock", false)
-			self:SetShown("Detail/BtnPromote", true)
-			self:SetShown("Detail/BtnPromoteCommon", true)
-			local canJob = atCap and jobCards >= needCards
-			local canCommon = atCap and jobCards < needCards and jobCards + cc >= needCards
-			self:SetText("Detail/BtnPromoteCommon", "공용 카드 전직", nil)
-			self:SetButton("Detail/BtnPromote", canJob and not busy)
-			self:SetButton("Detail/BtnPromoteCommon", canCommon and not busy)
+			local deckOk = self:Deck() ~= nil
+			self:SetShown("Detail/BtnPromote", deckOk)
+			self:SetShown("Detail/BtnPromoteCommon", deckOk)
+			self:SetText("Detail/BtnPromote", "뽑기 ×1  (" .. tostring(self.DrawCostOne) .. ")", nil)
+			self:SetText("Detail/BtnPromoteCommon", "뽑기 ×10  (" .. tostring(self.DrawCostTen) .. ")", nil)
+			self:SetButton("Detail/BtnPromote", deckOk and books >= self.DrawCostOne and not busy)
+			self:SetButton("Detail/BtnPromoteCommon", deckOk and books >= self.DrawCostTen and not busy)
 		end
 	end
 
@@ -741,7 +773,8 @@ script CharacterUILogic extends Logic
 				if id ~= nil and id ~= "" and self._T.skills[id] == nil then
 					-- 전투 개편: 스킬 속성(Element)·공격 타입(DmgType) — 빈칸이면 직업 기본값 (툴팁 종류 줄에 표시)
 					self._T.skills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text, cd = num("Cooldown"),
-						elem = js:GetCell(i, "Element") or "", dmgType = js:GetCell(i, "DmgType") or "", kind = js:GetCell(i, "Kind") or "", pct = num("Pct") }
+						elem = js:GetCell(i, "Element") or "", dmgType = js:GetCell(i, "DmgType") or "", kind = js:GetCell(i, "Kind") or "", pct = num("Pct"),
+						mana = num("Mana"), trigger = js:GetCell(i, "Trigger") or "" }
 				end
 			end
 		end
@@ -764,7 +797,7 @@ script CharacterUILogic extends Logic
 				if job ~= "" and key ~= "" and tier > 0 and id ~= "" then
 					self._T.slotRows[job] = self._T.slotRows[job] or {}
 					self._T.slotRows[job][key] = self._T.slotRows[job][key] or {}
-					self._T.slotRows[job][key][tier] = { id = id, cd = tonumber(ss:GetCell(i, "CdSec")) or 0 }
+					self._T.slotRows[job][key][tier] = { id = id, cd = tonumber(ss:GetCell(i, "CdSec")) or 0, mana = tonumber(ss:GetCell(i, "Mana")) or 0, trig = ss:GetCell(i, "TriggerAs") or "" }
 				end
 			end
 		end
@@ -866,18 +899,24 @@ script CharacterUILogic extends Logic
 			end
 			return info
 		end
+		local deck = self:Deck()
+		if deck ~= nil then return self:DeckCellInfo(deck, job, info) end
 		local rows = (self._T.slotRows[job] or {})[keys[i]] or {}
 		local cur = rows[tier]
 		if cur ~= nil then
 			info.unlocked = true
 			info.id = cur.id
 			info.cd = cur.cd
+			info.mana = cur.mana
+			info.trig = cur.trig
 		else
 			for t = tier + 1, maxTier do
 				if rows[t] ~= nil then
 					info.unlockTier = t
 					info.id = rows[t].id
 					info.cd = rows[t].cd
+					info.mana = rows[t].mana
+					info.trig = rows[t].trig
 					break
 				end
 			end
@@ -902,6 +941,169 @@ script CharacterUILogic extends Logic
 		info.desc = sk.desc
 		if info.cd <= 0 then info.cd = sk.cd end
 		return info
+	end
+
+	@ExecSpace("ClientOnly")
+	method table DeckCellInfo(any deck, string job, table info)
+		-- 전직 개편: 칸 = 덱에 장착한 스킬. 레벨이 모자라면 잠김(열리는 차수 배지), 열렸는데 비면 빈 칸.
+		local key = info.key
+		local need = deck:SlotLevel(key)
+		local lv = self._T.skillLevel or 1
+		local roster = self:Roster()
+		local kinds = { Active = "액티브", Passive = "패시브", Ult = "궁극기" }
+		info.kind = kinds[deck:SlotType(key)] or info.kind
+		info.needLevel = need
+		local id = deck:DeckOf(job).e[key] or ""
+		if lv < need then
+			info.unlockTier = roster ~= nil and roster:TierForLevel(need) or 1
+		elseif id == "" then
+			info.empty = true
+		else
+			info.unlocked = true
+		end
+		self:FillDeckSkill(deck, job, id, info)
+		return info
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillDeckSkill(any deck, string job, string id, table info)
+		-- 덱 스킬 하나의 이름·아이콘·설명·수치·돌파 열림.
+		info.id = id
+		info.deck = true
+		if id == "" then
+			info.name = ""
+			info.icon = ""
+			info.desc = ""
+			return
+		end
+		local sk = self._T.skills[id] or { name = id, icon = "", desc = "", cd = 0 }
+		local row = deck:SkillInfo(id)
+		info.name = sk.name
+		info.icon = sk.icon
+		info.desc = sk.desc
+		info.cd = (row ~= nil and row.cdSec > 0) and row.cdSec or sk.cd
+		info.mana = row ~= nil and row.mana or 0
+		info.trig = row ~= nil and row.triggerAs or ""
+		info.copies = deck:Copies(job, id)
+		info.breakOpen = deck:BreakOpen(job, id)
+		info.breakMax = deck:BreakMax(id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshPool(string job, boolean unlocked, boolean busy)
+		-- 스킬 풀 9칸: 보유 = 밝게 + 돌파 수(+n), 미보유 = 어둡게, 장착 중 = 선택 상태.
+		local deck = self:Deck()
+		local pool = {}
+		if deck ~= nil and unlocked then pool = deck:PoolOf(job) end
+		self:SetShown("Detail/Pool", #pool > 0)
+		local d = deck ~= nil and deck:DeckOf(job) or { o = {}, e = {} }
+		local equipped = {}
+		for _, id in pairs(d.e) do equipped[id] = true end
+		self._T.poolIds = {}
+		for k = 1, 9 do
+			local rel = "Detail/Pool/P" .. tostring(k)
+			local sk = pool[k]
+			self:SetShown(rel, sk ~= nil)
+			if sk ~= nil then
+				self._T.poolIds[k] = sk.id
+				local own = deck:Copies(job, sk.id)
+				local data = self._T.skills[sk.id] or { icon = "" }
+				local icon = self:E(rel .. "/Icon")
+				if isvalid(icon) then
+					local spr = icon.SpriteGUIRendererComponent
+					if spr.PreserveSprite ~= PreserveSpriteType.None then spr.PreserveSprite = PreserveSpriteType.None end
+					if spr.ImageRUID.DataId ~= (data.icon or "") then spr.ImageRUID = DataRef(data.icon or "") end
+					if own > 0 then spr.Color = Color(1, 1, 1, 1) else spr.Color = Color(0.30, 0.30, 0.34, 0.85) end
+				end
+				local open = deck:BreakOpen(job, sk.id)
+				if open > 0 then self:SetText(rel .. "/Cnt", "+" .. tostring(open), nil) else self:SetText(rel .. "/Cnt", "", nil) end
+				_UIButtonLogic:SetSelected(self:E(rel), equipped[sk.id] == true or self._T.poolSel == sk.id)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPoolPick(integer k)
+		-- 풀 칸: 정보 보기 + 보유 중이면 장착 (고른 칸이 같은 종류면 그 칸, 아니면 열린 빈 칸, 없으면 같은 종류 첫 열린 칸).
+		local deck = self:Deck()
+		local id = (self._T.poolIds or {})[k] or ""
+		if deck == nil or id == "" then return end
+		local job = self._T.sel
+		local row = deck:SkillInfo(id)
+		self._T.poolSel = id
+		if deck:Copies(job, id) <= 0 or row == nil then
+			self:Refresh()
+			return
+		end
+		local keys = { "Passive", "P2", "P3", "Main", "Sub", "Tech", "Hyper", "Ult" }
+		local lv = 1
+		local roster = self:Roster()
+		if roster ~= nil then lv = self:CharOf(roster:ParseCharData(roster.CharData), job).level end
+		local d = deck:DeckOf(job)
+		local target = ""
+		local selKey = keys[self._T.skillSel or 0] or ""
+		local function fits(key) return deck:SlotType(key) == row.type and lv >= deck:SlotLevel(key) end
+		if selKey ~= "" and fits(selKey) then target = selKey end
+		if target == "" then
+			for _, key in ipairs(deck:SlotKeys()) do
+				if target == "" and fits(key) and (d.e[key] or "") == "" then target = key end
+			end
+		end
+		if target == "" then
+			for _, key in ipairs(deck:SlotKeys()) do
+				if target == "" and fits(key) then target = key end
+			end
+		end
+		if target ~= "" and d.e[target] ~= id then
+			deck:RequestEquip(job, target, id)
+			log("[VRF] charui deck equip req job=" .. job .. " key=" .. target .. " id=" .. id)
+		end
+		for i, key in ipairs(keys) do
+			if key == target then self._T.skillSel = i end
+		end
+		if target ~= "" then self._T.poolSel = "" end
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnDraw(integer count)
+		-- 스킬 뽑기 요청 (스킬북).
+		local deck = self:Deck()
+		if deck == nil or self._T.pendingAt ~= nil then return end
+		self:Fx("Detail/FxExecTier", "fx_execute")
+		deck:RequestDraw(count)
+		log("[VRF] charui deck draw req x" .. tostring(count))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CheckDrawResult()
+		-- 뽑기 결과가 오면 짧은 문구로 알린다 (신규 n개 · 돌파 n개 · 환급).
+		local deck = self:Deck()
+		if deck == nil then return end
+		if self._T.drawSeq < 0 then
+			self._T.drawSeq = deck.DrawSeq
+			return
+		end
+		if deck.DrawSeq == self._T.drawSeq then return end
+		self._T.drawSeq = deck.DrawSeq
+		local newN, brN, rfN = 0, 0, 0
+		local names = {}
+		for entry in string.gmatch(deck.DrawResult, "[^,]+") do
+			local job, id, st = string.match(entry, "^([^:]+):([^:]+):(.+)$")
+			if st == "n" then
+				newN = newN + 1
+				local sk = self._T.skills[id or ""]
+				table.insert(names, sk ~= nil and sk.name or (id or ""))
+			elseif st == "r" then rfN = rfN + 1
+			else brN = brN + 1 end
+		end
+		local parts = {}
+		if newN > 0 then table.insert(parts, "새 스킬 " .. table.concat(names, ", ")) end
+		if brN > 0 then table.insert(parts, "돌파 +" .. tostring(brN)) end
+		if rfN > 0 then table.insert(parts, "스킬북 환급 " .. tostring(rfN)) end
+		self:ShowMsg(table.concat(parts, "  ·  "), self.GoodColor)
+		self:Fx("Detail/FxGet", "fx_levelup")
+		log("[VRF] charui deck draw result " .. deck.DrawResult)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -936,7 +1138,7 @@ script CharacterUILogic extends Logic
 		for i = 1, 8 do
 			local info = infos[i]
 			local rel = "Detail/Skills/Skill" .. tostring(i)
-			local exists = info.unlocked or info.unlockTier > 0
+			local exists = info.unlocked or info.unlockTier > 0 or info.empty == true
 			self:SetShown(rel, exists)
 			local frame = self:E(rel .. "/Frame")
 			if isvalid(frame) then
@@ -966,7 +1168,18 @@ script CharacterUILogic extends Logic
 			if info.unlocked then table.insert(names, info.name or "") else table.insert(names, "(" .. tostring(info.unlockTier) .. "차)") end
 		end
 		self._T.skillUnlocked = now
-		self:RefreshSkillInfo(infos[self._T.skillSel] or infos[1], self._T.skillSel)
+		-- 풀에서 고른 (미보유·장착 안 된) 스킬이면 그 스킬 정보를 보여 준다
+		local deck = self:Deck()
+		if deck ~= nil and (self._T.poolSel or "") ~= "" and deck:SkillInfo(self._T.poolSel) ~= nil then
+			local row = deck:SkillInfo(self._T.poolSel)
+			local kinds = { Active = "액티브", Passive = "패시브", Ult = "궁극기" }
+			local pinfo = { key = row.type == "Ult" and "Ult" or (row.type == "Passive" and "P2" or "Main"), kind = kinds[row.type] or "", unlocked = deck:Copies(job, row.id) > 0, unlockTier = 0, nextId = "", nextTier = 0 }
+			self:FillDeckSkill(deck, job, row.id, pinfo)
+			local cellOf = { Active = 4, Passive = 2, Ult = 8 }
+			self:RefreshSkillInfo(pinfo, cellOf[row.type] or 4)
+		else
+			self:RefreshSkillInfo(infos[self._T.skillSel] or infos[1], self._T.skillSel)
+		end
 		local key = job .. ":" .. tostring(tier)
 		if self._T.skillLogKey ~= key then
 			self._T.skillLogKey = key
@@ -996,7 +1209,20 @@ script CharacterUILogic extends Logic
 		if info.awakened then parts[1] = info.kind .. " · 각성" end
 		if i ~= 1 then
 			if info.key == "Ult" then table.insert(parts, "궁극기 게이지")
-			elseif (info.cd or 0) > 0 then table.insert(parts, "쿨타임 " .. tostring(info.cd) .. "초") end
+			else
+				-- 비용: 직업 방식대로 쿨타임 / 마나 / 둘 다 (마나 방식 직접 시전 스킬은 쿨타임 대신 마나만)
+				local sk0 = (info.id or "") ~= "" and self._T.skills[info.id] or nil
+				local jr = self:JobById(self._T.skillJob or "")
+				local mode = jr ~= nil and jr.costMode or "both"
+				local mana = info.mana or 0
+				local trig = info.trig or ""
+				if trig == "" and sk0 ~= nil then trig = sk0.trigger or "" end
+				local direct = trig == "" or trig == "Skill"
+				-- 마나 방식 직업은 전투와 같은 배율(×1.8, 전투 컴포넌트 ManaModeCostMul)로 보여 준다
+				if mode == "mana" then mana = math.ceil(mana * 1.8) end
+				if mode ~= "cd" and direct and mana > 0 then table.insert(parts, "마나 " .. tostring(math.floor(mana))) end
+				if (info.cd or 0) > 0 and (mode ~= "mana" or not direct) then table.insert(parts, "쿨타임 " .. tostring(info.cd) .. "초") end
+			end
 			local sk = (info.id or "") ~= "" and self._T.skills[info.id] or nil
 			if sk ~= nil and sk.kind ~= "회복" and sk.kind ~= "보호" and (sk.pct or 0) > 0 then
 				local jobRow = self:JobById(self._T.skillJob or "")
@@ -1007,7 +1233,9 @@ script CharacterUILogic extends Logic
 				if elem ~= "" and elem ~= "None" then table.insert(parts, elem) end
 			end
 		end
-		if not info.unlocked and info.unlockTier > 0 then table.insert(parts, tostring(info.unlockTier) .. "차 해금") end
+		if info.deck and not info.unlocked and (info.needLevel or 0) > 0 and info.unlockTier > 0 then table.insert(parts, "Lv." .. tostring(info.needLevel) .. " 칸")
+		elseif info.deck and not info.unlocked and info.id ~= "" then table.insert(parts, "미보유")
+		elseif not info.unlocked and info.unlockTier > 0 then table.insert(parts, tostring(info.unlockTier) .. "차 해금") end
 		self:SetText(base .. "Kind", table.concat(parts, "  ·  "), self.SubColor)
 		-- 설명 (고유 패시브는 현재 차수 효과 한 줄을 붙인다)
 		local desc = info.desc or ""
@@ -1024,6 +1252,7 @@ script CharacterUILogic extends Logic
 			local ax = self._T.skills[info.nextAwkId]
 			nextText = "각성 " .. tostring(info.nextAwkStage) .. "단계  →  " .. ((ax ~= nil and ax.name) or info.nextAwkId)
 		end
+		if info.deck and (info.id or "") ~= "" and (info.breakMax or 0) > 0 then nextText = "돌파 " .. tostring(info.breakOpen or 0) .. " / " .. tostring(info.breakMax) end
 		self:SetText(base .. "Next", nextText, nil)
 		-- 돌파 칩
 		local list = {}
@@ -1033,7 +1262,12 @@ script CharacterUILogic extends Logic
 		for k = 1, 6 do
 			local b = list[k]
 			self:SetShown(base .. "Break" .. tostring(k), b ~= nil)
-			if b ~= nil then self:SetText(base .. "Break" .. tostring(k), b.name, nil) end
+			if b ~= nil then
+				-- 전직 개편: 중복 획득으로 열린 돌파만 밝게
+				local col = nil
+				if info.deck and k > (info.breakOpen or 0) then col = self.SubColor end
+				self:SetText(base .. "Break" .. tostring(k), b.name, col)
+			end
 		end
 		local logKey = tostring(self._T.skillJob) .. ":" .. tostring(i) .. ":" .. tostring(info.id)
 		if self._T.infoLogKey ~= logKey then
@@ -1045,8 +1279,9 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void SelectSkill(integer i)
 		-- 스킬 칸 선택: 아래 상세를 그 스킬로 바꾼다.
-		if self._T.skillSel == i then return end
+		if self._T.skillSel == i and (self._T.poolSel or "") == "" then return end
 		self._T.skillSel = i
+		self._T.poolSel = ""
 		self:Refresh()
 	end
 

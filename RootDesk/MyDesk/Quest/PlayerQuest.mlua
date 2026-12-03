@@ -33,6 +33,22 @@ script PlayerQuest extends Component
 	@Sync
 	property string QuestResult = ""
 
+	-- ───── 일일·주간 임무 (2026-12-03). 저장 키 OrbisMissionV1. 한국 시간 0시(일일)·월요일 0시(주간) 초기화.
+	-- 정의: Id,기간(d/w),종류,목표,보상종류,보상수량 ; 로 구분. bonus = 같은 기간 일반 임무 받은 개수, daily = 일일 보너스 받은 횟수.
+	property string MissionKey = "OrbisMissionV1"
+	property string MissionDefs = "D1,d,run,5,dia,30;D2,d,kill,500,meso,30000;D3,d,boss,1,dia,30;D4,d,offline,1,dia,20;D5,d,attend,1,meso,10000;BD,d,bonus,5,dia,100;W1,w,run,30,dia,100;W2,w,boss,10,dia,150;W3,w,draw,30,dia,100;W4,w,kill,3000,meso,200000;W5,w,daily,5,dia,150;BW,w,bonus,5,dia,300"
+	@Sync
+	property boolean MissionLoaded = false
+	-- "일키|주키|D1=3,D2=120,...|D1,BD" (진행|받은 Id)
+	@Sync
+	property string MissionState = ""
+	@Sync
+	property integer MissionSeq = 0
+	@Sync
+	property string MissionMsg = ""
+	@Sync
+	property string MissionResult = ""
+
 	@HideFromInspector
 	property number RetryTimer = 0
 	@HideFromInspector
@@ -49,11 +65,17 @@ script PlayerQuest extends Component
 		self._T.dirty = false
 		self:LoadTable()
 		self:LoadQuest()
+		self._T.mdirty = false
+		self._T.mbusy = false
+		self._T.mtimer = 0
+		self._T.mretry = 0
+		self:LoadMission()
 	end
 
 	@ExecSpace("ServerOnly")
 	method void OnUpdate(number delta)
 		-- 불러오기 재시도 / 2초마다 도달형 확인 / 누적값이 바뀌었으면 15초 뒤 한 번 저장.
+		self:MissionTick(delta)
 		if not self.QuestLoaded then
 			self.RetryTimer = self.RetryTimer - delta
 			if self.RetryTimer <= 0 then self:LoadQuest() end
@@ -74,6 +96,7 @@ script PlayerQuest extends Component
 	method void OnEndPlay()
 		-- 나가기 전에 남은 누적값을 저장한다.
 		if self.QuestLoaded and self._T.dirty == true then self:SaveAsync() end
+		if self.MissionLoaded and self._T.mdirty == true then self:MissionSaveAsync() end
 	end
 
 	-- ───────────────────────── 퀘스트 표 ─────────────────────────
@@ -231,6 +254,7 @@ script PlayerQuest extends Component
 	@ExecSpace("ServerOnly")
 	method void AddCount(string kind, integer n)
 		-- 누적형 입구. 각 기능의 성공 지점에서 부른다 (디버그 판은 부르는 쪽에서 막음).
+		self:MissionAdd(kind, n)
 		if not self.QuestLoaded or self.QuestState ~= 1 or n <= 0 then return end
 		local q = (self._T.byId or {})[self.QuestCur]
 		if q == nil or q.type ~= kind then return end
@@ -349,6 +373,282 @@ script PlayerQuest extends Component
 		self.QuestSeq = self.QuestSeq + 1
 		log("[VRF] quest reply " .. code .. " " .. result .. " cur=" .. self.QuestCur .. " st=" .. tostring(self.QuestState))
 		return code
+	end
+
+	-- ───────────────────────── 일일·주간 임무 (MissionUILogic 이 MissionState 를 읽어 표시) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method table MissionList()
+		-- MissionDefs → { {id, per, kind, count, rtype, ramount}, ... } (한 번만 만든다)
+		if self._T.mdefs ~= nil then return self._T.mdefs end
+		local list = {}
+		for part in string.gmatch(self.MissionDefs, "[^;]+") do
+			local f = {}
+			for v in string.gmatch(part, "[^,]+") do table.insert(f, v) end
+			if #f >= 6 then
+				table.insert(list, { id = f[1], per = f[2], kind = f[3], count = math.max(1, math.floor(tonumber(f[4]) or 1)), rtype = f[5], ramount = math.floor(tonumber(f[6]) or 0) })
+			end
+		end
+		self._T.mdefs = list
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table MissionKeys()
+		-- 한국 시간 기준 일 번호와 주 번호(월요일 시작). Elapsed 기준일 0001-01-01 은 월요일.
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		local day = math.floor((sec + 9 * 3600) / 86400)
+		return { d = day, w = math.floor(day / 7) }
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionReset(table m)
+		-- 날짜·주가 바뀌었으면 그 기간 진행·받음을 지운다. 바뀌었으면 true 를 m.changed 에.
+		local k = self:MissionKeys()
+		for _, def in ipairs(self:MissionList()) do
+			local old = m.d
+			if def.per == "w" then old = m.w end
+			local now = k.d
+			if def.per == "w" then now = k.w end
+			if old ~= now then
+				m.p[def.id] = nil
+				m.c[def.id] = nil
+				m.changed = true
+			end
+		end
+		if m.d ~= k.d or m.w ~= k.w then
+			m.d = k.d
+			m.w = k.w
+			m.changed = true
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string MissionEncode(table m)
+		local p, c = {}, {}
+		for id, v in pairs(m.p) do p[id] = v end
+		for id, v in pairs(m.c) do if v then table.insert(c, id) end end
+		return _HttpService:JSONEncode({ d = m.d, w = m.w, p = p, c = c, v = 1 })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionSync()
+		-- 클라이언트 표시용 문자열.
+		local m = self._T.m
+		if m == nil then return end
+		local p, c = {}, {}
+		for _, def in ipairs(self:MissionList()) do
+			table.insert(p, def.id .. "=" .. tostring(self:MissionProg(def)))
+			if m.c[def.id] then table.insert(c, def.id) end
+		end
+		local s = tostring(m.d) .. "|" .. tostring(m.w) .. "|" .. table.concat(p, ",") .. "|" .. table.concat(c, ",")
+		if self.MissionState ~= s then self.MissionState = s end
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer MissionProg(table def)
+		-- 진행값. bonus 는 같은 기간 일반 임무를 받은 개수.
+		local m = self._T.m
+		if def.kind == "bonus" then
+			local n = 0
+			for _, d2 in ipairs(self:MissionList()) do
+				if d2.per == def.per and d2.kind ~= "bonus" and m.c[d2.id] then n = n + 1 end
+			end
+			return math.min(def.count, n)
+		end
+		return math.min(def.count, math.floor(tonumber(m.p[def.id]) or 0))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadMission()
+		if self._T.mloading == true then return end
+		self._T.mretry = self.LoadRetryDelay
+		self._T.mloading = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code, raw = ds:GetAndWait(self.MissionKey)
+		self._T.mloading = false
+		if code ~= 0 and code ~= 1000002 then
+			log_warning("[VRF] mission load failed code=" .. tostring(code))
+			return
+		end
+		local m = { d = -1, w = -1, p = {}, c = {} }
+		if code == 0 and raw ~= nil and raw ~= "" then
+			local ok, t = pcall(function() return _HttpService:JSONDecode(raw) end)
+			if ok and type(t) == "table" then
+				m.d = math.floor(tonumber(t["d"]) or -1)
+				m.w = math.floor(tonumber(t["w"]) or -1)
+				if type(t["p"]) == "table" then
+					for id, v in pairs(t["p"]) do m.p[tostring(id)] = math.max(0, math.floor(tonumber(v) or 0)) end
+				end
+				if type(t["c"]) == "table" then
+					for _, id in pairs(t["c"]) do m.c[tostring(id)] = true end
+				end
+			else
+				log_warning("[VRF] mission invalid saved data -> reset")
+			end
+		end
+		self._T.m = m
+		self:MissionReset(m)
+		m.changed = false
+		self.MissionLoaded = true
+		self:MissionSync()
+		log("[VRF] mission loaded code=" .. tostring(code) .. " state=" .. self.MissionState)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionTick(number delta)
+		-- 불러오기 재시도, 2초마다 날짜 넘김 확인, 누적값 저장.
+		if not self.MissionLoaded then
+			self._T.mretry = (self._T.mretry or 0) - delta
+			if self._T.mretry <= 0 then self:LoadMission() end
+			return
+		end
+		self._T.mtimer = (self._T.mtimer or 0) - delta
+		if self._T.mtimer <= 0 then
+			self._T.mtimer = 2
+			local m = self._T.m
+			m.changed = false
+			self:MissionReset(m)
+			if m.changed then
+				m.changed = false
+				self:MissionMarkDirty()
+				self:MissionSync()
+				log("[VRF] mission period reset " .. self.MissionState)
+			end
+		end
+		if self._T.mdirty == true then
+			self._T.msave = (self._T.msave or 0) - delta
+			if self._T.msave <= 0 then self:MissionSaveAsync() end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionMarkDirty()
+		if self._T.mdirty ~= true then
+			self._T.mdirty = true
+			self._T.msave = self.SaveDelay
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionSaveAsync()
+		if self._T.mbusy == true or self._T.m == nil then return end
+		self._T.mdirty = false
+		self._T.msave = self.SaveDelay
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		ds:SetAsync(self.MissionKey, self:MissionEncode(self._T.m), function(errorCode, key)
+			if errorCode ~= 0 then
+				self._T.mdirty = true
+				log_warning("[VRF] mission save failed code=" .. tostring(errorCode))
+			end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MissionAdd(string kind, integer n)
+		-- 누적: 같은 종류의 일일·주간 임무 진행값을 올린다.
+		if not self.MissionLoaded or n <= 0 or kind == "bonus" then return end
+		local m = self._T.m
+		self:MissionReset(m)
+		local hit = false
+		for _, def in ipairs(self:MissionList()) do
+			if def.kind == kind and not m.c[def.id] then
+				local v = math.floor(tonumber(m.p[def.id]) or 0)
+				if v < def.count then
+					m.p[def.id] = math.min(def.count, v + n)
+					hit = true
+				end
+			end
+		end
+		if hit or m.changed then
+			m.changed = false
+			self:MissionMarkDirty()
+			self:MissionSync()
+		end
+	end
+
+	@ExecSpace("Server")
+	method void RequestMissionClaim(string id)
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoMissionClaim(id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoMissionClaim(string id)
+		-- 다 채운 임무 보상: 받음 표시를 먼저 저장(SetAndWait) → 지급. 일일 보너스는 주간 daily +1.
+		if self._T.mbusy == true then return self:MissionReply("busy", "") end
+		if not self.MissionLoaded then return self:MissionReply("notready", "") end
+		if not self:InLobby() then return self:MissionReply("lobby", "") end
+		local m = self._T.m
+		self:MissionReset(m)
+		m.changed = false
+		local def = nil
+		for _, d in ipairs(self:MissionList()) do
+			if d.id == id then def = d end
+		end
+		if def == nil or m.c[id] then return self:MissionReply("state", "") end
+		if self:MissionProg(def) < def.count then return self:MissionReply("state", "") end
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if def.rtype == "meso" and (gear == nil or not gear.GearLoaded) then return self:MissionReply("notready", "") end
+		if def.rtype == "dia" and (roster == nil or not roster.RosterLoaded) then return self:MissionReply("notready", "") end
+		self._T.mbusy = true
+		m.c[id] = true
+		local weeklyHit = false
+		if id == "BD" then
+			for _, d in ipairs(self:MissionList()) do
+				if d.kind == "daily" and not m.c[d.id] then
+					local v = math.floor(tonumber(m.p[d.id]) or 0)
+					if v < d.count then
+						m.p[d.id] = v + 1
+						weeklyHit = true
+					end
+				end
+			end
+		end
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.MissionKey, self:MissionEncode(m))
+		if code ~= 0 then
+			m.c[id] = nil
+			if weeklyHit then
+				for _, d in ipairs(self:MissionList()) do
+					if d.kind == "daily" then m.p[d.id] = math.max(0, (m.p[d.id] or 1) - 1) end
+				end
+			end
+			self._T.mbusy = false
+			self:MissionSync()
+			return self:MissionReply("save_fail", tostring(code))
+		end
+		self._T.mdirty = false
+		if def.rtype == "meso" then
+			gear:AddGoldMeso(def.ramount)
+			gear:Flush()
+		elseif def.rtype == "dia" then
+			roster:GiveDiamonds(def.ramount)
+		end
+		self._T.mbusy = false
+		self:MissionSync()
+		return self:MissionReply("ok", id .. ":" .. def.rtype .. ":" .. tostring(def.ramount))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string MissionReply(string code, string result)
+		self.MissionMsg = code
+		self.MissionResult = result
+		self.MissionSeq = self.MissionSeq + 1
+		log("[VRF] mission reply " .. code .. " " .. result)
+		return code
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugMission(string id, integer prog)
+		-- 테스트: 임무 진행값을 메모리에만 바꾼다.
+		if not Environment:IsMakerPlay() or self._T.m == nil then return end
+		self._T.m.p[id] = prog
+		self:MissionSync()
+		log("[VRF] mission debug " .. id .. "=" .. tostring(prog) .. " " .. self.MissionState)
 	end
 
 	-- ───────────────────────── 테스트 전용 (메이커 플레이에서만) ─────────────────────────

@@ -1,0 +1,439 @@
+@Component
+script PlayerSkillDeck extends Component
+
+	-- 전직 개편 (Docs/Character-Skill-Deck-Redesign.md): 직업당 스킬 풀 9종을 뽑기로 얻고 7칸에 끼운다.
+	-- 보유 장수 1 = 해금, 2 이상 = (장수-1)개 돌파 열림. 저장 {"직업":{"o":{Id:장수},"e":{칸:Id}}}
+
+	property string DeckKey = "OrbisSkillDeck"
+	property string PoolTableName = "CharSkillPoolTable"
+	property string LobbyMapName = "Lobby"
+	property string SlotLevels = "Main=1,P2=1,Sub=7,Tech=13,P3=13,Hyper=19,Ult=25"
+	property integer BreakCap = 6
+	property integer RefundBooks = 2
+	property number LoadRetryDelay = 5
+
+	@Sync
+	property boolean DeckLoaded = false
+	@Sync
+	property string DeckData = ""
+	@Sync
+	property integer DeckSeq = 0
+	@Sync
+	property string DrawResult = ""
+	@Sync
+	property integer DrawSeq = 0
+
+	property number RetryTimer = 0
+	property number StarterTimer = 0
+	property boolean Dirty = false
+
+	method void OnBeginPlay()
+		-- 표를 읽는다 (서버·클라이언트 공통). 서버는 로스터·스킬북이 준비되면 저장값을 읽는다.
+		self:LoadPool()
+		log("[VRF] skill deck begin server=" .. tostring(self:IsServer()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 재시도 + 새로 해금된 캐릭터의 시작 스킬 지급(3초마다).
+		if not self.DeckLoaded then
+			self.RetryTimer = self.RetryTimer - delta
+			if self.RetryTimer > 0 then return end
+			self.RetryTimer = 1
+			local roster = self:Roster()
+			if roster == nil or not roster.RosterLoaded then return end
+			self:LoadDeck()
+			return
+		end
+		self.StarterTimer = self.StarterTimer - delta
+		if self.StarterTimer > 0 then return end
+		self.StarterTimer = 3
+		if self:GrantStarters() then self:SaveDeck() end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnEndPlay()
+		-- 나갈 때 바뀐 값이 있으면 저장.
+		if self.DeckLoaded and self.Dirty then
+			local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+			local code = ds:SetAndWait(self.DeckKey, self:Encode())
+			if code ~= 0 then log_warning("[VRF] deck end save failed code=" .. tostring(code)) end
+		end
+	end
+
+	-- ───────────────────────── 표 ─────────────────────────
+
+	method void LoadPool()
+		-- 풀 표 + 스킬별 돌파 수(SkillBreakTable 행 수, 상한 BreakCap).
+		self._T.pool = {}
+		self._T.byId = {}
+		self._T.jobs = {}
+		self._T.breakMax = {}
+		self._T.slotLv = {}
+		self._T.slotOrder = {}
+		for entry in string.gmatch(self.SlotLevels, "[^,]+") do
+			local k, v = string.match(entry, "^([^=]+)=(%d+)$")
+			if k ~= nil then
+				self._T.slotLv[k] = math.floor(tonumber(v) or 1)
+				table.insert(self._T.slotOrder, k)
+			end
+		end
+		local ds = _DataService:GetTable(self.PoolTableName)
+		if ds == nil then
+			log_warning("[VRF] skill pool table missing")
+			return
+		end
+		local function num(i, col, d)
+			return tonumber(ds:GetCell(i, col)) or d
+		end
+		for i = 1, ds:GetRowCount() do
+			local job = ds:GetCell(i, "JobId") or ""
+			local sk = { job = job, id = ds:GetCell(i, "SkillId") or "", type = ds:GetCell(i, "Type") or "Active",
+				order = num(i, "Order", i), weight = num(i, "Weight", 10), start = num(i, "Start", 0) == 1,
+				pctMul = num(i, "PctMul", 1), cdSec = num(i, "CdSec", 0), mana = num(i, "Mana", -1), triggerAs = ds:GetCell(i, "TriggerAs") or "" }
+			if self._T.pool[job] == nil then
+				self._T.pool[job] = {}
+				table.insert(self._T.jobs, job)
+			end
+			table.insert(self._T.pool[job], sk)
+			self._T.byId[sk.id] = sk
+		end
+		local bt = _DataService:GetTable("SkillBreakTable")
+		if bt ~= nil then
+			for i = 1, bt:GetRowCount() do
+				local id = bt:GetCell(i, "SkillId") or ""
+				if self._T.byId[id] ~= nil then self._T.breakMax[id] = math.min(self.BreakCap, (self._T.breakMax[id] or 0) + 1) end
+			end
+		end
+		log("[VRF] skill pool loaded jobs=" .. tostring(#self._T.jobs))
+	end
+
+	method table PoolOf(string job)
+		-- 그 직업 풀 (표 순서).
+		return (self._T.pool or {})[job] or {}
+	end
+
+	method any SkillInfo(string id)
+		-- 풀 행 (없으면 nil).
+		return (self._T.byId or {})[id]
+	end
+
+	method integer BreakMax(string id)
+		-- 그 스킬이 열 수 있는 돌파 수.
+		return (self._T.breakMax or {})[id] or 0
+	end
+
+	method table SlotKeys()
+		-- 칸 키 (열리는 순서).
+		return self._T.slotOrder or {}
+	end
+
+	method integer SlotLevel(string key)
+		-- 칸이 열리는 레벨.
+		return (self._T.slotLv or {})[key] or 99
+	end
+
+	method string SlotType(string key)
+		-- 칸에 넣을 수 있는 스킬 종류.
+		if key == "P2" or key == "P3" then return "Passive" end
+		if key == "Ult" then return "Ult" end
+		return "Active"
+	end
+
+	method table DeckOf(string job)
+		-- 그 직업 덱 (서버: 실제 값, 클라이언트: DeckData를 풀어 쓴 값).
+		if self:IsClient() and not self:IsServer() then
+			if self._T.clientSeq ~= self.DeckSeq then
+				self._T.clientSeq = self.DeckSeq
+				local t = nil
+				if self.DeckData ~= "" then t = _HttpService:JSONDecode(self.DeckData) end
+				self._T.deck = t or {}
+			end
+		end
+		local d = (self._T.deck or {})[job]
+		if d == nil then return { o = {}, e = {} } end
+		if d.o == nil then d.o = {} end
+		if d.e == nil then d.e = {} end
+		return d
+	end
+
+	method integer Copies(string job, string id)
+		-- 보유 장수 (0 = 없음).
+		return math.floor(self:DeckOf(job).o[id] or 0)
+	end
+
+	method integer BreakOpen(string job, string id)
+		-- 열린 돌파 수.
+		return math.max(0, math.min(self:BreakMax(id), self:Copies(job, id) - 1))
+	end
+
+	-- ───────────────────────── 저장 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method Component Roster()
+		-- 같은 플레이어의 로스터.
+		return self.Entity:GetComponent("script.PlayerRoster")
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component Engrave()
+		-- 같은 플레이어의 스킬북 보관(PlayerEngrave).
+		return self.Entity:GetComponent("script.PlayerEngrave")
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer LevelOf(string job)
+		-- 캐릭터 레벨 (없거나 잠김이면 0).
+		local roster = self:Roster()
+		if roster == nil then return 0 end
+		local c = roster:GetChar(job)
+		if c == nil or not c.unlocked then return 0 end
+		return math.floor(c.level or 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadDeck()
+		-- 저장값을 읽고, 해금 캐릭터에 시작 스킬을 준다.
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local errorCode, raw = ds:GetAndWait(self.DeckKey)
+		local t = nil
+		if errorCode == 0 and raw ~= nil and raw ~= "" then
+			t = _HttpService:JSONDecode(raw)
+		elseif errorCode ~= 0 and errorCode ~= 1000002 then
+			log_warning("[VRF] deck load failed code=" .. tostring(errorCode))
+			self.RetryTimer = self.LoadRetryDelay
+			return
+		end
+		self._T.deck = {}
+		for _, job in ipairs(self._T.jobs or {}) do
+			local src = (t or {})[job] or {}
+			local d = { o = {}, e = {} }
+			for id, n in pairs(src["o"] or {}) do
+				local sk = self:SkillInfo(id)
+				if sk ~= nil and sk.job == job and (tonumber(n) or 0) > 0 then d.o[id] = math.floor(tonumber(n)) end
+			end
+			for key, id in pairs(src["e"] or {}) do
+				local sk = self:SkillInfo(id)
+				if sk ~= nil and d.o[id] ~= nil and self:SlotType(key) == sk.type then d.e[key] = id end
+			end
+			self._T.deck[job] = d
+		end
+		self.DeckLoaded = true
+		self:GrantStarters()
+		self:SaveDeck()
+		log("[VRF] deck loaded " .. self:Encode())
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Encode()
+		-- 저장 문자열.
+		return _HttpService:JSONEncode(self._T.deck or {})
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SaveDeck()
+		-- 동기화 + 비동기 저장.
+		if not self.DeckLoaded then return end
+		self.DeckData = self:Encode()
+		self.DeckSeq = self.DeckSeq + 1
+		self.Dirty = true
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		ds:SetAsync(self.DeckKey, self.DeckData, function(errorCode, key)
+			if errorCode == 0 then self.Dirty = false else log_warning("[VRF] deck save failed code=" .. tostring(errorCode)) end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean GrantStarters()
+		-- 해금됐는데 스킬이 하나도 없는 직업: Start=1 스킬 지급 + 자동 장착. 바뀌었으면 true.
+		local roster = self:Roster()
+		if roster == nil then return false end
+		local changed = false
+		for _, job in ipairs(self._T.jobs or {}) do
+			if roster:IsUnlocked(job) then
+				local d = self:DeckOf(job)
+				if next(d.o) == nil then
+					for _, sk in ipairs(self:PoolOf(job)) do
+						if sk.start then d.o[sk.id] = 1 end
+					end
+					self._T.deck[job] = d
+					self:AutoEquip(job)
+					changed = true
+					log("[VRF] deck starter job=" .. job)
+				end
+			end
+		end
+		return changed
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AutoEquip(string job)
+		-- 열린 빈 칸에 장착 안 된 보유 스킬을 표 순서대로 넣는다.
+		local d = self:DeckOf(job)
+		local lv = self:LevelOf(job)
+		local used = {}
+		for _, id in pairs(d.e) do used[id] = true end
+		for _, key in ipairs(self:SlotKeys()) do
+			if (d.e[key] == nil or d.e[key] == "") and lv >= self:SlotLevel(key) then
+				for _, sk in ipairs(self:PoolOf(job)) do
+					if not used[sk.id] and d.o[sk.id] ~= nil and sk.type == self:SlotType(key) then
+						d.e[key] = sk.id
+						used[sk.id] = true
+						break
+					end
+				end
+			end
+		end
+	end
+
+	-- ───────────────────────── 요청 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean CanEdit(string fromUserId)
+		-- 본인 + 불러오기 완료 + 로비.
+		if fromUserId ~= self.Entity.PlayerComponent.UserId or not self.DeckLoaded then return false end
+		local map = self.Entity.CurrentMap
+		return isvalid(map) and map.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("Server")
+	method void RequestDraw(integer count)
+		-- 스킬 뽑기 1·10회 (스킬북). 결과 DrawResult = "직업:Id:상태,…" 상태 n=신규, b숫자=돌파 열림, r=스킬북 환급.
+		self:DoDraw(count, senderUserId)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoDraw(integer count, string fromUserId)
+		-- 뽑기 본체 (테스트에서도 호출). 돌려주는 값 = 결과 문자열 또는 실패 코드.
+		if not self:CanEdit(fromUserId) then return "denied" end
+		local eng = self:Engrave()
+		if eng == nil or not eng.SkillLoaded then return "noeng" end
+		local cfg = { one = 10, ten = 100 }
+		local rc = _DataService:GetTable("RunConfig")
+		if rc ~= nil then
+			for i = 1, rc:GetRowCount() do
+				local k = rc:GetCell(i, "Key")
+				if k == "GachaCost" then cfg.one = tonumber(rc:GetCell(i, "Value")) or cfg.one end
+				if k == "GachaTenCost" then cfg.ten = tonumber(rc:GetCell(i, "Value")) or cfg.ten end
+			end
+		end
+		local cost = cfg.one
+		if count == 10 then cost = cfg.ten elseif count ~= 1 then return "count" end
+		if eng.SkillBooks < cost then return "books" end
+		local roster = self:Roster()
+		local cands = {}
+		local sum = 0
+		for _, job in ipairs(self._T.jobs or {}) do
+			if roster ~= nil and roster:IsUnlocked(job) then
+				for _, sk in ipairs(self:PoolOf(job)) do
+					table.insert(cands, sk)
+					sum = sum + sk.weight
+				end
+			end
+		end
+		if sum <= 0 then return "empty" end
+		eng.SkillBooks = eng.SkillBooks - cost
+		local parts = {}
+		local refund = 0
+		for n = 1, count do
+			local r = _UtilLogic:RandomDouble() * sum
+			local pick = cands[#cands]
+			for _, sk in ipairs(cands) do
+				r = r - sk.weight
+				if r <= 0 then
+					pick = sk
+					break
+				end
+			end
+			local d = self:DeckOf(pick.job)
+			local have = math.floor(d.o[pick.id] or 0)
+			local state = "n"
+			if have <= 0 then
+				d.o[pick.id] = 1
+			elseif have - 1 < self:BreakMax(pick.id) then
+				d.o[pick.id] = have + 1
+				state = "b" .. tostring(have)
+			else
+				refund = refund + self.RefundBooks
+				state = "r"
+			end
+			self._T.deck[pick.job] = d
+			table.insert(parts, pick.job .. ":" .. pick.id .. ":" .. state)
+		end
+		eng.SkillBooks = eng.SkillBooks + refund
+		eng:SaveSkills()
+		for _, job in ipairs(self._T.jobs or {}) do
+			if (self._T.deck or {})[job] ~= nil then self:AutoEquip(job) end
+		end
+		self:SaveDeck()
+		self.DrawResult = table.concat(parts, ",")
+		self.DrawSeq = self.DrawSeq + 1
+		log("[VRF] deck draw x" .. tostring(count) .. " books=" .. tostring(eng.SkillBooks) .. " refund=" .. tostring(refund) .. " " .. self.DrawResult)
+		return self.DrawResult
+	end
+
+	@ExecSpace("Server")
+	method void RequestEquip(string job, string key, string id)
+		-- 칸에 스킬 장착 (id ""면 비우기). 다른 칸에 있던 스킬이면 두 칸을 맞바꾼다.
+		self:DoEquip(job, key, id, senderUserId)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoEquip(string job, string key, string id, string fromUserId)
+		-- 장착 본체. 돌려주는 값 "ok" 또는 실패 코드.
+		if not self:CanEdit(fromUserId) then return "denied" end
+		if self._T.slotLv[key] == nil then return "slot" end
+		if self:LevelOf(job) < self:SlotLevel(key) then return "locked" end
+		local d = self:DeckOf(job)
+		if id ~= "" then
+			local sk = self:SkillInfo(id)
+			if sk == nil or sk.job ~= job or d.o[id] == nil then return "own" end
+			if sk.type ~= self:SlotType(key) then return "type" end
+			local prev = d.e[key] or ""
+			for k, v in pairs(d.e) do
+				if v == id and k ~= key then
+					if prev ~= "" then d.e[k] = prev else d.e[k] = nil end
+				end
+			end
+			d.e[key] = id
+		else
+			d.e[key] = nil
+		end
+		self._T.deck[job] = d
+		self:SaveDeck()
+		log("[VRF] deck equip job=" .. job .. " key=" .. key .. " id=" .. id)
+		return "ok"
+	end
+
+	-- ───────────────────────── 판 전달 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method any RunSlots(string job, integer level)
+		-- 판 시작 값: { slots = {칸=Id}, tune = {Id={pctMul,cdSec,mana,triggerAs}}, breakOpen = {Id=n} }. 불러오기 전이면 nil.
+		if not self.DeckLoaded then return nil end
+		local d = self:DeckOf(job)
+		local out = { slots = {}, tune = {}, breakOpen = {} }
+		for _, key in ipairs(self:SlotKeys()) do
+			local id = d.e[key] or ""
+			local sk = self:SkillInfo(id)
+			if id ~= "" and sk ~= nil and level >= self:SlotLevel(key) then
+				out.slots[key] = id
+				out.tune[id] = { pctMul = sk.pctMul, cdSec = sk.cdSec, mana = sk.mana, triggerAs = sk.triggerAs }
+				out.breakOpen[id] = self:BreakOpen(job, id)
+			end
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugGive(string job, string id, integer n)
+		-- 테스트: 스킬 장수 지정 + 자동 장착.
+		local d = self:DeckOf(job)
+		if n <= 0 then d.o[id] = nil else d.o[id] = n end
+		self._T.deck[job] = d
+		self:AutoEquip(job)
+		self:SaveDeck()
+		log("[VRF] deck debug give " .. job .. " " .. id .. " n=" .. tostring(n))
+	end
+
+end

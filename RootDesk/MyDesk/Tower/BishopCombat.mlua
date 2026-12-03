@@ -111,6 +111,15 @@ script BishopCombat extends Component
 	property boolean Active = false
 	@Sync
 	property number Mana = 0
+	-- 2026-12-03 사용자 확정: 스킬 비용 방식 (cd = 쿨타임만 · mana = 마나만 · both = 둘 다). 판 시작 때 CharJobTable.CostMode로 정한다.
+	@Sync
+	property string CostMode = "both"
+	-- 마나 방식 직업의 직접 시전 스킬은 쿨타임 대신 이 짧은 재시전 간격만 둔다 (같은 스킬 연속 방지).
+	property number ManaSkillGap = 1.5
+	-- 2026-12-03 마나 방식 밸런스: 비용 ×1.8, 초당 회복 5 → 2.5, 타격당 회복 2 → 1 (마나가 실제 제한이 되게)
+	property number ManaModeCostMul = 1.8
+	property number ManaModeRegen = 2.5
+	property number ManaModePerHit = 1
 	@Sync
 	property number ManaMax = 100
 	@Sync
@@ -265,6 +274,8 @@ script BishopCombat extends Component
 		log("[VRF] bishop run equip=" .. table.concat(self._T.equip, ",") .. " holyLv=" .. tostring(self.HolyLv))
 		self.Active = true
 		self.ManaMax = 100 * (1 + mgr:Bonus("AccountMana") / 100)
+		self.CostMode = self:LoadCostMode(self.JobId)
+		log("[VRF] cost mode job=" .. tostring(self.JobId) .. " mode=" .. self.CostMode)
 		self.Mana = self.ManaStart
 		local list = {}
 		for _, id in ipairs(self._T.equip) do
@@ -324,11 +335,13 @@ script BishopCombat extends Component
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
 		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "P2", "P3", "Ult" }) do
-			local id = self:Alias(mgr, (d.slots or {})[key] or "")
+			local rawId = (d.slots or {})[key] or ""
+			local id = self:Alias(mgr, rawId)
 			if id ~= "" and self._T.skills[id] ~= nil then
 				table.insert(self._T.equip, id)
 				self._T.slotOf[id] = key
-				local t = mgr:SlotTune(self.JobId, key, tier)
+				-- 전직 개편: 덱 스킬은 칸이 아니라 스킬에 붙은 수치(d.tune)를 쓴다
+				local t = (d.tune or {})[rawId] or mgr:SlotTune(self.JobId, key, tier)
 				self._T.pctMul[id] = t.pctMul
 				local sk = self._T.skills[id]
 				if t.cdSec > 0 then sk.cooldown = t.cdSec end
@@ -501,6 +514,35 @@ script BishopCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method number RegenRate()
+		-- 초당 마나 회복 (마나 방식 직업은 낮춘 값).
+		if self.CostMode == "mana" then return self.ManaModeRegen end
+		return self.ManaRegen
+	end
+
+	@ExecSpace("ServerOnly")
+	method number PerHitMana()
+		-- 타격당 마나 회복 (마나 방식 직업은 낮춘 값).
+		if self.CostMode == "mana" then return self.ManaModePerHit end
+		return self.ManaPerHit
+	end
+
+	@ExecSpace("ServerOnly")
+	method string LoadCostMode(string jobId)
+		-- 직업 비용 방식: CharJobTable.CostMode (cd/mana/both). 표에 없으면 both.
+		local t = _DataService:GetTable("CharJobTable")
+		if t ~= nil then
+			for i = 1, t:GetRowCount() do
+				if t:GetCell(i, "JobId") == jobId then
+					local m = t:GetCell(i, "CostMode") or ""
+					if m == "cd" or m == "mana" or m == "both" then return m end
+				end
+			end
+		end
+		return "both"
+	end
+
+	@ExecSpace("ServerOnly")
 	method number ManaCost(table sk)
 		-- 마나 비용 (돌파 반영).
 		local cost = sk.mana or 0
@@ -510,6 +552,8 @@ script BishopCombat extends Component
 		if sk.id == "B10" and self:Has("B10", 3) then cost = cost / 2 end
 		if sk.id == "B13" and self:Has("B13", 2) then cost = 30 end
 		if sk.id == "B14" and self:Has("B14", 3) then cost = 7 end
+		if self.CostMode == "cd" then cost = 0 end
+		if self.CostMode == "mana" then cost = cost * self.ManaModeCostMul end
 		return math.ceil(cost)
 	end
 
@@ -931,6 +975,8 @@ script BishopCombat extends Component
 		if c ~= nil and self:Has(sk.id, c[1]) then cd = math.min(cd, c[2]) end
 		local mgr = self._T.mgr
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - (mgr:AccessoryBonus(self.Entity, "CdReduce") + mgr:Bonus("RelicCd")) / 100) end
+		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
+		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
 		return cd
 	end
 
@@ -938,7 +984,7 @@ script BishopCombat extends Component
 	method table RollCasts(Component mgr)
 		-- 기본 공격 1회(명중): 마나·성수 획득 후 함께 시전할 비숍 스킬을 정한다. 동작 있는 스킬은 1개: 쿨타임형 → 마나형(비용 큰 것).
 		self._T.mgr = mgr
-		self:AddMana(self.ManaPerHit)
+		self:AddMana(self:PerHitMana())
 		-- 4-D: 기본 공격 적중 → 궁극기 게이지
 		self:AddUlt(mgr.UltGaugeBasic)
 		local mon = mgr:HeroMonster()
@@ -1553,7 +1599,7 @@ script BishopCombat extends Component
 		-- 전투 중: 쿨타임, 마나 회복, 홀리 매직쉘 위기 감시, HUD 표시.
 		self._T.mgr = mgr
 		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - delta) end
-		self:AddMana(self.ManaRegen * delta)
+		self:AddMana(self:RegenRate() * delta)
 		-- 블레스 돌파 4 '마나 축복': 지속 중 파티 마나 회복 +50%
 		if self:On("B11") and self:Has("B11", 4) then
 			for _, h in ipairs(mgr:Heroes()) do h:AddMana(self.ManaRegen * 0.5 * delta) end

@@ -238,6 +238,11 @@ script HeroCombat extends Component
 	property integer ComboLv = 0
 	@Sync
 	property number Mana = 0
+	-- 2026-12-03 사용자 확정: 스킬 비용 방식 (cd = 쿨타임만 · mana = 마나만 · both = 둘 다). 판 시작 때 CharJobTable.CostMode로 정한다.
+	@Sync
+	property string CostMode = "both"
+	-- 마나 방식 직업의 직접 시전 스킬은 쿨타임 대신 이 짧은 재시전 간격만 둔다 (같은 스킬 연속 방지).
+	property number ManaSkillGap = 1.5
 	@Sync
 	property integer Bleed = 0
 	@Sync
@@ -618,6 +623,8 @@ script HeroCombat extends Component
 		mgr:RegisterSkillAlias(self.JobId, self._T.dataOf or {})
 		self.Active = true
         self.ManaMax = 100 * (1 + mgr:Bonus("AccountMana") / 100)
+		self.CostMode = self:LoadCostMode(self.JobId)
+		log("[VRF] cost mode job=" .. tostring(self.JobId) .. " mode=" .. self.CostMode)
 		self.Mana = self.ManaStart
 		-- 장착 스킬 연출 리소스를 클라이언트에 미리 불러 둔다 (첫 시전 때 이펙트가 늦게 뜨지 않게)
 		local list = {}
@@ -705,11 +712,13 @@ script HeroCombat extends Component
 		local pcts = {}
 		-- 스킬 V2: 8칸 = 패시브1(고유 패시브) + P2·P3(패시브 스킬) + 액티브1~3 + 하이퍼 + 궁극기
 		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "P2", "P3", "Ult" }) do
-			local id = self:Alias(mgr, (d.slots or {})[key] or "")
+			local rawId = (d.slots or {})[key] or ""
+			local id = self:Alias(mgr, rawId)
 			if id ~= "" and self._T.skills[id] ~= nil then
 				table.insert(self._T.equip, id)
 				self._T.slotOf[id] = key
-				local t = mgr:SlotTune(self.JobId, key, tier)
+				-- 전직 개편: 덱 스킬은 칸이 아니라 스킬에 붙은 수치(d.tune)를 쓴다
+				local t = (d.tune or {})[rawId] or mgr:SlotTune(self.JobId, key, tier)
 				self._T.pctMul[id] = t.pctMul
 				local sk = self._T.skills[id]
 				if t.cdSec > 0 then sk.cooldown = t.cdSec end
@@ -1031,7 +1040,24 @@ script HeroCombat extends Component
 		if sk.id == "H06" and self:Has("H06", 3) then cost = 7 end
 		-- 코마 '완전한 제압': 마나 소모 없음
 		if sk.id == "H04" and self:Has("H04", 4) then cost = 0 end
+		-- 쿨타임 방식 직업은 마나를 쓰지 않는다
+		if self.CostMode == "cd" then cost = 0 end
 		return math.ceil(cost)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string LoadCostMode(string jobId)
+		-- 직업 비용 방식: CharJobTable.CostMode (cd/mana/both). 표에 없으면 both.
+		local t = _DataService:GetTable("CharJobTable")
+		if t ~= nil then
+			for i = 1, t:GetRowCount() do
+				if t:GetCell(i, "JobId") == jobId then
+					local m = t:GetCell(i, "CostMode") or ""
+					if m == "cd" or m == "mana" or m == "both" then return m end
+				end
+			end
+		end
+		return "both"
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1076,6 +1102,8 @@ script HeroCombat extends Component
 		-- 장신구 '미스틱 이어링' 등: 재사용 대기시간 감소
 		local mgr = self._T.mgr
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - (mgr:AccessoryBonus(self.Entity, "CdReduce") + mgr:Bonus("RelicCd")) / 100) end
+		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
+		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
 		return cd
 	end
 

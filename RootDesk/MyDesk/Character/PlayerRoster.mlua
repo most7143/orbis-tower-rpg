@@ -8,6 +8,13 @@ script PlayerRoster extends Component
 	property string LobbyMapName = "Lobby"
 	property number LoadRetryDelay = 10
 	property number SaveRetryDelay = 5
+	-- 2026-12-03: 캐릭터 뽑기 폐지. 시작 해금이 아닌 직업은 층 첫 클리어(PlayerEngrave.ClearedFloor)로 해금 "직업=층,..."
+	property string JobUnlockFloors = "Bowmaster=10,Viper=30"
+	-- 해금 알림 "직업,직업" (이번 접속에서 새로 열렸을 때만) + 순번
+	@Sync
+	property string JobUnlockNote = ""
+	@Sync
+	property integer JobUnlockSeq = 0
 
 	@Sync
 	property boolean RosterLoaded = false
@@ -313,11 +320,19 @@ script PlayerRoster extends Component
 	end
 
 	method integer CapLevel(integer tier)
-		-- 차수 최대 레벨.
+		-- 차수 최대 레벨. 전직 개편(Docs/Character-Skill-Deck-Redesign.md): 관문 없이 최대 레벨까지 연속 성장.
+		return self:MaxLevel()
+	end
+
+	method integer TierForLevel(integer level)
+		-- 전직 개편: 레벨 구간 → 차수 (CharTierTable StartLevel 1·7·13·19·25). 외형·고유 패시브가 이 값을 쓴다.
 		self:EnsureTables()
-		local t = self._T.tiers[tier]
-		if t == nil then return self:MaxLevel() end
-		return t.capLevel
+		local tier = 1
+		for t = 1, self:MaxTier() do
+			local row = self._T.tiers[t]
+			if row ~= nil and level >= row.startLevel then tier = t end
+		end
+		return tier
 	end
 
 	method integer PromoteCards(integer tier)
@@ -527,7 +542,8 @@ script PlayerRoster extends Component
 		-- 값 범위 보정: 차수 1~최대, 레벨은 차수 구간 안, 경험치 0 ≤ exp < NeedExp (차수 최대 레벨이면 0).
 		c.tier = math.max(1, math.min(self:MaxTier(), math.floor(c.tier)))
 		c.level = math.max(1, math.min(self:MaxLevel(), math.floor(c.level)))
-		c.level = math.max(self:StartLevel(c.tier), math.min(self:CapLevel(c.tier), c.level))
+		-- 전직 개편: 차수는 레벨에서 정해진다 (전직 버튼 없음)
+		c.tier = self:TierForLevel(c.level)
 		local need = self:NeedExp(c.level)
 		if c.level >= self:CapLevel(c.tier) or need <= 0 then
 			c.exp = 0
@@ -799,6 +815,10 @@ script PlayerRoster extends Component
 		if new < cur then new = cur end
 		c.level = self:LevelFromTotal(new, cap)
 		c.exp = math.floor(new - self:TotalExp(c.level))
+		-- 전직 개편: 레벨 구간에 닿으면 차수(외형)가 자동으로 오른다
+		local oldTier = c.tier
+		c.tier = self:TierForLevel(c.level)
+		if c.tier ~= oldTier then log("[VRF] roster auto tier job=" .. jobId .. " lv=" .. tostring(c.level) .. " tier " .. tostring(oldTier) .. "->" .. tostring(c.tier)) end
 		return math.floor(new - cur)
 	end
 
@@ -880,6 +900,8 @@ script PlayerRoster extends Component
 		local c = self._T.chars[jobId]
 		if self._T.jobs[jobId] == nil or c == nil then return self:Reply("err_job", "promote:" .. jobId) end
 		if not c.unlocked then return self:Reply("err_locked", "promote:" .. jobId) end
+		-- 전직 개편: 전직은 레벨로 자동 진행된다. 예전 요청은 막는다.
+		if true then return self:Reply("err_max", "promote:" .. jobId) end
 		if c.tier >= self:MaxTier() then return self:Reply("err_max", "promote:" .. jobId) end
 		if c.level < self:CapLevel(c.tier) then return self:Reply("err_level", "promote:" .. jobId) end
 		local need = self:PromoteCards(c.tier + 1)
@@ -1608,9 +1630,40 @@ script PlayerRoster extends Component
 		-- 1초마다(맵 상관없이): PlayerEngrave를 읽기만 해서 첫 클리어·별 상자 다이아를 지급한다.
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng == nil then return end
-		if eng.Loaded then self:GrantFirstClearDiamonds(eng.ClearedFloor) end
+		if eng.Loaded then
+			self:GrantFirstClearDiamonds(eng.ClearedFloor)
+			self:CheckJobUnlocks(eng.ClearedFloor)
+		end
 		if eng.StarLoaded then self:GrantSectionDiamonds(eng.SectionData) end
 		self:CheckLevelRewards()
+	end
+
+	method integer JobUnlockFloor(string jobId)
+		-- 그 직업 해금 층 (목록에 없으면 0 = 시작 해금표 기준).
+		for k, v in string.gmatch(self.JobUnlockFloors, "(%w+)=(%d+)") do
+			if k == jobId then return math.floor(tonumber(v)) end
+		end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CheckJobUnlocks(integer clearedFloor)
+		-- 해금 층을 깬 직업을 연다(이미 열렸으면 그대로). 새로 열린 직업이 있으면 저장·알림.
+		if not self.RosterLoaded or self._T.chars == nil then return end
+		local opened = {}
+		for k, v in string.gmatch(self.JobUnlockFloors, "(%w+)=(%d+)") do
+			local c = self._T.chars[k]
+			if c ~= nil and not c.unlocked and clearedFloor >= math.floor(tonumber(v)) then
+				c.unlocked = true
+				table.insert(opened, k)
+			end
+		end
+		if #opened == 0 then return end
+		self:SyncRoster()
+		self:SaveRoster()
+		self.JobUnlockNote = table.concat(opened, ",")
+		self.JobUnlockSeq = self.JobUnlockSeq + 1
+		log("[VRF] job unlock floor=" .. tostring(clearedFloor) .. " " .. self.JobUnlockNote)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1656,10 +1709,9 @@ script PlayerRoster extends Component
 
 	@ExecSpace("Server")
 	method void RequestGachaDraw(integer count)
-		-- 클라이언트 요청: 캐릭터 뽑기 1회·10회.
+		-- 2026-12-03: 캐릭터 뽑기 폐지 — 요청은 항상 거절한다(직업은 층 첫 클리어로 해금).
 		if not self:CanEditRoster(senderUserId) then self:GachaReply("err_lobby", "draw:" .. tostring(count)) return end
-		if not _UnlockRules:IsOpen(self.Entity, "CharGacha") then self:GachaReply("err_locked", "draw:" .. tostring(count)) return end
-		self:DoGachaDraw(count)
+		self:GachaReply("err_closed", "draw:" .. tostring(count))
 	end
 
 	@ExecSpace("Server")

@@ -434,17 +434,34 @@ script BattleHUDLogic extends Logic
 		end
 		for k = 1, 3 do
 			local ck = k
-			-- 초상화를 누르면 직업 이름 (카드에 이름 글자를 쓰지 않음)
+			-- 3단계 왼쪽 세로 HUD: 초상화를 누르면 그 캐릭터의 스킬 목록 (지금 배운 스킬 아이콘, 카드에 스킬 칸은 없음)
 			local face = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Portrait")
 			if isvalid(face) then
 				local showFace = function()
 					local t = (self._T.jobLabels or {})[ck]
 					if t == nil then _TooltipLogic:Hide() return end
-					_TooltipLogic:ShowText(face, t, "")
+					local ruids = {}
+					for _, info in ipairs((self._T.slotTips or {})[ck] or {}) do
+						local r = (self._T.mateIcons or {})[info.id] or ""
+						if r ~= "" then table.insert(ruids, r) end
+					end
+					if #ruids == 0 then _TooltipLogic:ShowText(face, t, "배운 스킬 없음") else _TooltipLogic:ShowItems(face, t, ruids) end
 				end
 				local hf = face:ConnectEvent(UITouchDownEvent, showFace)
 				table.insert(self._T.bossHandlers, { entity = face, evt = UITouchDownEvent, fn = hf })
 				_TooltipLogic:Register(face, showFace)
+			end
+			-- 전용 패시브 아이콘: 이름·설명 툴팁
+			local pas = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Passive")
+			if isvalid(pas) then
+				local showPas = function()
+					local d = self:PassiveDef((self._T.memberJobs or {})[ck] or "")
+					if d.icon == "" then _TooltipLogic:Hide() return end
+					_TooltipLogic:ShowText(pas, d.name, d.desc)
+				end
+				local hp2 = pas:ConnectEvent(UITouchDownEvent, showPas)
+				table.insert(self._T.bossHandlers, { entity = pas, evt = UITouchDownEvent, fn = hp2 })
+				_TooltipLogic:Register(pas, showPas)
 			end
 			local res = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Res")
 			if isvalid(res) then
@@ -1459,9 +1476,26 @@ script BattleHUDLogic extends Logic
 			local tint = down and Color(0.45, 0.45, 0.45, 1) or Color(1, 1, 1, 1)
 			if fs.Color ~= tint then fs.Color = tint end
 		end
+		-- 3단계: 전용 패시브 아이콘 1개
+		self._T.memberJobs = self._T.memberJobs or {}
+		self._T.memberJobs[k] = cc.JobId
+		local pasIcon = get("Passive/Icon")
+		if isvalid(pasIcon) then
+			local pr = self:PassiveDef(cc.JobId).icon
+			local ps = pasIcon.SpriteGUIRendererComponent
+			if pr ~= "" and ps.ImageRUID.DataId ~= pr then ps.ImageRUID = DataRef(pr) end
+		end
 		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
-		setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), self.MemberBarWidth)
+		-- 쿨타임 방식 직업(전사·해적)은 마나를 쓰지 않으므로 MP 줄을 숨긴다
+		local useMana = (cc.CostMode or "both") ~= "cd"
+		local mpBg = get("MpBg")
+		if isvalid(mpBg) and mpBg.Enable ~= useMana then mpBg:SetEnable(useMana) end
+		if useMana then
+			setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), self.MemberBarWidth)
+		else
+			setBar("MpFill", 0, self.MemberBarWidth)
+		end
 		-- 자원 줄: 글자 대신 원본 칸(skillGauge, 10칸 이하) 또는 원본 보라 게이지(그 이상·에너지). 정확한 수치는 툴팁.
 		local resName, resCur, resMax = "", 0, 0
 		if cc.JobId == "Hero" then
@@ -1574,6 +1608,17 @@ script BattleHUDLogic extends Logic
 			if info ~= nil and info.lv > 0 then lvText = "Lv." .. tostring(info.lv) end
 			setText(slot .. "/Lv", lvText)
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PassiveDef(string job)
+		-- 직업 고유 패시브 이름·아이콘·설명 (캐릭터 화면 CharacterUILogic.PassiveDef 와 같은 값).
+		if job == "Hero" then return { name = "콤보 어택", icon = "7328c199a3494a2ab0c12335f637c762", desc = "콤보를 소비하지 않는 직접 공격이 맞으면 확률로 콤보 1 획득 (자연 감소 없음). 콤보당 기본 공격력 증가" } end
+		if job == "Bishop" then return { name = "성수", icon = "7bb47f821c4541e2aea1359865193fe2", desc = "직접 공격이 맞을 때 확률로 성수 1개 획득. 성수 1개당 기본 공격력 증가. 샤이닝 레이·빅뱅·디바인 퍼니시먼트가 성수를 써서 강해진다" } end
+		if job == "NightLord" then return { name = "마크 오브 나이트로드", icon = "cdbd9959dee2488b923d01636d71327c", desc = "직접 공격 타수마다 확률로 맞은 몬스터에게 표식 1. 표식 1개당 그 몬스터가 나이트로드에게 받는 피해 증가. 가득 차면 약점 노출: 파티 치명타 증가, 표창 추가" } end
+		if job == "Bowmaster" then return { name = "퀴버 카트리지", icon = "b98c590c48bc4456be86af5f5ec25777", desc = "직접 공격 타수마다 확률로 강화 화살 1개. 화살 1개당 기본 공격력 증가. 가득 차면 다음 공격에 화살 폭풍" } end
+		if job == "Viper" then return { name = "에너지 차지", icon = "06ea89f3087349e39587db13f7f82a49", desc = "직접 공격 타수마다 에너지 획득 (최대 100). 50 이상이면 받는 피해 감소, 100이면 기본 공격력 증가와 충전 완료(직접 공격마다 체력 회복)" } end
+		return { name = "", icon = "", desc = "" }
 	end
 
 	@ExecSpace("ClientOnly")

@@ -1,0 +1,478 @@
+@Logic
+script MissionUILogic extends Logic
+
+	-- 일일·주간 임무 창 (ui/MissionUI, 2026-12-03) + 로비 왼쪽 임무 버튼 (ui/LobbyUI Root/BtnMission).
+	-- 서버 PlayerQuest 의 MissionState(Sync)를 읽어 표시만 한다. 받기 = RequestMissionClaim → MissionSeq 변화로 결과 처리.
+	-- 정의는 PlayerQuest.MissionDefs 를 그대로 읽는다 (Id,기간,종류,목표,보상종류,보상수량).
+
+	property Entity root = "9c6887ee-5035-42f0-9bea-495fd50b7360"
+	property Entity frame = "30aa05ef-9362-4425-b487-1111f106dcec"
+	property Entity body = "267cfa60-282a-48fa-a19f-66d9bc177de4"
+	property ButtonComponent btnTab1 = "7cd6375c-5b21-4480-89e3-ab3114e1e61f"
+	property ButtonComponent btnTab2 = "61c9481d-6281-40bd-a34f-9941c403932b"
+	property TextGUIRendererComponent timerText = "ead6cd1c-8b61-45d2-9edb-e33cf4fca86c"
+	property ButtonComponent btnClose = "41b04fd8-d404-4747-ad77-977871ea1492"
+	property TextGUIRendererComponent noticeText = "efec0e72-39ed-4cae-be83-12e0215c056a"
+	-- LobbyUI
+	property ButtonComponent btnMission = "1978eea4-6941-4e9b-b9eb-a8671b79bde2"
+	property Entity missionDot = "82643b95-ffc1-4b04-a010-22b8bf0320f7"
+	property Entity lobbyStage = "7349262b-7dfe-4296-87a2-479c8c772bdf"
+	property Entity lobbyRegion = "978f4f66-bf4a-48aa-bb6d-f9678a9d4bd3"
+
+	property string LobbyMapName = "Lobby"
+	property string MesoIcon = "02a489cccff24a139a6c3582a5871f58"
+	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
+	-- 종류별 아이콘 (로비·보스 화면에 쓰는 원본 그림): 판=플레이 검, 몬스터=달팽이, 보스=보스 도전권, 오프라인=보물상자, 출석=선물, 뽑기=뽑기 상자, 일일=상자
+	property string KindIcons = "run=4290c21040c64e2c98188f663a0f4b72;kill=2db94405cf0445f5be2b60a02c21dda5;boss=7e932b7340f74fba8372c5b217f93000;offline=69df9102d27a495bbd4a003f9668bf3f;attend=ea8a750cfc7745acb5073e3d724d2fc4;draw=2db220ec552a4416b44aba16503247d9;daily=b51740288a924a95966f8350e9e6d813"
+	property string ChestDaily = "b51740288a924a95966f8350e9e6d813"
+	property string ChestWeekly = "1627474ee0ba4d5781c1ff4075826ded"
+	property number GaugeWidth = 254
+	property number BonusGaugeWidth = 414
+	property number NoticeDuration = 1.8
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		self._T.handlers = {}
+		self._T.tab = "d"
+		self._T.lastSeq = nil
+		self._T.waiting = false
+		self._T.noticeT = 0
+		self._T.icons = {}
+		for part in string.gmatch(self.KindIcons, "[^;]+") do
+			local k, v = string.match(part, "^([^=]+)=(.+)$")
+			if k ~= nil then self._T.icons[k] = v end
+		end
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		self:Bind(self.btnTab1, function() self:SetTab("d") end)
+		self:Bind(self.btnTab2, function() self:SetTab("w") end)
+		self:Bind(self.btnClose, function() self:Close() end)
+		self:Bind(self.btnMission, function() self:Open() end)
+		if isvalid(self.btnMission) then
+			_TooltipLogic:Register(self.btnMission.Entity, function()
+				_TooltipLogic:Hide()
+				self:Open()
+			end)
+		end
+		if isvalid(self.missionDot) then
+			self.missionDot:SetEnable(false)
+			_MainPanelLogic:UiNotify(self.missionDot:GetChildByName("FxNotify"), true)
+		end
+		for i = 1, 6 do
+			local idx = i
+			local row = self:Row(i)
+			if isvalid(row) then
+				local claim = row:GetChildByName("Claim")
+				if isvalid(claim) then self:Bind(claim.ButtonComponent, function() self:OnClaim(idx) end) end
+				local rw = row:GetChildByName("Reward")
+				if isvalid(rw) then
+					local show = function() self:ShowRewardTip(idx) end
+					self:On(rw, UITouchDownEvent, show)
+					_TooltipLogic:Register(rw, show)
+				end
+			end
+		end
+		log("[VRF] MissionUILogic begin (client)")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	-- ───────────────────────── 조회 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Component Comp()
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerQuest")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean InLobby()
+		local player = _UserService.LocalPlayer
+		return isvalid(player) and isvalid(player.CurrentMap) and player.CurrentMap.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity Row(integer i)
+		-- 1~5 = 임무 줄, 6 = 보너스 줄.
+		if not isvalid(self.body) then return nil end
+		if i == 6 then return self.body:GetChildByName("Bonus") end
+		return self.body:GetChildByName("Row" .. tostring(i))
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Defs(Component comp)
+		-- 정의 목록 (한 번만 읽는다).
+		if self._T.defs ~= nil then return self._T.defs end
+		---@type PlayerQuest
+		local pq = comp
+		local list = {}
+		for part in string.gmatch(pq.MissionDefs, "[^;]+") do
+			local f = {}
+			for v in string.gmatch(part, "[^,]+") do table.insert(f, v) end
+			if #f >= 6 then
+				table.insert(list, { id = f[1], per = f[2], kind = f[3], count = math.max(1, math.floor(tonumber(f[4]) or 1)), rtype = f[5], ramount = math.floor(tonumber(f[6]) or 0) })
+			end
+		end
+		self._T.defs = list
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method table View(Component comp, string per)
+		-- 기간 per 의 줄 6개: { def, prog, claimed, done }. 6번째 = 보너스.
+		---@type PlayerQuest
+		local pq = comp
+		local parts = {}
+		for v in string.gmatch(pq.MissionState .. "|", "([^|]*)|") do table.insert(parts, v) end
+		local prog, got = {}, {}
+		for id, v in string.gmatch(parts[3] or "", "([^,=]+)=(%d+)") do prog[id] = math.floor(tonumber(v) or 0) end
+		for id in string.gmatch(parts[4] or "", "[^,]+") do got[id] = true end
+		local rows, bonus = {}, nil
+		for _, def in ipairs(self:Defs(comp)) do
+			if def.per == per then
+				local p = prog[def.id] or 0
+				local r = { def = def, prog = p, claimed = got[def.id] == true, done = p >= def.count }
+				if def.kind == "bonus" then bonus = r else table.insert(rows, r) end
+			end
+		end
+		if bonus ~= nil then rows[6] = bonus end
+		return rows
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean AnyClaimable(Component comp)
+		for _, per in ipairs({ "d", "w" }) do
+			for _, r in pairs(self:View(comp, per)) do
+				if r.done and not r.claimed then return true end
+			end
+		end
+		return false
+	end
+
+	@ExecSpace("ClientOnly")
+	method string NameOf(table def)
+		local n = tostring(def.count)
+		if def.kind == "run" then return "판 " .. n .. "회" end
+		if def.kind == "kill" then return "몬스터 " .. self:Comma(def.count) .. "마리" end
+		if def.kind == "boss" then return "보스 처치 " .. n .. "회" end
+		if def.kind == "offline" then return "오프라인 보상" end
+		if def.kind == "attend" then return "출석" end
+		if def.kind == "draw" then return "장비 뽑기 " .. n .. "회" end
+		if def.kind == "daily" then return "일일 완료 " .. n .. "일" end
+		return def.kind
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		local s = tostring(math.floor(n or 0))
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, string.len(s) - 3)
+		end
+		return s .. out
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ShortNum(integer n)
+		-- 보상 칸 수량: 10000 이상은 "3만".
+		if n >= 10000 and n % 10000 == 0 then return tostring(math.floor(n / 10000)) .. "만" end
+		return self:Comma(n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Remain(string per)
+		-- 다음 초기화까지 남은 초 (한국 시간 0시 / 월요일 0시).
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000) + 9 * 3600
+		local day = math.floor(sec / 86400)
+		local left = (day + 1) * 86400 - sec
+		if per == "w" then
+			-- Elapsed 기준일 0001-01-01 은 월요일
+			local week = math.floor(day / 7)
+			local nextMon = (week + 1) * 7
+			left = nextMon * 86400 - sec
+		end
+		return math.max(0, left)
+	end
+
+	-- ───────────────────────── 창 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		local comp = self:Comp()
+		if comp == nil or not comp.MissionLoaded or not isvalid(self.root) then return end
+		self._T.waiting = false
+		self._T.sig = nil
+		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self.root:SetEnable(true)
+		_MainPanelLogic:PopupOpen(self.frame)
+		-- 받을 것이 일일에 없고 주간에 있으면 주간 탭으로
+		local tab = "d"
+		local dayHas, weekHas = false, false
+		for _, r in pairs(self:View(comp, "d")) do if r.done and not r.claimed then dayHas = true end end
+		for _, r in pairs(self:View(comp, "w")) do if r.done and not r.claimed then weekHas = true end end
+		if not dayHas and weekHas then tab = "w" end
+		self:SetTab(tab)
+		log("[VRF] mission popup open tab=" .. tab .. " state=" .. comp.MissionState)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		if not self:IsOpen() then return end
+		_TooltipLogic:Hide()
+		self.root:SetEnable(false)
+		log("[VRF] mission popup close")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetTab(string per)
+		self._T.tab = per
+		if isvalid(self.btnTab1) then _UIButtonLogic:SetSelected(self.btnTab1.Entity, per == "d") end
+		if isvalid(self.btnTab2) then _UIButtonLogic:SetSelected(self.btnTab2.Entity, per == "w") end
+		self._T.sig = nil
+		self:Refresh(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh(boolean force)
+		local comp = self:Comp()
+		if comp == nil or not self:IsOpen() then return end
+		local per = self._T.tab
+		local sig = per .. "|" .. comp.MissionState .. "|" .. tostring(self._T.waiting)
+		if not force and self._T.sig == sig then return end
+		self._T.sig = sig
+		local rows = self:View(comp, per)
+		for i = 1, 6 do
+			local row = self:Row(i)
+			local r = rows[i]
+			if isvalid(row) then
+				if row.Enable ~= (r ~= nil) then row:SetEnable(r ~= nil) end
+				if r ~= nil then self:FillRow(row, i, r) end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillRow(Entity row, integer i, table r)
+		local def = r.def
+		local bonus = i == 6
+		if bonus then
+			local chest = row:GetChildByName("Chest")
+			if isvalid(chest) then
+				local ruid = self.ChestDaily
+				if def.per == "w" then ruid = self.ChestWeekly end
+				chest.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			end
+		else
+			local iconCell = row:GetChildByName("Icon")
+			local icon = isvalid(iconCell) and iconCell:GetChildByName("Icon") or nil
+			if isvalid(icon) then
+				icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.icons[def.kind] or self.DiaIcon)
+				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			end
+			local name = row:GetChildByName("Name")
+			if isvalid(name) then name.TextGUIRendererComponent.Text = self:NameOf(def) end
+		end
+		local gauge = row:GetChildByName("Gauge")
+		if isvalid(gauge) then
+			local fill = gauge:GetChildByName("Fill")
+			local full = self.GaugeWidth
+			if bonus then full = self.BonusGaugeWidth end
+			local ratio = math.min(1, r.prog / def.count)
+			if isvalid(fill) then
+				fill:SetEnable(ratio > 0)
+				fill.UITransformComponent.RectSize = Vector2(math.max(1, full * ratio), fill.UITransformComponent.RectSize.y)
+			end
+			local prog = gauge:GetChildByName("Prog")
+			if isvalid(prog) then prog.TextGUIRendererComponent.Text = self:Comma(math.min(r.prog, def.count)) .. " / " .. self:Comma(def.count) end
+		end
+		local rw = row:GetChildByName("Reward")
+		if isvalid(rw) then
+			local icon = rw:GetChildByName("Icon")
+			if isvalid(icon) then
+				local ruid = self.DiaIcon
+				if def.rtype == "meso" then ruid = self.MesoIcon end
+				icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			end
+			local cnt = rw:GetChildByName("Count")
+			if isvalid(cnt) then cnt.TextGUIRendererComponent.Text = self:ShortNum(def.ramount) end
+		end
+		local claim = row:GetChildByName("Claim")
+		local check = row:GetChildByName("Check")
+		if isvalid(claim) then
+			if claim.Enable == r.claimed then claim:SetEnable(not r.claimed) end
+			if not r.claimed then _UIButtonLogic:SetDisabled(claim, not r.done or self._T.waiting) end
+		end
+		if isvalid(check) and check.Enable ~= r.claimed then check:SetEnable(r.claimed) end
+		local got = row:GetChildByName("Got")
+		if isvalid(got) and got.Enable ~= r.claimed then got:SetEnable(r.claimed) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnClaim(integer i)
+		local comp = self:Comp()
+		if comp == nil or self._T.waiting then return end
+		local r = self:View(comp, self._T.tab)[i]
+		if r == nil or not r.done or r.claimed then return end
+		self._T.waiting = true
+		self._T.waitT = 8
+		self._T.claimRow = i
+		self._T.sig = nil
+		self:Refresh(true)
+		---@type PlayerQuest
+		local pq = comp
+		pq:RequestMissionClaim(r.def.id)
+		log("[VRF] mission claim request " .. r.def.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleReply(Component comp)
+		local wasWaiting = self._T.waiting
+		self._T.waiting = false
+		---@type PlayerQuest
+		local pq = comp
+		local msg = pq.MissionMsg
+		log("[VRF] mission reply client msg=" .. msg .. " result=" .. pq.MissionResult)
+		if wasWaiting and self:IsOpen() then
+			if msg == "ok" then
+				_UISoundLogic:PlayClick()
+				local row = self:Row(self._T.claimRow or 0)
+				if isvalid(row) then
+					local fx = row:GetChildByName("FxGet")
+					if isvalid(fx) then _MainPanelLogic:UiFx(fx, "fx_get") end
+				end
+			elseif msg ~= "busy" then
+				local texts = {
+					notready = "불러오는 중입니다",
+					lobby = "로비에서만 받을 수 있습니다",
+					state = "아직 받을 수 없습니다",
+					save_fail = "저장에 실패했습니다. 잠시 후 다시 시도해 주세요",
+				}
+				self:Notice(texts[msg] or "받기에 실패했습니다")
+			end
+		end
+		self._T.sig = nil
+		self:Refresh(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Notice(string text)
+		if not isvalid(self.noticeText) then return end
+		self.noticeText.Text = text
+		self.noticeText.Entity:SetEnable(true)
+		self._T.noticeT = self.NoticeDuration
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowRewardTip(integer i)
+		local comp = self:Comp()
+		local row = self:Row(i)
+		if comp == nil or not isvalid(row) then return end
+		local r = self:View(comp, self._T.tab)[i]
+		if r == nil then return end
+		local name = "다이아"
+		if r.def.rtype == "meso" then name = "금색 메소" end
+		local title = name
+		if i == 6 then title = "모두 완료 보상" end
+		_TooltipLogic:ShowText(row:GetChildByName("Reward"), title, name .. " " .. self:Comma(r.def.ramount))
+	end
+
+	-- ───────────────────────── 매 프레임 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		local comp = self:Comp()
+		if comp ~= nil and comp.MissionLoaded then
+			if self._T.lastSeq == nil then
+				self._T.lastSeq = comp.MissionSeq
+			elseif comp.MissionSeq ~= self._T.lastSeq then
+				self._T.lastSeq = comp.MissionSeq
+				self._T.replyT = 0.15
+			end
+			if self._T.replyT ~= nil then
+				self._T.replyT = self._T.replyT - delta
+				if self._T.replyT <= 0 then
+					self._T.replyT = nil
+					self:HandleReply(comp)
+				end
+			end
+		end
+		if self._T.waiting then
+			self._T.waitT = (self._T.waitT or 0) - delta
+			if self._T.waitT <= 0 then
+				self._T.waiting = false
+				self._T.sig = nil
+				log_warning("[VRF] mission reply timeout")
+			end
+		end
+		local inLobby = self:InLobby()
+		if self:IsOpen() then
+			if not inLobby then self:Close() end
+			if self:IsOpen() then
+				self:Refresh(false)
+				self._T.timerTick = (self._T.timerTick or 0) - delta
+				if self._T.timerTick <= 0 and isvalid(self.timerText) then
+					self._T.timerTick = 0.5
+					local left = self:Remain(self._T.tab)
+					local d = math.floor(left / 86400)
+					local h = math.floor((left % 86400) / 3600)
+					local m = math.floor((left % 3600) / 60)
+					local s = left % 60
+					local t = string.format("%02d:%02d:%02d", h, m, s)
+					if d > 0 then t = tostring(d) .. "일 " .. t end
+					self.timerText.Text = "초기화 " .. t
+				end
+			end
+			if self._T.noticeT > 0 then
+				self._T.noticeT = self._T.noticeT - delta
+				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+			end
+		end
+		if inLobby then
+			self._T.tick = (self._T.tick or 0) - delta
+			if self._T.tick <= 0 then
+				self._T.tick = 0.3
+				self:RefreshLobbyButton(comp)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshLobbyButton(Component comp)
+		-- 층·지역 선택 창이 열리면 숨기고, 받을 수 있으면 알림 점.
+		if not isvalid(self.btnMission) then return end
+		local hide = (isvalid(self.lobbyStage) and self.lobbyStage.Enable) or (isvalid(self.lobbyRegion) and self.lobbyRegion.Enable)
+		if comp == nil or not comp.MissionLoaded then hide = true end
+		local btn = self.btnMission.Entity
+		if btn.Enable == hide then btn:SetEnable(not hide) end
+		local can = false
+		if not hide then can = self:AnyClaimable(comp) end
+		if isvalid(self.missionDot) and self.missionDot.Enable ~= can then self.missionDot:SetEnable(can) end
+	end
+
+end

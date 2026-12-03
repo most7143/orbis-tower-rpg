@@ -1,0 +1,442 @@
+@Logic
+script AccGachaUILogic extends Logic
+
+	property string RootPath = "/ui/CharGachaUI/Root/Acc"
+
+	property number RevealStart = 0.3
+
+	property number RevealInterval = 0.14
+
+	property number BusyTimeout = 6
+
+	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
+
+	property number SfxOpenVol = 0.55
+
+	property string SfxCard = "79237981a231482f870075aa1df3edbb"
+
+	property number SfxCardVol = 0.35
+
+	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
+
+	property number SfxPickVol = 0.6
+
+	@HideFromInspector
+	property table clickHandlers = {}
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		self.clickHandlers = {}
+		self._T.show = false
+		self._T.slot = "Ring"
+		self._T.busy = 0
+		self._T.queue = {}
+		self._T.items = {}
+		self._T.list = {}
+		for _, s in ipairs({ "Ring", "Pendant", "Earring" }) do
+			local ss = s
+			self:Bind(self:E("/Info/Slot_" .. s), function() self:SelectSlot(ss) end)
+		end
+		for i = 1, 10 do
+			local index = i
+			self:Bind(self:E("/Info/Own" .. tostring(i)), function() self:ClickOwn(index) end)
+			self:Bind(self:E("/Result/Cell" .. tostring(i)), function() self:ShowResultTip(index) end)
+		end
+		self:Bind(self:E("/Result/BtnOne"), function() self:Draw(1) end)
+		self:Bind(self:E("/Result/BtnTen"), function() self:Draw(10) end)
+		self:Bind(self:E("/Info/BtnRates"), function() self:ShowRates() end)
+		log("[VRF] AccGachaUILogic begin panel=" .. tostring(isvalid(self:E(""))))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self.clickHandlers) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
+		end
+		self.clickHandlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		return _EntityService:GetEntityByPath(self.RootPath .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(Entity entity, any fn)
+		if not isvalid(entity) then return end
+		local h = entity:ConnectEvent(ButtonClickEvent, function(e)
+			if not entity.EnabledInHierarchy then return end
+			if entity.ButtonComponent ~= nil and not entity.ButtonComponent.Enable then return end
+			_UISoundLogic:PlayClick()
+			fn()
+		end)
+		table.insert(self.clickHandlers, { entity = entity, eventHandler = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Gear()
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerGear")
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Roster()
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerRoster")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(string rel, string s)
+		local e = self:E(rel)
+		if isvalid(e) and e.TextGUIRendererComponent ~= nil then e.TextGUIRendererComponent.Text = s end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetButtonText(string rel, string s)
+		local e = self:E(rel)
+		if not isvalid(e) then return end
+		if e.TextGUIRendererComponent ~= nil then e.TextGUIRendererComponent.Text = s end
+		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+			local t = _EntityService:GetEntityByPath(e.Path .. q)
+			if isvalid(t) then t.TextGUIRendererComponent.Text = s end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string IconRUID(any d)
+		-- 귀고리는 아바타 아이템이라 thumbnail:// 접두어.
+		if d == nil or d.icon == nil or d.icon == "" then return "" end
+		if d.avatar then return "thumbnail://" .. d.icon end
+		return d.icon
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetIcon(Entity e, any d, number alpha)
+		if not isvalid(e) then return end
+		local r = self:IconRUID(d)
+		if r == "" then
+			e:SetEnable(false)
+			return
+		end
+		e.SpriteGUIRendererComponent.ImageRUID = DataRef(r)
+		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, alpha)
+		e:SetEnable(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Color GradeColor(integer grade)
+		local gear = self:Gear()
+		local g = nil
+		if gear ~= nil then g = gear:AccGrade(grade) end
+		if g == nil or g.color == nil or string.len(g.color) < 6 then return Color(0.6, 0.6, 0.6, 1) end
+		local r = tonumber(string.sub(g.color, 1, 2), 16) or 150
+		local gg = tonumber(string.sub(g.color, 3, 4), 16) or 150
+		local b = tonumber(string.sub(g.color, 5, 6), 16) or 150
+		return Color(r / 255, gg / 255, b / 255, 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetGrade(Entity e, integer grade)
+		-- 등급 테두리 (grade 0 이면 끈다).
+		if not isvalid(e) then return end
+		if grade <= 0 then
+			e:SetEnable(false)
+			return
+		end
+		e.SpriteGUIRendererComponent.Color = self:GradeColor(grade)
+		e:SetEnable(true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Hex(integer grade)
+		local gear = self:Gear()
+		local g = nil
+		if gear ~= nil then g = gear:AccGrade(grade) end
+		if g == nil then return "#9E9E9E" end
+		return "#" .. g.color
+	end
+
+	@ExecSpace("ClientOnly")
+	method string EffectLines(any d, any it)
+		-- 툴팁 본문: 기본 옵션(등급 배율 적용) + 부가 옵션.
+		if d == nil then return "" end
+		local mul = 1
+		if it ~= nil then mul = it.mul end
+		local v = math.floor(d.value * mul * 10 + 0.5) / 10
+		local lines = { (string.gsub(d.label or "", "{v}", tostring(v))) }
+		if it ~= nil then
+			for _, s in ipairs(it.subs or {}) do table.insert(lines, "· " .. s[1] .. " +" .. tostring(s[2])) end
+		end
+		return table.concat(lines, "\n")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Busy()
+		return self._T.busy > 0 or #self._T.queue > 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnShow(boolean on)
+		self._T.show = on
+		if not on then
+			self._T.queue = {}
+			return
+		end
+		local gear = self:Gear()
+		if gear ~= nil then self._T.lastSeq = gear.GearSeq end
+		if next(self._T.items) == nil then self:ClearCells() end
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SelectSlot(string slot)
+		self._T.slot = slot
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh()
+		if not self._T.show then return end
+		local gear = self:Gear()
+		local roster = self:Roster()
+		if gear == nil or roster == nil then return end
+		gear:EnsureAcc()
+		local owned = gear:ParseAccData(gear.AccData)
+		local eq = gear:ParseAccEquip(gear.AccEquip)
+		-- 천장
+		local pityMax = math.max(1, math.floor(gear:Cfg("AccPityMax", 10)))
+		local pity = gear.AccPity
+		self:SetText("/Info/PityText", tostring(pity) .. " / " .. tostring(pityMax))
+		local fill = self:E("/Info/Pity/Fill")
+		if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(1, 480 * math.min(1, pity / pityMax)), fill.UITransformComponent.RectSize.y) end
+		-- 장착 3칸
+		for _, s in ipairs({ "Ring", "Pendant", "Earring" }) do
+			local base = "/Info/Slot_" .. s
+			local id = eq[s]
+			local d = nil
+			if id ~= nil then d = gear:AccDef(id) end
+			local it = nil
+			if id ~= nil then it = owned[id] end
+			if d ~= nil and it ~= nil then
+				self:SetIcon(self:E(base .. "/Icon"), d, 1)
+				self:SetGrade(self:E(base .. "/Grade"), it.grade)
+			else
+				local icon = self:E(base .. "/Icon")
+				if isvalid(icon) then icon:SetEnable(false) end
+				self:SetGrade(self:E(base .. "/Grade"), 0)
+			end
+			local sel = self:E(base .. "/Sel")
+			if isvalid(sel) then sel:SetEnable(s == self._T.slot) end
+		end
+		-- 선택 부위 10종
+		self._T.list = gear:AccListOf(self._T.slot)
+		for i = 1, 10 do
+			local c = self:E("/Info/Own" .. tostring(i))
+			local d = self._T.list[i]
+			if isvalid(c) then
+				c:SetEnable(d ~= nil)
+				if d ~= nil then
+					local it = owned[d.id]
+					self:SetIcon(c:GetChildByName("Icon"), d, it ~= nil and 1 or 0.3)
+					local g = 0
+					if it ~= nil then g = it.grade end
+					self:SetGrade(c:GetChildByName("Grade"), g)
+					local on = c:GetChildByName("On")
+					if isvalid(on) then on:SetEnable(eq[self._T.slot] == d.id) end
+				end
+			end
+		end
+		-- 버튼
+		local c1 = math.floor(gear:Cfg("AccPull1Cost", 100))
+		local c10 = math.floor(gear:Cfg("AccPull10Cost", 900))
+		self:SetButtonText("/Result/BtnOne", "1회 뽑기 · " .. tostring(c1))
+		self:SetButtonText("/Result/BtnTen", "10회 뽑기 · " .. tostring(c10))
+		local busy = self:Busy() or not gear.GearLoaded
+		_UIButtonLogic:SetDisabled(self:E("/Result/BtnOne"), busy or roster.Diamonds < c1)
+		_UIButtonLogic:SetDisabled(self:E("/Result/BtnTen"), busy or roster.Diamonds < c10)
+		self:SetText("/Result/Msg", self._T.msg or "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClickOwn(integer i)
+		-- 가진 장신구: 장착(이미 낀 것이면 툴팁만). 없는 것: 툴팁.
+		local gear = self:Gear()
+		local d = self._T.list[i]
+		if gear == nil or d == nil then return end
+		local owned = gear:ParseAccData(gear.AccData)
+		local it = owned[d.id]
+		local cell = self:E("/Info/Own" .. tostring(i))
+		if it == nil then
+			_TooltipLogic:ShowText(cell, d.name, self:EffectLines(d, nil) .. "\n<color=#9E9E9E>미보유</color>")
+			return
+		end
+		local eq = gear:ParseAccEquip(gear.AccEquip)
+		_TooltipLogic:ShowText(cell, "<color=" .. self:Hex(it.grade) .. ">" .. d.name .. "</color>", self:EffectLines(d, it))
+		if eq[d.slot] ~= d.id then
+			gear:RequestAccEquip(d.slot, d.id)
+			log("[VRF] acc ui equip " .. d.slot .. "=" .. d.id)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClearCells()
+		self._T.items = {}
+		for i = 1, 10 do
+			local c = self:E("/Result/Cell" .. tostring(i))
+			if isvalid(c) then
+				local q = c:GetChildByName("Q")
+				if isvalid(q) then q:SetEnable(true) end
+				local icon = c:GetChildByName("Icon")
+				if isvalid(icon) then icon:SetEnable(false) end
+				self:SetGrade(c:GetChildByName("Grade"), 0)
+				local tag = c:GetChildByName("Tag")
+				if isvalid(tag) then tag.TextGUIRendererComponent.Text = "" end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Draw(integer n)
+		local gear = self:Gear()
+		if gear == nil or self:Busy() then return end
+		self._T.busy = self.BusyTimeout
+		self._T.msg = ""
+		self:ClearCells()
+		local btn = "/Result/BtnOne"
+		if n == 10 then btn = "/Result/BtnTen" end
+		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
+		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		gear:RequestAccGacha(n)
+		self:Refresh()
+		log("[VRF] acc gacha ui draw n=" .. tostring(n))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleResult(Component gear)
+		-- "agacha:n:Id.등급.표시,...:천장".
+		self._T.busy = 0
+		local code = gear.GearMsg or ""
+		if code ~= "ok" then
+			local t = "뽑을 수 없습니다"
+			if code == "err_dia" then t = "다이아가 부족합니다" elseif code == "err_lobby" then t = "로비에서만 뽑을 수 있습니다" end
+			self._T.msg = "<color=#D94545>" .. t .. "</color>"
+			self:Refresh()
+			return
+		end
+		local f = {}
+		for part in string.gmatch(gear.GearResult or "", "[^:]+") do table.insert(f, part) end
+		self._T.items = {}
+		self._T.queue = {}
+		local i = 0
+		local refund = 0
+		for tok in string.gmatch(f[3] or "", "[^,]+") do
+			local p = {}
+			for x in string.gmatch(tok, "[^%.]+") do table.insert(p, x) end
+			local d = gear:AccDef(p[1] or "")
+			if d ~= nil and i < 10 then
+				i = i + 1
+				local mark = p[3] or "N"
+				if string.sub(mark, 1, 1) == "D" then refund = refund + (tonumber(string.sub(mark, 2)) or 0) end
+				self._T.items[i] = { d = d, grade = tonumber(p[2]) or 1, mark = mark }
+				table.insert(self._T.queue, { t = self.RevealStart + (i - 1) * self.RevealInterval, i = i })
+			end
+		end
+		if refund > 0 then self._T.msg = "중복 장신구 → 다이아 " .. tostring(refund) end
+		self._T.qTime = 0
+		log("[VRF] acc gacha ui result n=" .. tostring(i) .. " refund=" .. tostring(refund))
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Reveal(integer i)
+		local rec = self._T.items[i]
+		local c = self:E("/Result/Cell" .. tostring(i))
+		if rec == nil or not isvalid(c) then return end
+		local q = c:GetChildByName("Q")
+		if isvalid(q) then q:SetEnable(false) end
+		self:SetIcon(c:GetChildByName("Icon"), rec.d, 1)
+		self:SetGrade(c:GetChildByName("Grade"), rec.grade)
+		local tag = "NEW"
+		local col = "#347F24"
+		local k = string.sub(rec.mark, 1, 1)
+		if k == "U" then
+			tag = "▲"
+			col = "#1F5FA8"
+		elseif k == "D" then
+			tag = "+" .. string.sub(rec.mark, 2)
+			col = "#5C6675"
+		end
+		self:SetText("/Result/Cell" .. tostring(i) .. "/Tag", "<color=" .. col .. ">" .. tag .. "</color>")
+		_MainPanelLogic:UiRiseIn(c, 0, 24, 0.25)
+		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
+		if rec.grade >= 3 then
+			local keys = { [3] = "fx_reveal_epic", [4] = "fx_reveal_unique", [5] = "fx_reveal_legendary" }
+			_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), keys[math.min(5, rec.grade)])
+			_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
+		else
+			_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowResultTip(integer i)
+		local rec = self._T.items[i]
+		if rec == nil then return end
+		local gear = self:Gear()
+		local it = nil
+		if gear ~= nil then it = gear:ParseAccData(gear.AccData)[rec.d.id] end
+		_TooltipLogic:ShowText(self:E("/Result/Cell" .. tostring(i)), "<color=" .. self:Hex(rec.grade) .. ">" .. rec.d.name .. "</color>", self:EffectLines(rec.d, it))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowRates()
+		local gear = self:Gear()
+		if gear == nil then return end
+		gear:EnsureAcc()
+		local sum = 0
+		for _, g in ipairs(gear:AccGradeList()) do sum = sum + g.chance end
+		local lines = {}
+		for _, g in ipairs(gear:AccGradeList()) do
+			if g.chance > 0 then table.insert(lines, "<color=#" .. g.color .. ">" .. g.name .. "</color>  " .. tostring(math.floor(g.chance * 1000 / math.max(1, sum) + 0.5) / 10) .. "%") end
+		end
+		table.insert(lines, tostring(math.floor(gear:Cfg("AccPityMax", 10))) .. "회째 유니크 이상 확정")
+		_TooltipLogic:ShowText(self:E("/Info/BtnRates"), "장신구 뽑기 확률", table.concat(lines, "\n"))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		if not self._T.show then return end
+		local gear = self:Gear()
+		if gear == nil then return end
+		if self._T.busy > 0 then
+			self._T.busy = self._T.busy - delta
+			if self._T.busy <= 0 then
+				self._T.busy = 0
+				self:Refresh()
+			end
+		end
+		if gear.GearSeq ~= self._T.lastSeq then
+			self._T.lastSeq = gear.GearSeq
+			if string.sub(gear.GearResult or "", 1, 6) == "agacha" then self:HandleResult(gear) end
+		end
+		if #self._T.queue > 0 then
+			self._T.qTime = (self._T.qTime or 0) + delta
+			local rest = {}
+			for _, q in ipairs(self._T.queue) do
+				if self._T.qTime >= q.t then self:Reveal(q.i) else table.insert(rest, q) end
+			end
+			self._T.queue = rest
+			if #rest == 0 then self:Refresh() end
+		end
+		local roster = self:Roster()
+		local sig = gear.AccData .. "|" .. gear.AccEquip .. "|" .. tostring(gear.AccPity)
+		if roster ~= nil then sig = sig .. "|" .. tostring(roster.Diamonds) end
+		if sig ~= self._T.sig then
+			self._T.sig = sig
+			self:Refresh()
+		end
+	end
+
+end

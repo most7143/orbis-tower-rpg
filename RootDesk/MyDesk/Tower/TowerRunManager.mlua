@@ -25,7 +25,7 @@ script TowerRunManager extends Component
 	property string FloorTableName = "FloorTable"
 	property string PrefixTableName = "MonsterPrefixTable"
 	@Sync
-	property integer StagesPerFloor = 15
+	property integer StagesPerFloor = 20
 	property number LastStageStatMul = 2.5
 	property number EliteScale = 1.5
 	property number EliteRewardMul = 3
@@ -104,13 +104,18 @@ script TowerRunManager extends Component
 	property integer WavesPerStage = 2
 	property string PortalModelId = "towerportal"
 	property string PortalRUIDs = "normal:764d78c31de04255aefda10e0a4d1979,elite:b33aeed90361495a860ddc5c494bd45f,boss:81d5dd4353604d938fb0a8ae85e8fb4a,shop:34cf6163162741aaa58b921acd6b075e,deal:6f715a766ef84b44a5da9d4a0d3305d1,mystery:33346643ce454feab2add4c90b1f0223"
-	property string PortalLabels = "normal:일반 전투,elite:정예 전투,boss:보스,shop:정비소,deal:거래,mystery:물음표"
+	property string PortalLabels = "normal:일반 전투,elite:정예 전투,boss:보스,shop:마법의 서,deal:거래,mystery:물음표"
 	-- 포탈 x 위치 (왼쪽부터), 특별 포탈 확률(%), 정비소가 반드시 나오는 전투 횟수
 	property string PortalXs = "0.8,2.2,3.6"
 	property number EliteChance = 50
 	property number MysteryChance = 25
 	property number DealChance = 10
 	property string ShopAfterStages = "2,5"
+	-- 2단계 개편(2026-12-03): 한 층 = 스테이지 20개. EliteEvery 배수 스테이지 = 정예(5·10·15), 마지막 = 보스. 갈림길은 정예 뒤에만
+	property integer EliteEvery = 5
+	-- 다음 스테이지로 넘어갈 때 포탈 없이 화면 오른쪽 밖으로 걸어 나간다 (사용자 확정 2026-12-03). 걷기 시작 후 OffscreenFadeDelay초에 페이드아웃
+	property number OffscreenWalkX = 8
+	property number OffscreenFadeDelay = 1.6
 	-- 포탈까지 걷는 속도 (구성원 2·3번), 조작 캐릭터 걷기 속도
 	property number PortalWalkSpeed = 2.2
 	property number WalkInputSpeed = 1.2
@@ -133,6 +138,51 @@ script TowerRunManager extends Component
 	property integer RewardMul = 1
 	-- 오토가 자리를 넘기기까지 기다리는 시간(초) / 선택 카드를 클라이언트가 못 고른 경우 서버가 대신 고르는 시간(초)
 	property number AutoDelay = 0.8
+	-- ===== 3단계: 판 안 하단 상점 (Docs/Run-Shop-Redesign.md 2장, 사용자 확정 2026-12-03) =====
+	-- 카드 5칸 "종류|참조|등급|가격|아이콘|값|대상|이름" (종류 skill/stat/item/break, 빈 칸 ""), 스킬별 산 장수, 상점 레벨·경험치, 잠금, 돌파 상점 중인 스킬
+	@Sync
+	property SyncTable<string, string> ShopCards
+	@Sync
+	property SyncTable<string, integer> ShopOwned
+	@Sync
+	property integer ShopLevel = 1
+	@Sync
+	property integer ShopXp = 0
+	@Sync
+	property integer ShopXpNext = 2
+	@Sync
+	property boolean ShopLocked = false
+	@Sync
+	property string ShopBreakSkill = ""
+	@Sync
+	property integer RunShopSeq = 0
+	@Sync
+	property boolean ShopActive = false
+	@Sync
+	property integer ShopRerollCost = 2
+	@Sync
+	property integer ShopLevelUpCost = 4
+	property boolean ShopEnabled = true
+	property integer ShopStartMeso = 5
+	property integer ShopStageMesoNormal = 5
+	property integer ShopStageMesoElite = 8
+	property integer ShopStageMesoBoss = 10
+	property integer ShopInterestPer = 10
+	property integer ShopInterestMax = 10
+	property integer ShopLevelUpXp = 4
+	property integer ShopStageXp = 2
+	property integer ShopBreakEvery = 3
+	property integer ShopItemBuffSec = 30
+	-- 레벨별 다음 레벨까지 경험치 (마지막 레벨은 최고), 레벨별 등급 1~5 확률(%), 카드 종류 가중치
+	property string ShopXpTable = "2|6|10|20|36|56"
+	property string ShopOdds = "100,0,0,0,0|75,25,0,0,0|55,30,15,0,0|40,33,22,5,0|25,30,30,13,2|18,25,30,20,7|12,18,28,27,15"
+	property string ShopKindWeights = "skill:50,stat:35,item:15"
+	-- 칸 → 스킬 카드 등급 (주력·보조 1, 기술·패시브2 2, 패시브3 3, 하이퍼 4, 궁극기 5)
+	property string ShopSlotTier = "Main:1,Sub:1,Tech:2,P2:2,P3:3,Hyper:4,Ult:5"
+	-- 능력치 카드: 효과:등급당 값:아이콘 (원본 아이템 아이콘)
+	property string ShopStatDefs = "AtkPct:4:3e8b92b812a34ad392aff4e4c6712eb8,Crit:2:15abb3b6913a4facabf28cd7ac8e4f87,HpPct:6:a821ee95c9c6486d9db0b6458eeaa549"
+	-- 소비 아이템: Id:등급:효과:값:아이콘:이름
+	property string ShopItemDefs = "Red:1:Heal:20:234aca1a4ce946119b68e3717991e775:빨간 포션,Elixir:2:Heal:50:1a0816991d0b4274ad2ab5e0abfafbb4:엘릭서,Pill:3:AtkBuff:25:55951b4ac1c04198a6a2c4a746c47e35:전사의 알약,Power:4:Heal:100:2be16f5135ae4fb2bd07b7b13c63f26e:파워 엘릭서"
 	-- 이번 판 장비 뽑기 경험치 합계 (주문서 하급·중급·상급 × GearConfig ScrollToGachaExp1~3, 배수 포함). 결과창 표시용, 실제 지급은 PlayerGear.AddScrolls
 	@Sync
 	property integer RunScrollExp = 0
@@ -151,6 +201,13 @@ script TowerRunManager extends Component
 	property number ShopRerollMul = 2
 	property number ShopRerollGrowth = 2
 	property integer GachaPityMax = 10
+	-- 장비 드롭 알림 (2026-12-03): "이름|아이콘|단계|교체칸|부위" + 순번, 이번 판 드롭 수
+	@Sync
+	property string GearDropNote = ""
+	@Sync
+	property integer GearDropSeq = 0
+	@Sync
+	property integer RunGearDrops = 0
 	property number ShopSellRate = 0.5
 	-- 판 안 메소 장비 강화 사용 안 함
 	property boolean InRunEnhanceDisabled = true
@@ -392,7 +449,7 @@ script TowerRunManager extends Component
 	property integer RunFeathers = 0
 	@Sync
 	property integer RunScrolls = 0
-	-- 5-D: 이번 판에 얻은 레드 큐브 / 무료 큐브 (결과 팝업 표시용)
+	-- 5-D: 이번 판에 얻은 레드 큐브 / 미라클 큐브 (결과 팝업 표시용)
 	@Sync
 	property integer RunCubes = 0
 	@Sync
@@ -739,7 +796,23 @@ script TowerRunManager extends Component
 		self._T.runParty = rp.list
 		local lvs = {}
 		local tiers = {}
+		-- 전직 개편: 스킬 덱(PlayerSkillDeck)이 있으면 칸 스킬·스킬별 수치·열린 돌파 수를 덱 값으로 덮어쓴다
+		local deck = player:GetComponent("script.PlayerSkillDeck")
+		self._T.breakOpen = nil
 		for _, d in ipairs(rp.list) do
+			local ds = nil
+			if deck ~= nil then ds = deck:RunSlots(d.jobId, math.floor(d.level or 1)) end
+			if ds ~= nil then
+				d.slots = ds.slots
+				d.tune = ds.tune
+				if self._T.breakOpen == nil then self._T.breakOpen = {} end
+				local opens = {}
+				for id, n in pairs(ds.breakOpen) do
+					self._T.breakOpen[id] = n
+					table.insert(opens, id .. "=" .. tostring(n))
+				end
+				log("[VRF] deck run job=" .. d.jobId .. " lv=" .. tostring(d.level) .. " open=" .. table.concat(opens, ","))
+			end
 			self._T.runData[d.jobId] = d
 			table.insert(lvs, tostring(d.level))
 			table.insert(tiers, tostring(d.tier))
@@ -1502,6 +1575,7 @@ script TowerRunManager extends Component
 		self.MonsterAtkPerLevel = n("MonsterAtkPerLevel", self.MonsterAtkPerLevel)
 		self.MonsterAttackInterval = n("MonsterAttackInterval", self.MonsterAttackInterval)
 		self.StagesPerFloor = i("StagesPerFloor", self.StagesPerFloor)
+		self.EliteEvery = math.max(1, i("EliteEvery", self.EliteEvery))
 		self.LastStageStatMul = n("LastStageStatMul", self.LastStageStatMul)
 		self.StageLevelStep = n("StageLevelStep", self.StageLevelStep)
 		self.FloorsPerStage = math.max(1, i("FloorsPerStage", self.FloorsPerStage))
@@ -2393,10 +2467,18 @@ script TowerRunManager extends Component
 		-- 4-F: 칸 기준 — 그 스킬이 든 칸에 이미 붙은 번호는 빼고, 히어로식 최대 3개도 칸에 붙은 수로 센다
 		local list = {}
 		local count = self:BreakCountFor(sk.id)
+		-- 전직 개편: 덱 스킬은 중복 획득으로 열린 번호까지만 (숨은 패시브 스킬 등 덱 밖 스킬은 제한 없음)
+		local bo = self._T.breakOpen
+		local open = nil
+		if bo ~= nil then
+			open = bo[sk.id]
+			local did = (self._T.aliasOf or {})[sk.id]
+			if open == nil and did ~= nil then open = bo[did] end
+		end
 		-- 히어로 돌파: 스킬당 최대 3개, 조건(소환검·자상·검술 연계)을 갖춘 옵션만
 		if sk.pool == "HeroStar" and count >= 3 then return list end
 		for _, b in ipairs(sk.breaks) do
-			if not self:BreakTakenFor(sk.id, b.id) and (sk.pool ~= "HeroStar" or (self:CombatForSkill(sk.id) ~= nil and self:CombatForSkill(sk.id):BreakAllowed(b.id))) then table.insert(list, b) end
+			if (open == nil or self:BreakNo(b.id) <= open) and not self:BreakTakenFor(sk.id, b.id) and (sk.pool ~= "HeroStar" or (self:CombatForSkill(sk.id) ~= nil and self:CombatForSkill(sk.id):BreakAllowed(b.id))) then table.insert(list, b) end
 		end
 		return list
 	end
@@ -2610,6 +2692,11 @@ script TowerRunManager extends Component
 				self.PendingPicks = 0
 				-- 보스 개편(메인 담당 결정): 보스전은 판 안 성장이 없으므로 칸 스킬을 최대 레벨로 시작 (돌파는 없음)
 				self:BossMaxSkills()
+			end
+			-- 3단계: 3인 파티 판은 하단 상점으로 성장 (전용 패시브만 들고 시작, 선행 학습은 시작 메소로)
+			if self.RunMode ~= "boss" then
+				self:ShopBeginRun()
+				if self:ShopOn() then self.PendingPicks = 0 end
 			end
 			log("[VRF] start breaks n=" .. tostring(self.PendingPicks))
 		else
@@ -3226,7 +3313,8 @@ script TowerRunManager extends Component
 				again.repeated = true
 				_TimerService:SetTimerOnce(function() self:ApplyJobProcs({ again }, target, attacker) end, r.hits * self.ProcHitInterval + 0.15)
 			end
-			if r.meso > 0 then
+			-- 3단계 상점 판: 판 안 메소는 스테이지 고정 지급만 (스킬 메소 효과는 없음)
+			if r.meso > 0 and not self:ShopOn() then
 				self.Meso = self.Meso + r.meso
 				self.RunMeso = self.RunMeso + r.meso
 				self.MesoProcSeq = self.MesoProcSeq + 1
@@ -4020,10 +4108,11 @@ script TowerRunManager extends Component
 		end
 		self:ClearPortals()
 		self:ClearNpcs()
-		self._T.acc = {}
 		self._T.accUndying = {}
 		self._T.pity = 0
 		self._T.pull = nil
+		self.RunGearDrops = 0
+		self:LoadAccountAccessories()
 		self:SyncAccessories()
 		self.Level = startLevel
 		self.Exp = 0
@@ -4087,6 +4176,8 @@ script TowerRunManager extends Component
 		self._T.vulnUntil = 0
 		-- 4단계: 시작 카드 없음 (각인 '선행 학습'은 PickJob에서 판 시작 돌파 선택으로)
 		self.PendingPicks = 0
+		-- 3단계: 하단 상점 상태 비우기 (PickJob에서 3인 파티면 다시 켠다)
+		self:ShopReset()
 		self.Rerolls = math.floor(self:Bonus("Reroll"))
 		self.PlayerMaxHp = 0
 		self:RecalcStats()
@@ -5147,6 +5238,7 @@ script TowerRunManager extends Component
 		self:GiveKillReward()
 		self:DropFeathers(qElite)
 		self:DropScrolls(qElite)
+		self:DropGear(self._T.bossOf ~= nil and self._T.bossOf[e] == true, qElite)
 		if qElite and not (self._T.bossOf ~= nil and self._T.bossOf[e] == true) then self:DropCubes("elite") end
 		self.MonsterElite = elite
 		if self._T.waveInfo ~= nil then self:FillQueue(self._T.waveInfo) end
@@ -5210,6 +5302,8 @@ script TowerRunManager extends Component
 			meso = meso * 3
 			log("[VRF] talent meso jackpot meso=" .. tostring(meso))
 		end
+		-- 3단계 상점 판: 처치 메소 없음 (스테이지 고정 지급 + 이자만)
+		if self:ShopOn() then meso = 0 end
 		self.Meso = self.Meso + meso
 		self.RunMeso = self.RunMeso + meso
 		-- 클라이언트 메소 드롭 연출 신호 (KillSeq 변화 감지)
@@ -5644,6 +5738,7 @@ script TowerRunManager extends Component
 		self:GiveKillReward()
 		self:DropFeathers(bossKilled)
 		self:DropScrolls(bossKilled)
+		self:DropGear(self.MonsterBoss, self.MonsterElite)
 		if bossKilled and not self.MonsterBoss then self:DropCubes("elite") end
 		if bossKilled then
 			-- 층 클리어(보스 처치): 탑의 열쇠 확률 지급 (심볼은 유물로 대체되어 폐지)
@@ -5849,7 +5944,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void DropCubes(string why)
-		-- 5-D 큐브 드랍(수치는 GearConfig): boss = 레드 BossCubeRed + 무료 BossCubeFree, elite = EliteCubeRedChance% 레드 1, stage = StageFreeChance% 무료 1. 저장은 판 끝 gear:Flush. 디버그 판은 지급 안 함.
+		-- 5-D 큐브 드랍(수치는 GearConfig): boss = 레드 BossCubeRed + 미라클 BossCubeFree, elite = EliteCubeRedChance% 레드 1, stage = StageFreeChance% 미라클 1. 저장은 판 끝 gear:Flush. 디버그 판은 지급 안 함.
 		local gear = self:GetGear()
 		if gear == nil then return end
 		local red = 0
@@ -5894,6 +5989,42 @@ script TowerRunManager extends Component
 		if gear ~= nil and not self._T.debugRun then gear:AddGoldMeso(n) end
 		self.RunGoldMeso = self.RunGoldMeso + n
 		log("[VRF] gold meso +" .. tostring(n) .. " floor=" .. tostring(self.Floor) .. " kind=" .. tostring(self.StageKind) .. " boss=" .. tostring(isBoss) .. " run=" .. tostring(self.RunGoldMeso) .. " debugRun=" .. tostring(self._T.debugRun == true))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DropGear(boolean boss, boolean elite)
+		-- 장비 드롭 (2026-12-03, 장비 뽑기 대체): 일반 낮은 확률 / 정예 높은 확률 / 보스 확정 (GearConfig DropGearNormal·Elite·Boss %).
+		-- 풀 = 이번 판 파티 직업 장비 + 공용 망토. 단계 = 층 DropTierFloors 마다 +1, 정예 +1, 보스 +2. 더 좋으면 그 칸에 바로 장착(PlayerGear.DropItem).
+		local gear = self:GetGear()
+		if gear == nil or self._T.debugRun then return end
+		local pct = gear:Cfg("DropGearNormal", 3)
+		if boss then pct = gear:Cfg("DropGearBoss", 100) elseif elite then pct = gear:Cfg("DropGearElite", 35) end
+		if _UtilLogic:RandomDouble() * 100 >= pct then return end
+		local jobs = {}
+		for _, h in ipairs(self:Heroes()) do
+			if h.JobId ~= nil and h.JobId ~= "" then table.insert(jobs, h.JobId) end
+		end
+		local tier = 1 + math.floor((math.max(1, self.Floor) - 1) / math.max(1, gear:Cfg("DropTierFloors", 15)))
+		if boss then tier = tier + 2 elseif elite then tier = tier + 1 end
+		local r = gear:DropItem(jobs, tier)
+		if r == nil then return end
+		self.RunGearDrops = self.RunGearDrops + 1
+		local info = gear:ItemInfo(r.job, r.part, r.tier)
+		local name = r.part
+		local icon = ""
+		if info ~= nil then
+			name = info.name or name
+			icon = info.ruid or ""
+		end
+		self.GearDropNote = name .. "|" .. icon .. "|" .. tostring(r.tier) .. "|" .. tostring(r.swap) .. "|" .. r.part
+		self.GearDropSeq = self.GearDropSeq + 1
+		if r.swap > 0 then
+			-- 바꿔 낀 장비를 바로 반영: 판 시작 때 고정한 장비 값을 다시 읽는다
+			self._T.gearRun = gear:GearRunData()
+			self._T.slotInfo = self._T.gearRun.party.slots or {}
+			self._T.slotBonus = self._T.gearRun.party.bonus or {}
+			self:RecalcStats()
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6140,7 +6271,7 @@ script TowerRunManager extends Component
 				end
 			elseif e.type == "SkillPick" then
 				if self:HasBreakLeft() then self.PendingPicks = self.PendingPicks + e.value end
-			elseif e.type == "MesoGain" then
+			elseif e.type == "MesoGain" and not self:ShopOn() then
 				self.Meso = self.Meso + e.value
 				self.RunMeso = self.RunMeso + e.value
 				self.MesoProcSeq = self.MesoProcSeq + 1
@@ -6234,6 +6365,7 @@ script TowerRunManager extends Component
 			return 0
 		end
 		local mesoMul = range("meso")
+		if self:ShopOn() then mesoMul = 0 end
 		if mesoMul > 0 then
 			local gain = math.floor(self:KillMeso() * mesoMul * (1 + self:Bonus("MesoPct") / 100) + 0.5)
 			self.Meso = self.Meso + gain
@@ -6306,6 +6438,8 @@ script TowerRunManager extends Component
 			if giveMeso then
 				-- 각인 탐험 루트 '보물 사냥': 보물 상자 메소 +%
 				gain = math.floor(self:KillMeso() * 10 * (1 + self:Bonus("MysteryGain") / 100) + 0.5)
+				-- 3단계 상점 판: 작은 단위 메소 5 (+보물 사냥 %)
+				if self:ShopOn() then gain = math.floor(5 * (1 + self:Bonus("MysteryGain") / 100) + 0.5) end
 				self.Meso = self.Meso + gain
 				self.RunMeso = self.RunMeso + gain
 				self.MesoProcSeq = self.MesoProcSeq + 1
@@ -6385,6 +6519,18 @@ script TowerRunManager extends Component
 		self._T.accBySlot = bySlot
 		self._T.accGrades = grades
 		self._T.accSubs = subs
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadAccountAccessories()
+		-- 2026-12-03: 장신구는 아웃게임 뽑기 → 판 시작 때 계정에 장착한 3칸(PlayerGear)을 그대로 쓴다.
+		self:LoadAccessoryTables()
+		self._T.acc = {}
+		local gear = self:GetGear()
+		if gear == nil then return end
+		for slot, it in pairs(gear:AccEquippedItems()) do
+			if self._T.accDefs[it.id] ~= nil then self._T.acc[slot] = it end
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6854,43 +7000,29 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void OfferRoute()
-		-- 갈림길 포탈 배치 (설계 문서 4장):
-		-- 비전투 다음은 전투만 / 정비소는 ShopAfterStages(전투 2·5번) 뒤 확정 / 특별 포탈은 각각 확률 / 남은 자리는 일반(보스 직전엔 보스)
+		-- 2단계 개편(2026-12-03, 사용자 확정): 스테이지 1~20을 차례로 진행한다.
+		-- 정예 스테이지(5·10·15)를 깬 직후에만 갈림길(마법의 서·거래·물음표 중 하나). 그 밖에는 포탈 하나로 바로 다음 스테이지.
 		self:ClearPortals()
 		local done = self.Stage
-		local bossNext = done >= self.StagesPerFloor - 1
-		local roll = function(pct) return _UtilLogic:RandomDouble() * 100 < pct end
-		local kinds = {}
-		if self._T.lastNonCombat then
-			if not bossNext and roll(self.EliteChance) then table.insert(kinds, "elite") end
-		else
-			local fixed = {}
-			for v in string.gmatch(self.ShopAfterStages, "[^,]+") do
-				if tonumber(v) == done then table.insert(fixed, "shop") end
-			end
-			-- 휴식 차례(사용자 확정 2026-11-29): 휴식(정비소 → 마법의 서) 포탈 하나만, 다른 포탈은 섞지 않는다
-			if #fixed > 0 then
-				self:PlaceRoutePortals({ "shop" })
-				return
-			end
-			local rolled = {}
-			if not bossNext and roll(self.EliteChance) then table.insert(rolled, "elite") end
-			-- 각인 탐험 루트: 물음표 등장 확률 +%p
-			if roll(self.MysteryChance + self:Bonus("MysteryUp")) then table.insert(rolled, "mystery") end
-			if not self._T.dealUsed and roll(self.DealChance) then table.insert(rolled, "deal") end
-			-- 보스 직전엔 보스 자리를 남기도록 비전투 최대 2개
-			local cap = 3 - #fixed
-			if bossNext then cap = math.max(0, 2 - #fixed) end
-			while #rolled > cap do table.remove(rolled, _UtilLogic:RandomIntegerRange(1, #rolled)) end
-			for _, k in ipairs(fixed) do table.insert(kinds, k) end
-			for _, k in ipairs(rolled) do table.insert(kinds, k) end
+		local nextKind = self:StageKindFor(done + 1)
+		if not self._T.lastNonCombat and self:StageKindFor(done) == "elite" then
+			self:PlaceRoutePortals({ "shop", "deal", "mystery" })
+			return
 		end
-		if bossNext then
-			table.insert(kinds, "boss")
-		elseif #kinds < 3 then
-			table.insert(kinds, "normal")
-		end
-		self:PlaceRoutePortals(kinds)
+		-- 포탈 없이 파티가 화면 오른쪽 밖으로 걸어 나가고, 걷는 도중 자동으로 페이드아웃 → 다음 스테이지 페이드인
+		self._T.portals = { { kind = nextKind, x = self.OffscreenWalkX } }
+		self.RunState = "ROUTE"
+		log("[VRF] route walk-off next=" .. nextKind .. " done=" .. tostring(done))
+		self:DoPortal(1)
+		if self._T.walk ~= nil then self._T.walk.fadeAt = self.OffscreenFadeDelay end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string StageKindFor(integer n)
+		-- 스테이지 번호로 종류를 정한다: 마지막 = 보스, EliteEvery 배수 = 정예, 나머지 = 일반.
+		if n >= self.StagesPerFloor then return "boss" end
+		if self.EliteEvery > 0 and n % self.EliteEvery == 0 then return "elite" end
+		return "normal"
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7142,7 +7274,7 @@ script TowerRunManager extends Component
 	method void SpawnShopNpcs()
 		-- 상점 스테이지 오브젝트: 장신구 상인과 마법의 서 (포탈 모델 재사용, 터치는 반응 없음).
 		self._T.npcs = {}
-		local list = { { x = self.MerchantX, ruid = self.MerchantRUID, label = "장신구 뽑기", scale = 0.85, y = 1.6 }, { x = self.BookX, ruid = self.BookRUID, label = "마법의 서", scale = self.BookScale, y = 2.25 } }
+		local list = { { x = self.BookX, ruid = self.BookRUID, label = "마법의 서", scale = self.BookScale, y = 2.25 } }
 		for k, d in ipairs(list) do
 			local ent = _SpawnService:SpawnByModelId(self.PortalModelId, "ShopNpc" .. tostring(k), Vector3(d.x, self.MonsterPos.y, 0), self.Entity)
 			if isvalid(ent) then
@@ -7372,7 +7504,7 @@ script TowerRunManager extends Component
 				allHidden = false
 			end
 		end
-		if allHidden or w.t > 7 then
+		if allHidden or w.t > 7 or (w.fadeAt ~= nil and w.t >= w.fadeAt) then
 			log("[VRF] walk end lead=" .. string.format("%.2f", isvalid(player) and player.TransformComponent.WorldPosition.x or 0))
 			self._T.walk = nil
 			self.RunState = "FADE"
@@ -7450,9 +7582,9 @@ script TowerRunManager extends Component
 			self._T.bookFree = true
 			log("[VRF] rest enter rerollCost=" .. tostring(self.BookRerollCost))
 			self:SpawnShopNpcs()
-			-- 왼쪽에서 걸어 들어와 장신구 상인 앞에 선다
+			-- 2026-12-03 정비소(장신구 기계) 삭제: 왼쪽에서 걸어 들어와 바로 마법의 서 앞에 선다
 			self:PlacePartyAtEntry()
-			self:BeginPartyWalk(self.MerchantX - self.NpcStandGap, "shop")
+			self:BeginPartyWalk(self.BookX - self.NpcStandGap, "book")
 		elseif choice == "mystery" then
 			self._T.lastNonCombat = true
 			self._T.routePending = true
@@ -7633,7 +7765,7 @@ script TowerRunManager extends Component
 			log("[VRF] proc double hit")
 		end
 		-- 메소 사냥꾼: 확률로 처치 메소의 일부 획득 (동전 연출)
-		if self:RollSkill("MesoProc") then
+		if self:RollSkill("MesoProc") and not self:ShopOn() then
 			local gain = math.max(1, math.floor(self:KillMeso() * self.MesoProcRatio + 0.5))
 			self.Meso = self.Meso + gain
 			self.RunMeso = self.RunMeso + gain
@@ -7832,12 +7964,16 @@ script TowerRunManager extends Component
 					end
 				end
 				if not isBoss then self:GiveStageReward() end
-				-- 5-D 큐브: 전투 스테이지 클리어 = 무료 큐브 확률 1개, 보스 스테이지(층 보스 처치) = 레드·무료 확정
+				-- 5-D 큐브: 전투 스테이지 클리어 = 미라클 큐브 확률 1개, 보스 스테이지(층 보스 처치) = 레드·미라클 확정
 				if isBoss then self:DropCubes("boss") else self:DropCubes("stage") end
 				-- 금색 메소: 전투 스테이지 클리어마다 층 비례, 정예·보스 스테이지는 배율 (디버그 판은 지급 안 함, 저장은 판 끝 Flush)
 				self:GiveGoldMeso(isBoss)
 				-- 3인 파티: 전투 스테이지가 끝날 때마다 돌파 1번 (4단계: 레벨업 없음)
-				if self:IsHeroRun() and not isBoss then
+				-- 2단계 개편: 스테이지가 20개로 늘어 돌파 카드는 짝수·정예 스테이지를 깼을 때만 (3단계 상점이 들어오면 대체)
+				if self:ShopOn() then
+					-- 3단계: 레벨업(돌파) 카드 대신 하단 상점 (고정 메소 + 이자, 상점 경험치, 강제 리롤)
+					self:ShopStageClear(isBoss)
+				elseif self:IsHeroRun() and not isBoss and (self.Stage % 2 == 0 or self.StageKind == "elite") then
 					self.PendingPicks = 1
 					-- 각인·은총 '추가 카드 확률'(ExtraPick): 4단계부터 돌파 선택 +1 확률
 					if _UtilLogic:RandomDouble() * 100 < self:Bonus("ExtraPick") and self:HasBreakLeft() then self.PendingPicks = 2 end
@@ -7918,6 +8054,11 @@ script TowerRunManager extends Component
             log("[VRF] debug run: account exp/rewards not saved clear=" .. tostring(clear))
             return
         end
+        -- 일일·주간 임무: 판 1회 (3·5배 입장은 배수만큼, 디버그·보스전 제외)
+        if isvalid(self._T.player) then
+            local quest = self._T.player:GetComponent("script.PlayerQuest")
+            if quest ~= nil then quest:AddCount("run", self:RewardMulNow()) end
+        end
         local completed = self._T.completedStages or 0
         -- 마지막 웨이브를 모두 처치한 CLEAR 중 중단은 그 스테이지까지 인정한다.
         if not clear and self.RunState == "CLEAR" and (self._T.waveLeft or 1) <= 0 then completed = completed + 1 end
@@ -7973,6 +8114,8 @@ script TowerRunManager extends Component
 		for _, e in ipairs(self._T.goddessEffects or {}) do
 			if e.type == effect and (e.target == 0 or e.target == index) then total = total + e.value end
 		end
+		-- 3단계 상점: 능력치 카드로 이 구성원에게 붙은 값
+		if index > 0 then total = total + self:ShopStatBonus(index, effect) end
 		-- 장신구 효과도 같은 경로로 합산 (낀 구성원만, 메소는 파티 전체)
 		return total + self:AccessoryBonus(actor, effect)
 	end
@@ -8836,6 +8979,535 @@ script TowerRunManager extends Component
 				.. " taken=" .. tostring(math.floor(pr.taken)) .. " normalHp=" .. tostring(normalHp) .. " R=" .. string.format("%.4f", normalHp > 0 and dps / normalHp or 0))
 			self._T.probe = nil
 		end, sec)
+	end
+
+	-- ===== 3단계: 판 안 하단 상점 =====
+	@ExecSpace("ServerOnly")
+	method boolean ShopOn()
+		-- 이번 판에 하단 상점을 쓰는지 (3인 파티 스킬 판 + 상점 켜짐 + 판 시작 처리 끝).
+		return self.ShopEnabled and self.ShopActive
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopLoadConfig()
+		-- RunConfig 의 Shop* 줄(숫자·문자열)을 읽는다. 없으면 속성 기본값.
+		local ds = _DataService:GetTable(self.RunConfigTableName)
+		if ds == nil then return end
+		for r = 1, ds:GetRowCount() do
+			local k = ds:GetCell(r, "Key") or ""
+			local v = ds:GetCell(r, "Value") or ""
+			local num = tonumber(v)
+			if k == "ShopEnabled" and num ~= nil then self.ShopEnabled = num > 0
+			elseif k == "ShopStartMeso" and num ~= nil then self.ShopStartMeso = math.floor(num)
+			elseif k == "ShopStageMesoNormal" and num ~= nil then self.ShopStageMesoNormal = math.floor(num)
+			elseif k == "ShopStageMesoElite" and num ~= nil then self.ShopStageMesoElite = math.floor(num)
+			elseif k == "ShopStageMesoBoss" and num ~= nil then self.ShopStageMesoBoss = math.floor(num)
+			elseif k == "ShopInterestPer" and num ~= nil then self.ShopInterestPer = math.max(1, math.floor(num))
+			elseif k == "ShopInterestMax" and num ~= nil then self.ShopInterestMax = math.floor(num)
+			elseif k == "ShopRerollCost" and num ~= nil then self.ShopRerollCost = math.floor(num)
+			elseif k == "ShopLevelUpCost" and num ~= nil then self.ShopLevelUpCost = math.floor(num)
+			elseif k == "ShopLevelUpXp" and num ~= nil then self.ShopLevelUpXp = math.floor(num)
+			elseif k == "ShopStageXp" and num ~= nil then self.ShopStageXp = math.floor(num)
+			elseif k == "ShopBreakEvery" and num ~= nil then self.ShopBreakEvery = math.max(1, math.floor(num))
+			elseif k == "ShopItemBuffSec" and num ~= nil then self.ShopItemBuffSec = math.floor(num)
+			elseif k == "ShopXpTable" and v ~= "" then self.ShopXpTable = v
+			elseif k == "ShopOdds" and v ~= "" then self.ShopOdds = v
+			elseif k == "ShopKindWeights" and v ~= "" then self.ShopKindWeights = v
+			end
+		end
+		self._T.shopXpList = {}
+		for x in string.gmatch(self.ShopXpTable, "[^|]+") do table.insert(self._T.shopXpList, math.floor(tonumber(x) or 0)) end
+		self._T.shopOdds = {}
+		for row in string.gmatch(self.ShopOdds, "[^|]+") do
+			local list = {}
+			for x in string.gmatch(row, "[^,]+") do table.insert(list, tonumber(x) or 0) end
+			table.insert(self._T.shopOdds, list)
+		end
+		self._T.shopKinds = {}
+		for k, w in string.gmatch(self.ShopKindWeights, "(%a+):([%d%.]+)") do table.insert(self._T.shopKinds, { kind = k, w = tonumber(w) or 0 }) end
+		self._T.shopSlotTier = {}
+		for k, t in string.gmatch(self.ShopSlotTier, "(%w+):(%d+)") do self._T.shopSlotTier[k] = math.floor(tonumber(t) or 1) end
+		self._T.shopStats = {}
+		for e, v, icon in string.gmatch(self.ShopStatDefs, "(%w+):([%d%.]+):(%x+)") do table.insert(self._T.shopStats, { effect = e, per = tonumber(v) or 0, icon = icon }) end
+		self._T.shopItems = {}
+		for entry in string.gmatch(self.ShopItemDefs, "[^,]+") do
+			local id, t, eff, v, icon, name = string.match(entry, "^([^:]+):(%d+):([^:]+):([%d%.]+):(%x+):(.+)$")
+			if id ~= nil then table.insert(self._T.shopItems, { id = id, tier = math.floor(tonumber(t) or 1), effect = eff, value = tonumber(v) or 0, icon = icon, name = name }) end
+		end
+		-- 스킬 아이콘·이름 (서버에서 카드 문자열에 담아 보낸다)
+		self._T.shopSkillView = {}
+		local js = _DataService:GetTable(self.JobSkillTableName)
+		if js ~= nil then
+			for r = 1, js:GetRowCount() do
+				local id = js:GetCell(r, "SkillId") or ""
+				if id ~= "" then self._T.shopSkillView[id] = { icon = js:GetCell(r, "IconRUID") or "", name = js:GetCell(r, "Name") or id } end
+			end
+		end
+		log("[VRF] shop config levels=" .. tostring(#self._T.shopOdds) .. " xp=" .. self.ShopXpTable .. " stats=" .. tostring(#self._T.shopStats) .. " items=" .. tostring(#self._T.shopItems))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopReset()
+		-- 판 시작 전 상점 상태 비우기 (BeginRun 공통 초기화에서).
+		if self._T.shopOdds == nil then self:ShopLoadConfig() end
+		self.ShopActive = false
+		self.ShopLevel = 1
+		self.ShopXp = 0
+		self.ShopLocked = false
+		self.ShopBreakSkill = ""
+		for k = 1, 5 do self.ShopCards[tostring(k)] = "" end
+		for id, _ in pairs(self._T.shopOwnedKeys or {}) do self.ShopOwned[id] = 0 end
+		self._T.shopOwnedKeys = {}
+		self._T.shopStat = {}
+		self._T.shopSaved = nil
+		self._T.shopRun = (self._T.shopRun or 0) + 1
+		self:ShopUpdateXpNext()
+		self.RunShopSeq = self.RunShopSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopBeginRun()
+		-- 직업 확정 직후 (3인 파티): 칸 스킬을 모두 미습득(Lv.0)으로 두고 전용 패시브만 남긴 채 첫 상점을 연다.
+		if not self.ShopEnabled or not self:IsHeroRun() then return end
+		if self._T.shopOdds == nil then self:ShopLoadConfig() end
+		local cleared = {}
+		for _, h in ipairs(self:Heroes()) do
+			local slotOf = h._T.slotOf or {}
+			local hidden = h._T.hidden or {}
+			for _, id in ipairs(h._T.equip or {}) do
+				local slot = slotOf[id] or ""
+				if slot ~= "" and slot ~= "Passive" and not hidden[id] then
+					self.SkillLv[id] = 0
+					table.insert(cleared, id)
+				end
+			end
+		end
+		self.ShopActive = true
+		-- 판 안 메소는 작은 정수 단위: 시작 메소 + 각인 '선행 학습' 1회당 2
+		self.Meso = self.ShopStartMeso + math.max(0, math.floor((self:Bonus("StartLevel") + self:PetEffect("StartBreak")) * 2 + 0.5))
+		self:RecalcStats()
+		self:ShopRoll(true)
+		log("[VRF] shop begin run meso=" .. tostring(self.Meso) .. " unlearned=" .. table.concat(cleared, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopUpdateXpNext()
+		-- 지금 레벨에서 다음 레벨까지 필요한 경험치 (최고 레벨이면 0).
+		local list = self._T.shopXpList or {}
+		self.ShopXpNext = list[self.ShopLevel] or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopAddXp(integer n)
+		-- 상점 경험치 +n, 넘치면 레벨업 (여러 번 가능).
+		if n <= 0 then return end
+		self:ShopUpdateXpNext()
+		if self.ShopXpNext <= 0 then return end
+		self.ShopXp = self.ShopXp + n
+		while self.ShopXpNext > 0 and self.ShopXp >= self.ShopXpNext do
+			self.ShopXp = self.ShopXp - self.ShopXpNext
+			self.ShopLevel = self.ShopLevel + 1
+			self:ShopUpdateXpNext()
+			self:SetEnhanceMsg("상점 레벨 " .. tostring(self.ShopLevel))
+			log("[VRF] shop level up lv=" .. tostring(self.ShopLevel))
+		end
+		if self.ShopXpNext <= 0 then self.ShopXp = 0 end
+		self.RunShopSeq = self.RunShopSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ShopRollTier()
+		-- 지금 상점 레벨의 확률표로 등급 1~5.
+		local odds = self._T.shopOdds or {}
+		local row = odds[math.min(#odds, math.max(1, self.ShopLevel))] or { 100 }
+		local sum = 0
+		for _, w in ipairs(row) do sum = sum + w end
+		local r = _UtilLogic:RandomDouble() * math.max(1, sum)
+		for t, w in ipairs(row) do
+			r = r - w
+			if r <= 0 and w > 0 then return t end
+		end
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method table ShopSkillPool(integer tier)
+		-- 이 등급의 살 수 있는 스킬 카드 후보: 구성원 칸 스킬(패시브 칸·숨은 스킬 제외) 중 아직 안 배웠거나 돌파가 남은 것.
+		local list = {}
+		for _, h in ipairs(self:Heroes()) do
+			local slotOf = h._T.slotOf or {}
+			local hidden = h._T.hidden or {}
+			for _, id in ipairs(h._T.equip or {}) do
+				local slot = slotOf[id] or ""
+				local sk = self._T.skillById[id]
+				if sk ~= nil and slot ~= "" and slot ~= "Passive" and not hidden[id] and (self._T.shopSlotTier[slot] or 1) == tier then
+					if (self.SkillLv[id] or 0) == 0 or #self:RemainingBreaks(sk) > 0 then
+						table.insert(list, { id = id, actor = h.Entity })
+					end
+				end
+			end
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopSkillCard(string id, integer tier)
+		-- 스킬 카드 문자열 (아이콘·이름은 새 스킬 Id 기준).
+		local did = (self._T.aliasOf or {})[id] or id
+		local v = (self._T.shopSkillView or {})[did] or (self._T.shopSkillView or {})[id] or { icon = "", name = id }
+		return "skill|" .. id .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. v.icon .. "||0|" .. v.name
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopRollCard()
+		-- 카드 1장: 등급을 먼저 정하고 종류(스킬·능력치·소비)를 가중치로. 그 등급 스킬이 없으면 능력치로.
+		local tier = self:ShopRollTier()
+		local kinds = self._T.shopKinds or {}
+		local sum = 0
+		for _, k in ipairs(kinds) do sum = sum + k.w end
+		local r = _UtilLogic:RandomDouble() * math.max(1, sum)
+		local kind = "stat"
+		for _, k in ipairs(kinds) do
+			r = r - k.w
+			if r <= 0 then
+				kind = k.kind
+				break
+			end
+		end
+		if kind == "skill" then
+			local pool = self:ShopSkillPool(tier)
+			if #pool == 0 then
+				-- 같은 등급이 없으면 낮은 등급 스킬부터 찾는다
+				for t = tier - 1, 1, -1 do
+					pool = self:ShopSkillPool(t)
+					if #pool > 0 then
+						tier = t
+						break
+					end
+				end
+			end
+			if #pool > 0 then
+				local c = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
+				return self:ShopSkillCard(c.id, tier)
+			end
+			kind = "stat"
+		end
+		if kind == "item" then
+			local cands = {}
+			for _, it in ipairs(self._T.shopItems or {}) do
+				if it.tier <= tier then table.insert(cands, it) end
+			end
+			if #cands > 0 then
+				local it = cands[#cands]
+				if #cands > 1 and _UtilLogic:RandomDouble() < 0.35 then it = cands[_UtilLogic:RandomIntegerRange(1, #cands)] end
+				return "item|" .. it.id .. "|" .. tostring(it.tier) .. "|" .. tostring(it.tier) .. "|" .. it.icon .. "|" .. tostring(it.value) .. "|0|" .. it.name
+			end
+		end
+		-- 능력치 카드: 구성원 1명 + 효과 1종, 값 = 등급 × 등급당 값
+		local stats = self._T.shopStats or {}
+		if #stats == 0 then return "" end
+		local st = stats[_UtilLogic:RandomIntegerRange(1, #stats)]
+		local heroes = self:Heroes()
+		local target = 1
+		local job = ""
+		if #heroes > 0 then
+			local h = heroes[_UtilLogic:RandomIntegerRange(1, #heroes)]
+			target = self:GoddessActorIndex(h.Entity)
+			job = h.JobId
+		end
+		local jn = ((self._T.jobById or {})[job] or {}).name or job
+		local val = st.per * tier
+		local label = { AtkPct = "공격력", Crit = "치명타 확률", HpPct = "최대 체력" }
+		return "stat|" .. st.effect .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. st.icon .. "|" .. tostring(val) .. "|" .. tostring(target) .. "|" .. jn .. " " .. (label[st.effect] or st.effect) .. " +" .. tostring(val) .. "%"
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopRoll(boolean force)
+		-- 진열 5칸 새로 굴리기. force=false 이고 잠겨 있으면 이번만 건너뛰고 잠금을 푼다.
+		if self.ShopBreakSkill ~= "" then return end
+		if not force and self.ShopLocked then
+			self.ShopLocked = false
+			self.RunShopSeq = self.RunShopSeq + 1
+			log("[VRF] shop roll skipped (locked)")
+			return
+		end
+		local ids = {}
+		for k = 1, 5 do
+			local c = self:ShopRollCard()
+			self.ShopCards[tostring(k)] = c
+			table.insert(ids, string.match(c, "^[^|]*|[^|]*|%d") or "-")
+		end
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop roll lv=" .. tostring(self.ShopLevel) .. " " .. table.concat(ids, " "))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table ShopParse(string c)
+		-- 카드 문자열 → 표. 빈 칸이면 nil.
+		if c == nil or c == "" then return nil end
+		local f = {}
+		for x in string.gmatch(c .. "|", "([^|]*)|") do table.insert(f, x) end
+		return { kind = f[1] or "", ref = f[2] or "", tier = math.floor(tonumber(f[3]) or 1), cost = math.floor(tonumber(f[4]) or 0), icon = f[5] or "", value = tonumber(f[6]) or 0, target = math.floor(tonumber(f[7]) or 0), name = f[8] or "" }
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopCanAct()
+		-- 지금 상점을 쓸 수 있는 상태인지 (전투 중에도 산다. 대기·결과·패배·직업 선택 중에는 안 됨).
+		if not self:ShopOn() then return false end
+		local st = self.RunState
+		return st ~= "WAIT" and st ~= "READY" and st ~= "JOBSELECT" and st ~= "RESULT" and st ~= "DEFEAT"
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopBuy(integer slot)
+		-- 클라이언트: 하단 상점 카드 구매.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:ShopBuy(slot)
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopReroll()
+		-- 클라이언트: 리롤.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:ShopReroll()
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopLevelUp()
+		-- 클라이언트: 상점 경험치 구매.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:ShopLevelUp()
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopLock()
+		-- 클라이언트: 진열 잠금 켜기·끄기.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		if not self:ShopCanAct() or self.ShopBreakSkill ~= "" then return end
+		self.ShopLocked = not self.ShopLocked
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop lock=" .. tostring(self.ShopLocked))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopReroll()
+		-- 리롤: 메소를 내고 진열을 새로 굴린다 (잠금은 풀린다).
+		if not self:ShopCanAct() or self.ShopBreakSkill ~= "" then return false end
+		if self.Meso < self.ShopRerollCost then return false end
+		self.Meso = self.Meso - self.ShopRerollCost
+		self.ShopLocked = false
+		self:ShopRoll(true)
+		log("[VRF] shop reroll meso=" .. tostring(self.Meso))
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopLevelUp()
+		-- 레벨업 버튼: 메소를 내고 상점 경험치 +ShopLevelUpXp.
+		if not self:ShopCanAct() or self.ShopBreakSkill ~= "" then return false end
+		self:ShopUpdateXpNext()
+		if self.ShopXpNext <= 0 or self.Meso < self.ShopLevelUpCost then return false end
+		self.Meso = self.Meso - self.ShopLevelUpCost
+		self:ShopAddXp(self.ShopLevelUpXp)
+		log("[VRF] shop buy xp lv=" .. tostring(self.ShopLevel) .. " xp=" .. tostring(self.ShopXp) .. "/" .. tostring(self.ShopXpNext) .. " meso=" .. tostring(self.Meso))
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopBuy(integer slot)
+		-- 카드 구매 처리 (직접 / 오토 공통).
+		if not self:ShopCanAct() then return false end
+		local key = tostring(slot)
+		local c = self:ShopParse(self.ShopCards[key] or "")
+		if c == nil then return false end
+		if self.ShopBreakSkill ~= "" then
+			if c.kind ~= "break" then return false end
+			return self:ShopPickBreak(c.ref)
+		end
+		if c.kind == "break" or self.Meso < c.cost then return false end
+		self.Meso = self.Meso - c.cost
+		self.ShopCards[key] = ""
+		if c.kind == "skill" then
+			self:ShopBuySkill(c.ref)
+		elseif c.kind == "stat" then
+			if self._T.shopStat[c.target] == nil then self._T.shopStat[c.target] = {} end
+			local t = self._T.shopStat[c.target]
+			t[c.ref] = (t[c.ref] or 0) + c.value
+			self:RecalcStats()
+			self:SetEnhanceMsg(c.name)
+			log("[VRF] shop buy stat target=" .. tostring(c.target) .. " " .. c.ref .. "+" .. tostring(c.value))
+		elseif c.kind == "item" then
+			self:ShopUseItem(c)
+		end
+		self.RunShopSeq = self.RunShopSeq + 1
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopBuySkill(string id)
+		-- 스킬 카드: 처음이면 배운다. ShopBreakEvery장마다 돌파 상점(그 스킬 돌파 2종 중 1택)을 연다.
+		local sk = self._T.skillById[id]
+		if sk == nil then return end
+		local n = (self.ShopOwned[id] or 0) + 1
+		self.ShopOwned[id] = n
+		self._T.shopOwnedKeys[id] = true
+		local learned = false
+		if (self.SkillLv[id] or 0) == 0 then
+			self.SkillLv[id] = 1
+			learned = true
+			self:UpdateSkillInfo(sk)
+			self:RecalcStats()
+		end
+		local view = (self._T.shopSkillView or {})[(self._T.aliasOf or {})[id] or id] or { name = sk.name }
+		if learned then self:SetEnhanceMsg(view.name .. " 습득") end
+		log("[VRF] shop buy skill " .. id .. " owned=" .. tostring(n) .. " learned=" .. tostring(learned))
+		if n % self.ShopBreakEvery == 0 then
+			local pool = self:RemainingBreaks(sk)
+			if #pool > 0 then self:ShopOpenBreak(sk, pool) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopOpenBreak(table sk, table pool)
+		-- 돌파 상점: 지금 진열을 맡겨 두고 1·2칸에 돌파 카드(무료)를 보여 준다.
+		local saved = {}
+		for k = 1, 5 do saved[k] = self.ShopCards[tostring(k)] or "" end
+		self._T.shopSaved = saved
+		local did = (self._T.aliasOf or {})[sk.id] or sk.id
+		local icon = ((self._T.shopSkillView or {})[did] or {}).icon or ""
+		for k = 1, 5 do
+			local c = ""
+			if k <= 2 and #pool > 0 then
+				local b = table.remove(pool, _UtilLogic:RandomIntegerRange(1, #pool))
+				c = "break|" .. b.id .. "|5|0|" .. icon .. "|0|0|" .. (b.name or b.id)
+			end
+			self.ShopCards[tostring(k)] = c
+		end
+		self.ShopBreakSkill = sk.id
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop break open " .. sk.id .. " " .. tostring(self.ShopCards["1"]) .. " / " .. tostring(self.ShopCards["2"]))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopPickBreak(string breakId)
+		-- 돌파 상점에서 하나를 고르면 적용하고 맡겨 둔 진열로 돌아간다.
+		local b = self._T.breakById[breakId]
+		local sk = self._T.skillById[self.ShopBreakSkill]
+		if b == nil or sk == nil or b.skill ~= sk.id or self:BreakTakenFor(sk.id, b.id) then return false end
+		self:MarkBreakTaken(sk.id, b.id)
+		self:ApplySkillOption(sk, b.effect, b.value)
+		local prev = self.SkillBreaks[sk.id] or ""
+		if prev ~= "" then prev = prev .. "," end
+		self.SkillBreaks[sk.id] = prev .. b.id
+		self:UpdateSkillInfo(sk)
+		self:RecalcStats()
+		self:SetEnhanceMsg(sk.name .. " 돌파! [" .. tostring(b.name) .. "]")
+		self.ShopBreakSkill = ""
+		local saved = self._T.shopSaved or {}
+		for k = 1, 5 do self.ShopCards[tostring(k)] = saved[k] or "" end
+		self._T.shopSaved = nil
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop break pick " .. sk.id .. " " .. b.id)
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopUseItem(table c)
+		-- 소비 아이템: 회복(살아 있는 구성원 최대 체력 %) / 공격 버프(파티 공격력 +% 일정 시간).
+		local def = nil
+		for _, it in ipairs(self._T.shopItems or {}) do
+			if it.id == c.ref then def = it end
+		end
+		if def == nil then return end
+		if def.effect == "Heal" then
+			for _, a in ipairs(self:Actors()) do
+				if not self:IsDown(a) then self:HealActor(a, self:ActorMaxHp(a) * def.value / 100) end
+			end
+		elseif def.effect == "AtkBuff" then
+			self._T.runBonus = self._T.runBonus or {}
+			self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) + def.value
+			self:RecalcStats()
+			local run = self._T.shopRun
+			local v = def.value
+			_TimerService:SetTimerOnce(function()
+				if self._T.shopRun ~= run then return end
+				self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) - v
+				self:RecalcStats()
+				log("[VRF] shop item buff end")
+			end, self.ShopItemBuffSec)
+		end
+		self:SetEnhanceMsg(def.name)
+		log("[VRF] shop use item " .. def.id .. " " .. def.effect .. "=" .. tostring(def.value))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ShopStatBonus(integer index, string effect)
+		-- 상점 능력치 카드로 이 구성원(1~3번)에 붙은 효과 합.
+		local t = (self._T.shopStat or {})[index]
+		if t == nil then return 0 end
+		return t[effect] or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopStageClear(boolean isBoss)
+		-- 스테이지 클리어: 이자(보유 메소 기준) + 기본 메소, 상점 경험치, 강제 리롤(잠금이면 이번만 유지), 오토면 자동 구매.
+		if not self:ShopOn() then return end
+		local interest = math.min(self.ShopInterestMax, math.floor(math.min(self.Meso, self.ShopInterestPer * self.ShopInterestMax) / self.ShopInterestPer))
+		local base = self.ShopStageMesoNormal
+		if isBoss then base = self.ShopStageMesoBoss elseif self.StageKind == "elite" then base = self.ShopStageMesoElite end
+		self.Meso = self.Meso + base + interest
+		self.RunMeso = self.RunMeso + base + interest
+		self.MesoProcSeq = self.MesoProcSeq + 1
+		self:ShopAddXp(self.ShopStageXp)
+		self:ShopRoll(false)
+		log("[VRF] shop stage clear base=" .. tostring(base) .. " interest=" .. tostring(interest) .. " meso=" .. tostring(self.Meso) .. " lv=" .. tostring(self.ShopLevel))
+		if self.AutoMode then self:ShopAutoBuy() end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopAutoBuy()
+		-- 오토: 돌파 상점이면 1번 카드. 아니면 이미 산 스킬 카드 → 새 스킬 → 능력치 순으로 사고, 남는 메소로 리롤(최대 2번).
+		if self.ShopBreakSkill ~= "" then self:ShopBuy(1) end
+		local rerolls = 0
+		local guard = 0
+		while guard < 20 do
+			guard = guard + 1
+			if self.ShopBreakSkill ~= "" then self:ShopBuy(1) end
+			local best = 0
+			local bestScore = -1
+			for k = 1, 5 do
+				local c = self:ShopParse(self.ShopCards[tostring(k)] or "")
+				if c ~= nil and c.kind ~= "break" and c.cost <= self.Meso then
+					local score = 0
+					if c.kind == "skill" then
+						score = 100 + c.tier
+						if (self.ShopOwned[c.ref] or 0) > 0 then score = 200 + c.tier end
+					elseif c.kind == "stat" then
+						score = 50 + c.tier
+					elseif c.kind == "item" and self.PlayerHp < self.PlayerMaxHp * 0.6 then
+						score = 40 + c.tier
+					end
+					if score > bestScore then
+						best = k
+						bestScore = score
+					end
+				end
+			end
+			if best > 0 and bestScore > 0 then
+				self:ShopBuy(best)
+			elseif rerolls < 2 and self.Meso >= self.ShopRerollCost + 10 then
+				rerolls = rerolls + 1
+				self:ShopReroll()
+			else
+				break
+			end
+		end
+		if self.Meso >= self.ShopLevelUpCost + 20 then self:ShopLevelUp() end
+		log("[VRF] shop auto buy meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(rerolls))
 	end
 
 end

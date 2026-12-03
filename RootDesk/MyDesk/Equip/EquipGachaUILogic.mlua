@@ -1,12 +1,17 @@
 @Logic
 script EquipGachaUILogic extends Logic
 
-	-- 하단 메뉴 '뽑기' 화면(CharGachaUI)의 위 탭 [캐릭터][장비]와 [장비] 패널 (2026-12-01).
+	-- 하단 메뉴 '뽑기' 화면(CharGachaUI)의 위 탭 [장비][펫][유물]과 [장비] 패널 (2026-12-01, 2026-12-03 캐릭터 뽑기 폐지·부위별 뽑기).
+	-- 장비는 부위(무기·모자·옷·장갑·망토)를 골라 그 부위만 뽑고, 뽑기 레벨도 부위마다 따로다. 펫·유물 패널은 PetRelicGachaUILogic.
 	-- 장비 뽑기: 레벨·경험치 게이지, 확률(툴팁), [1회 100](초록) [10회 900](파랑), 결과 칸 10개를 선택 카드 연출(올라오며 나타나기 + 카드음)과 등급 공개 이펙트로 차례로 공개.
 	-- 서버(PlayerGear.RequestEquipGacha)가 다이아·확률·보유 상한을 모두 처리하고, 화면은 요청과 표시만 한다.
 	property Entity tab1 = "741483d5-e64f-47f5-a4f6-738f3732d018"
 	property Entity tab2 = "01048b8d-b79e-4f97-a1b1-e0d2b1784160"
 	property Entity equipPanel = "ef64992c-9f3c-4683-b5bb-ec9f1515eb52"
+	property Entity tab3 = "99f694f6-00ee-4653-80a8-2b810f5130aa"
+	property Entity petPanel = "001711ed-601d-4d29-a6be-20d64c493e95"
+	property Entity relicPanel = "c79594b3-1bed-448f-ad1a-3b9a336b19fd"
+	property Entity accPanel = "290be758-5951-4759-bbe8-9a28cbf41127"
 	property string RootPath = "/ui/CharGachaUI/Root"
 	property number RevealStart = 0.25
 	property number RevealInterval = 0.12
@@ -23,15 +28,22 @@ script EquipGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
-		-- 탭·버튼·결과 칸 연결. 처음 탭은 [캐릭터].
+		-- 탭·버튼·결과 칸·부위 칸 연결. 처음 탭은 [장비], 처음 부위는 무기.
 		self.clickHandlers = {}
 		self._T.tab = 1
+		self._T.part = "Weapon"
+		self._T.parts = { "Weapon", "Cap", "Coat", "Glove", "Cape" }
 		self._T.open = false
 		self._T.busy = 0
 		self._T.queue = {}
 		self._T.items = {}
 		self:Bind(self.tab1, function() self:SetTab(1) end)
 		self:Bind(self.tab2, function() self:SetTab(2) end)
+		self:Bind(self.tab3, function() self:SetTab(3) end)
+		for _, part in ipairs(self._T.parts) do
+			local pp = part
+			self:Bind(self:E("/Equip/Info/Part_" .. part), function() self:SetPart(pp) end)
+		end
 		self:Bind(self:E("/Equip/Result/BtnOne"), function() self:Draw(1) end)
 		self:Bind(self:E("/Equip/Result/BtnTen"), function() self:Draw(10) end)
 		self:Bind(self:E("/Equip/Info/BtnRates"), function() self:ShowRates() end)
@@ -100,12 +112,33 @@ script EquipGachaUILogic extends Logic
 		-- 뽑기 화면이 닫힐 때.
 		self._T.open = false
 		self._T.queue = {}
+		_PetRelicGachaUILogic:OnShow(0)
+		_AccGachaUILogic:OnShow(false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetPart(string part)
+		-- 장비 부위 고르기 (연출 중에는 막는다).
+		if self._T.part == part or self._T.busy > 0 or #self._T.queue > 0 then return end
+		self._T.part = part
+		self._T.msg = ""
+		self:ShowEmptyCells()
+		self:Refresh()
+		log("[VRF] equip gacha part=" .. part)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void SetTab(integer tab)
-		-- 탭 바꾸기 (연출 중에도 허용).
+		-- 탭 바꾸기 (연출 중에도 허용). 펫·유물은 계정 레벨 해금 전이면 잠금 글자만 툴팁으로.
 		if self._T.tab == tab then return end
+		local lockId = ""
+		if tab == 2 then lockId = "Pet" elseif tab == 3 then lockId = "Relic" end
+		if lockId ~= "" and not _UnlockRules:IsOpenLocal(lockId) then
+			local t = self.tab2
+			if tab == 3 then t = self.tab3 end
+			_TooltipLogic:ShowText(t, _UnlockRules:Name(lockId), _UnlockRules:LockText(lockId))
+			return
+		end
 		self._T.tab = tab
 		self:ApplyTab()
 		log("[VRF] gacha tab=" .. tostring(tab))
@@ -113,18 +146,26 @@ script EquipGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ApplyTab()
-		-- [캐릭터] = 기존 배너·결과, [장비] = 장비 패널.
-		local eq = self._T.tab == 2
-		_UIButtonLogic:SetSelected(self.tab1, not eq)
-		_UIButtonLogic:SetSelected(self.tab2, eq)
-		for _, rel in ipairs({ "/Banner", "/Result" }) do
+		-- [장비] = 장비 패널, [펫]·[유물] = PetRelicGachaUILogic 패널. 캐릭터 배너·결과·창은 항상 끈다.
+		local tab = self._T.tab
+		if tab < 1 or tab > 3 then tab = 1 end
+		self._T.tab = tab
+		_UIButtonLogic:SetSelected(self.tab1, tab == 1)
+		_UIButtonLogic:SetSelected(self.tab2, tab == 2)
+		_UIButtonLogic:SetSelected(self.tab3, tab == 3)
+		for _, rel in ipairs({ "/Banner", "/Result", "/Modal" }) do
 			local e = self:E(rel)
-			if isvalid(e) then e:SetEnable(not eq) end
+			if isvalid(e) then e:SetEnable(false) end
 		end
-		local modal = self:E("/Modal")
-		if eq and isvalid(modal) then modal:SetEnable(false) end
-		if isvalid(self.equipPanel) then self.equipPanel:SetEnable(eq) end
-		if eq then self:Refresh() end
+		-- 2026-12-03: 장비 뽑기 폐지(장비는 탑 드롭) → 첫 탭은 장신구 패널(AccGachaUILogic)
+		if isvalid(self.equipPanel) then self.equipPanel:SetEnable(false) end
+		if isvalid(self.accPanel) then self.accPanel:SetEnable(tab == 1) end
+		if isvalid(self.petPanel) then self.petPanel:SetEnable(tab == 2) end
+		if isvalid(self.relicPanel) then self.relicPanel:SetEnable(tab == 3) end
+		if self._T.open then
+			_PetRelicGachaUILogic:OnShow(tab)
+			_AccGachaUILogic:OnShow(tab == 1)
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -144,17 +185,25 @@ script EquipGachaUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void Refresh()
 		-- 레벨·경험치·보장 단계·보유 수·버튼 상태.
-		if not self._T.open or self._T.tab ~= 2 then return end
+		if not self._T.open or not isvalid(self.equipPanel) or not self.equipPanel.EnabledInHierarchy then return end
 		local gear = self:Gear()
 		local roster = self:Roster()
 		if gear == nil or roster == nil then return end
-		local lv = gear.GachaLv
+		local part = self._T.part
+		local pg = gear:PartGacha(part)
+		local lv = pg.lv
 		local need = gear:GachaNeed(lv)
-		self:SetText("/Equip/Info/Level", "Lv." .. tostring(lv))
+		-- 부위 칸: 고른 부위는 선택 그림, 칸마다 부위 레벨
+		for _, pt in ipairs(self._T.parts) do
+			local cell = self:E("/Equip/Info/Part_" .. pt)
+			if isvalid(cell) then _UIButtonLogic:SetSelected(cell, pt == part) end
+			self:SetText("/Equip/Info/Part_" .. pt .. "/Lv", tostring(gear:PartGacha(pt).lv))
+		end
+		self:SetText("/Equip/Info/Level", gear:PartName(part) .. " Lv." .. tostring(lv))
 		local ratio = 1
 		if need > 0 then
-			ratio = math.max(0, math.min(1, gear.GachaExp / need))
-			self:SetText("/Equip/Info/Exp", tostring(gear.GachaExp) .. " / " .. tostring(need))
+			ratio = math.max(0, math.min(1, pg.exp / need))
+			self:SetText("/Equip/Info/Exp", tostring(pg.exp) .. " / " .. tostring(need))
 		else
 			self:SetText("/Equip/Info/Exp", "MAX")
 		end
@@ -165,7 +214,8 @@ script EquipGachaUILogic extends Logic
 		local eng = _UserService.LocalPlayer:GetComponent("script.PlayerEngrave")
 		local job = "Hero"
 		if eng ~= nil and eng.MainJob ~= nil and eng.MainJob ~= "" then job = eng.MainJob end
-		_EquipUILogic:SetCell(self:E("/Equip/Info/Big"), { id = 0, job = job, part = "Weapon", tier = guar })
+		if part == "Cape" then job = "Any" end
+		_EquipUILogic:SetCell(self:E("/Equip/Info/Big"), { id = 0, job = job, part = part, tier = guar })
 		local glow = self:E("/Equip/Info/Big/Glow")
 		if isvalid(glow) then _MainPanelLogic:UiPulse(glow, true) end
 		self:SetText("/Equip/Info/Guar", "10회 1개 이상 <color=" .. _EquipUILogic:GradeColor(gear:GradeOfTier(guar)) .. ">" .. tostring(guar) .. "단계+</color>")
@@ -178,8 +228,8 @@ script EquipGachaUILogic extends Logic
 		local busy = self._T.busy > 0 or #self._T.queue > 0
 		local c1 = math.floor(gear:Cfg("EquipPull1Cost", 100))
 		local c10 = math.floor(gear:Cfg("EquipPull10Cost", 900))
-		self:SetText("/Equip/Result/BtnOne", "1회  " .. tostring(c1))
-		self:SetText("/Equip/Result/BtnTen", "10회  " .. tostring(c10))
+		self:SetText("/Equip/Result/BtnOne", "1회 뽑기 · 다이아 " .. self:Comma(c1))
+		self:SetText("/Equip/Result/BtnTen", "10회 뽑기 · 다이아 " .. self:Comma(c10))
 		_UIButtonLogic:SetDisabled(self:E("/Equip/Result/BtnOne"), busy or roster.Diamonds < c1 or hold + 1 > maxHold)
 		_UIButtonLogic:SetDisabled(self:E("/Equip/Result/BtnTen"), busy or roster.Diamonds < c10 or hold + 10 > maxHold)
 		local msg = self._T.msg or ""
@@ -199,9 +249,9 @@ script EquipGachaUILogic extends Logic
 		if n == 10 then btn = "/Equip/Result/BtnTen" end
 		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
 		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
-		gear:RequestEquipGacha(n)
+		gear:RequestEquipGacha(n, self._T.part)
 		self:Refresh()
-		log("[VRF] equip gacha ui draw n=" .. tostring(n))
+		log("[VRF] equip gacha ui draw n=" .. tostring(n) .. " part=" .. self._T.part)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -291,7 +341,7 @@ script EquipGachaUILogic extends Logic
 		-- 확률 툴팁: 그 레벨의 단계 묶음별 확률.
 		local gear = self:Gear()
 		if gear == nil then return end
-		local lv = gear.GachaLv
+		local lv = gear:PartGacha(self._T.part).lv
 		local r = gear:GachaRates(lv)
 		local groups = { { 1, 3 }, { 4, 5 }, { 6, 8 }, { 9, 10 }, { 11, 12 } }
 		local lines = {}
@@ -301,8 +351,8 @@ script EquipGachaUILogic extends Logic
 			local g = gear:GradeOfTier(gr[1])
 			table.insert(lines, "<color=" .. _EquipUILogic:GradeColor(g) .. ">" .. tostring(gr[1]) .. "~" .. tostring(gr[2]) .. "단계</color>  " .. _EquipUILogic:Num(sum) .. "%")
 		end
-		table.insert(lines, "부위·직업은 같은 확률, 13단계 이상은 합성으로")
-		_TooltipLogic:ShowText(self:E("/Equip/Info/BtnRates"), "Lv." .. tostring(lv) .. " 확률", table.concat(lines, "\n"))
+		table.insert(lines, "고른 부위만 나옴 · 직업은 같은 확률 · 13단계 이상은 합성으로")
+		_TooltipLogic:ShowText(self:E("/Equip/Info/BtnRates"), gear:PartName(self._T.part) .. " Lv." .. tostring(lv) .. " 확률", table.concat(lines, "\n"))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -341,11 +391,25 @@ script EquipGachaUILogic extends Logic
 			if #rest == 0 then self:Refresh() end
 		end
 		local roster = self:Roster()
-		local sig = gear.InvData .. "|" .. tostring(gear.GachaLv) .. "|" .. tostring(gear.GachaExp)
+		local sig = gear.InvData .. "|" .. gear.GachaParts
 		if roster ~= nil then sig = sig .. "|" .. tostring(roster.Diamonds) end
 		if sig ~= self._T.sig then
 			self._T.sig = sig
 			self:Refresh()
 		end
 	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(any n)
+		-- 천 단위 쉼표 (아직 값이 없으면 0).
+		local s = tostring(math.floor(tonumber(n) or 0))
+		local out = s
+		while true do
+			local k
+			out, k = string.gsub(out, "^(-?%d+)(%d%d%d)", "%1,%2")
+			if k == 0 then break end
+		end
+		return out
+	end
+
 end

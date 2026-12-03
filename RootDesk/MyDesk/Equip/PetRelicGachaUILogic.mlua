@@ -1,0 +1,607 @@
+@Logic
+script PetRelicGachaUILogic extends Logic
+
+	property string RootPath = "/ui/CharGachaUI/Root"
+
+	property string EggRUID = "78aac37861724bf99be4f27dfa301daf"
+
+	property string ChestFrames = "35d6753b40ab48bf93f7c734b4634de3,edc2129dec8e40d4b66b01f229e7e8ea,3dbb94192dea4a19b2ea60800e1a47a9,ef1f24aad19d464587f3c4539b825adf,c1f89dc6e6414f328aad16ab91127148,5849943f535d4433b0feceec2aec0b8d,f84d9d094a54405586250dd1131b9d35,d937666f27e54dbdbf9b6bdcb881245c,bdea221cd6a14c4780391ae85c2b3af1,09f299e5e7c54fd1adcd1925bde00a7a"
+
+	property string ChestDurations = "0.1,0.08,0.06,0.06,0.09,0.11,0.13,0.13,0.15,0.29"
+
+	property number RevealStart = 0.3
+
+	property number RevealInterval = 0.14
+
+	property number FlipTime = 0.12
+
+	property number BusyTimeout = 6
+
+	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
+
+	property number SfxOpenVol = 0.55
+
+	property string SfxCard = "79237981a231482f870075aa1df3edbb"
+
+	property number SfxCardVol = 0.35
+
+	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
+
+	property number SfxPickVol = 0.6
+
+	@HideFromInspector
+	property table clickHandlers = {}
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼 연결. 처음에는 어느 탭도 보이지 않음.
+		self.clickHandlers = {}
+		self._T.tab = 0
+		self._T.busy = 0
+		self._T.queue = {}
+		self._T.petItems = {}
+		self._T.relicItems = {}
+		self._T.flips = {}
+		self._T.chest = nil
+		self._T.relics = nil
+		self:Bind(self:E("/Pet/Info/Buy1"), function() self:BuyTicket(1) end)
+		self:Bind(self:E("/Pet/Info/Buy10"), function() self:BuyTicket(10) end)
+		self:Bind(self:E("/Pet/Info/BtnRates"), function() self:ShowPetRates() end)
+		self:Bind(self:E("/Pet/Result/BtnOne"), function() self:DrawPet(1) end)
+		self:Bind(self:E("/Pet/Result/BtnTen"), function() self:DrawPet(10) end)
+		self:Bind(self:E("/Relic/Result/BtnOne"), function() self:DrawRelic(1) end)
+		self:Bind(self:E("/Relic/Result/BtnTen"), function() self:DrawRelic(10) end)
+		for i = 1, 10 do
+			local index = i
+			self:Bind(self:E("/Pet/Result/Cell" .. tostring(i)), function() self:ShowPetTip(index) end)
+			self:Bind(self:E("/Relic/Result/Card" .. tostring(i)), function() self:ShowRelicTip(index) end)
+		end
+		log("[VRF] PetRelicGachaUILogic begin pet=" .. tostring(isvalid(self:E("/Pet"))) .. " relic=" .. tostring(isvalid(self:E("/Relic"))))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self.clickHandlers) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
+		end
+		self.clickHandlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		return _EntityService:GetEntityByPath(self.RootPath .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(Entity entity, any fn)
+		if not isvalid(entity) then return end
+		local h = entity:ConnectEvent(ButtonClickEvent, function(e)
+			if not entity.EnabledInHierarchy then return end
+			if entity.ButtonComponent ~= nil and not entity.ButtonComponent.Enable then return end
+			_UISoundLogic:PlayClick()
+			fn()
+		end)
+		table.insert(self.clickHandlers, { entity = entity, eventHandler = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(string rel, string s)
+		local e = self:E(rel)
+		if isvalid(e) and e.TextGUIRendererComponent ~= nil then e.TextGUIRendererComponent.Text = s end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetButtonText(string rel, string s)
+		-- 공용 버튼 글자(본체·Labels 앞·발광).
+		local e = self:E(rel)
+		if not isvalid(e) then return end
+		if e.TextGUIRendererComponent ~= nil then e.TextGUIRendererComponent.Text = s end
+		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+			local t = _EntityService:GetEntityByPath(e.Path .. q)
+			if isvalid(t) then t.TextGUIRendererComponent.Text = s end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Comp(string name)
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent(name)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Busy()
+		return self._T.busy > 0 or #self._T.queue > 0 or #self._T.flips > 0 or self._T.chest ~= nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnShow(integer tab)
+		-- 탭이 바뀌거나 화면이 열리고 닫힐 때(0 = 안 보임). 바뀌면 진행 중 연출은 화면만 멈춘다.
+		if self._T.tab ~= tab then
+			self._T.queue = {}
+			self._T.flips = {}
+			self._T.chest = nil
+		end
+		self._T.tab = tab
+		local pet = self:Comp("script.PlayerPet")
+		if pet ~= nil then self._T.petSeq = pet.PetSeq end
+		local eng = self:Comp("script.PlayerEngrave")
+		if eng ~= nil then self._T.relicSeq = eng.RelicSeq end
+		if tab == 2 then
+			if next(self._T.petItems) == nil then self:ClearPetCells() end
+			self:RefreshPet()
+		elseif tab == 3 then
+			if next(self._T.relicItems) == nil then self:ClearRelicCards() end
+			self:SetChestFrame(1)
+			self:RefreshRelic()
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(any n)
+		local s = tostring(math.floor(tonumber(n) or 0))
+		local out = s
+		while true do
+			local k
+			out, k = string.gsub(out, "^(-?%d+)(%d%d%d)", "%1,%2")
+			if k == 0 then break end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshPet()
+		-- 뽑기 레벨·게이지, 뽑기권, 구매·뽑기 버튼.
+		if self._T.tab ~= 2 then return end
+		local pet = self:Comp("script.PlayerPet")
+		local roster = self:Comp("script.PlayerRoster")
+		if pet == nil or roster == nil then return end
+		local gl = pet.PetGachaLevel
+		local info = pet:GachaInfo(gl)
+		local need = 0
+		if info ~= nil then need = info.need end
+		self:SetText("/Pet/Info/Level", "Lv." .. tostring(gl))
+		local ratio = 1
+		if gl >= pet:MaxGachaLevel() or need <= 0 then
+			self:SetText("/Pet/Info/Exp", "MAX")
+		else
+			ratio = math.max(0, math.min(1, pet.PetGachaExp / need))
+			self:SetText("/Pet/Info/Exp", tostring(pet.PetGachaExp) .. " / " .. tostring(need))
+		end
+		local fill = self:E("/Pet/Info/Gauge/Fill")
+		if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(1, 480 * ratio), fill.UITransformComponent.RectSize.y) end
+		local tickets = pet.PetTickets
+		self:SetText("/Pet/Info/Tickets", self:Comma(tickets))
+		local p1 = _PetUILogic:Price(pet, 1)
+		local p10 = _PetUILogic:Price(pet, 10)
+		self:SetButtonText("/Pet/Info/Buy1", "1장 · " .. self:Comma(p1))
+		self:SetButtonText("/Pet/Info/Buy10", "10장 · " .. self:Comma(p10))
+		local busy = self:Busy() or not pet.PetLoaded
+		local dia = roster.Diamonds
+		_UIButtonLogic:SetDisabled(self:E("/Pet/Info/Buy1"), busy or dia < p1)
+		_UIButtonLogic:SetDisabled(self:E("/Pet/Info/Buy10"), busy or dia < p10)
+		_UIButtonLogic:SetDisabled(self:E("/Pet/Result/BtnOne"), busy or tickets < 1)
+		_UIButtonLogic:SetDisabled(self:E("/Pet/Result/BtnTen"), busy or tickets < 10)
+		self:SetText("/Pet/Result/Msg", self._T.petMsg or "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClearPetCells()
+		-- 결과 칸 10개를 부화기 알로 되돌린다.
+		self._T.petItems = {}
+		for i = 1, 10 do
+			local c = self:E("/Pet/Result/Cell" .. tostring(i))
+			if isvalid(c) then
+				c:SetEnable(true)
+				local egg = c:GetChildByName("Egg")
+				if isvalid(egg) then egg:SetEnable(true) end
+				for _, n in ipairs({ "Icon", "Ring" }) do
+					local ch = c:GetChildByName(n)
+					if isvalid(ch) then ch:SetEnable(false) end
+				end
+				local tag = c:GetChildByName("Tag")
+				if isvalid(tag) then tag.TextGUIRendererComponent.Text = "" end
+				if c.CanvasGroupComponent ~= nil then c.CanvasGroupComponent.GroupAlpha = 1 end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BuyTicket(integer n)
+		local pet = self:Comp("script.PlayerPet")
+		if pet == nil or self:Busy() then return end
+		self._T.busy = self.BusyTimeout
+		self._T.petMsg = ""
+		pet:RequestBuyPetTicket(n)
+		self:RefreshPet()
+		log("[VRF] pet gacha ui buy n=" .. tostring(n))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPet(integer n)
+		local pet = self:Comp("script.PlayerPet")
+		if pet == nil or self:Busy() or pet.PetTickets < n then return end
+		self._T.busy = self.BusyTimeout
+		self._T.petMsg = ""
+		self:ClearPetCells()
+		local btn = "/Pet/Result/BtnOne"
+		if n == 10 then btn = "/Pet/Result/BtnTen" end
+		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
+		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		pet:RequestPetDraw(n)
+		self:RefreshPet()
+		log("[VRF] pet gacha ui draw n=" .. tostring(n))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandlePet(Component pet)
+		-- 펫 서버 응답 (draw / buy). 뽑기 결과는 알 칸에 차례로 공개.
+		self._T.busy = 0
+		local code = pet.PetMsg or ""
+		local res = pet.PetResult or ""
+		local f = {}
+		for part in string.gmatch(res, "[^:]+") do table.insert(f, part) end
+		if code ~= "ok" then
+			self._T.petMsg = "<color=#D94545>" .. _PetUILogic:ErrText(code) .. "</color>"
+			self:RefreshPet()
+			return
+		end
+		if f[1] == "buy" then
+			_MainPanelLogic:UiFx(self:E("/Pet/Info/FxGet"), "fx_get")
+		elseif f[1] == "draw" then
+			local before = tonumber(f[4]) or 0
+			local after = tonumber(f[5]) or 0
+			if after > before then
+				self._T.petMsg = "<color=#347F24>뽑기 Lv." .. tostring(after) .. " 달성</color>"
+				_MainPanelLogic:UiFx(self:E("/Pet/Info/FxLevel"), "fx_levelup")
+			end
+			self._T.petItems = {}
+			self._T.queue = {}
+			local i = 0
+			for tok in string.gmatch(f[3] or "", "[^,]+") do
+				local a, b = string.find(tok, ".", 1, true)
+				if a ~= nil then
+					local p = pet:PetInfo(string.sub(tok, 1, a - 1))
+					if p ~= nil and i < 10 then
+						i = i + 1
+						self._T.petItems[i] = { p = p, tag = string.sub(tok, b + 1) }
+						table.insert(self._T.queue, { t = self.RevealStart + (i - 1) * self.RevealInterval, kind = "pet", i = i })
+					end
+				end
+			end
+			self._T.qTime = 0
+			log("[VRF] pet gacha ui result n=" .. tostring(i))
+		end
+		self:RefreshPet()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RevealPet(integer i)
+		-- 알 → 펫: 아이콘·등급 테두리·태그, 등급 공개 이펙트.
+		local rec = self._T.petItems[i]
+		local c = self:E("/Pet/Result/Cell" .. tostring(i))
+		if rec == nil or not isvalid(c) then return end
+		local egg = c:GetChildByName("Egg")
+		if isvalid(egg) then egg:SetEnable(false) end
+		_PetUILogic:SetIcon(c:GetChildByName("Icon"), rec.p, Color(1, 1, 1, 1), 100)
+		local ring = c:GetChildByName("Ring")
+		if isvalid(ring) then
+			local rings = {}
+			for id in string.gmatch(_PetUILogic.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
+			local rid = rings[math.max(1, math.min(4, rec.p.grade))]
+			if rid ~= nil then
+				ring.SpriteGUIRendererComponent.ImageRUID = DataRef(rid)
+				ring:SetEnable(true)
+			end
+		end
+		local tag = "NEW"
+		local col = "#347F24"
+		if string.sub(rec.tag, 1, 1) == "U" then
+			tag = "Lv." .. string.sub(rec.tag, 2)
+			col = "#1F5FA8"
+		elseif rec.tag == "M" then
+			tag = "MAX"
+			col = "#5C6675"
+		end
+		self:SetText("/Pet/Result/Cell" .. tostring(i) .. "/Tag", "<color=" .. col .. ">" .. tag .. "</color>")
+		_MainPanelLogic:UiRiseIn(c, 0, 24, 0.25)
+		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
+		local g = rec.p.grade
+		if g >= 2 then
+			local keys = { "", "fx_reveal_epic", "fx_reveal_unique", "fx_reveal_legendary" }
+			_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), keys[math.min(4, g)])
+			_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
+		else
+			_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPetRates()
+		local pet = self:Comp("script.PlayerPet")
+		if pet == nil then return end
+		local lines = {}
+		for lv = 1, pet:MaxGachaLevel() do
+			local info = pet:GachaInfo(lv)
+			if info ~= nil then
+				local line = "Lv." .. tostring(lv) .. "  " .. _PetUILogic:RateLine(info.rates)
+				if lv == pet.PetGachaLevel then line = "<color=#1F5FA8>" .. line .. "</color>" end
+				table.insert(lines, line)
+			end
+		end
+		_TooltipLogic:ShowText(self:E("/Pet/Info/BtnRates"), "펫 뽑기 확률", table.concat(lines, "\n"))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPetTip(integer i)
+		local rec = self._T.petItems[i]
+		if rec == nil then return end
+		_TooltipLogic:ShowText(self:E("/Pet/Result/Cell" .. tostring(i)), rec.p.name, rec.p.gradeName or "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Relics()
+		-- RelicTable { id, name, icon } (한 번만 읽는다).
+		if self._T.relics ~= nil then return self._T.relics end
+		local list = {}
+		local map = {}
+		local t = _DataService:GetTable("RelicTable")
+		if t ~= nil then
+			for i = 1, t:GetRowCount() do
+				local r = { id = t:GetCell(i, "Id"), name = t:GetCell(i, "Name"), icon = t:GetCell(i, "IconRUID") }
+				table.insert(list, r)
+				map[r.id] = r
+			end
+		end
+		self._T.relics = list
+		self._T.relicMap = map
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean RelicPoolLeft(Component eng)
+		-- 아직 최대 레벨이 아닌 유물이 있는지 (모두 최대면 뽑기 불가).
+		local st = _RelicUILogic:ParseState(eng.RelicData)
+		for _, r in ipairs(self:Relics()) do
+			if st[r.id] == nil or st[r.id].lv < _RelicUILogic.MaxLv then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshRelic()
+		-- 보유 수, 열쇠, 버튼.
+		if self._T.tab ~= 3 then return end
+		local eng = self:Comp("script.PlayerEngrave")
+		if eng == nil then return end
+		local st = _RelicUILogic:ParseState(eng.RelicData)
+		local own = 0
+		for _, r in ipairs(self:Relics()) do
+			if st[r.id] ~= nil and st[r.id].lv > 0 then own = own + 1 end
+		end
+		self:SetText("/Relic/Info/Own", "보유 " .. tostring(own) .. " / " .. tostring(#self:Relics()))
+		local keys = eng.TowerKeys
+		self:SetText("/Relic/Info/Keys", self:Comma(keys))
+		local busy = self:Busy() or not eng.RelicLoaded
+		local pool = self:RelicPoolLeft(eng)
+		self:SetButtonText("/Relic/Result/BtnOne", "1개 열기 · 열쇠 1")
+		self:SetButtonText("/Relic/Result/BtnTen", "10개 열기 · 열쇠 10")
+		_UIButtonLogic:SetDisabled(self:E("/Relic/Result/BtnOne"), busy or keys < 1 or not pool)
+		_UIButtonLogic:SetDisabled(self:E("/Relic/Result/BtnTen"), busy or keys < 10 or not pool)
+		local msg = self._T.relicMsg or ""
+		if msg == "" and not pool then msg = "모든 유물이 최대 레벨입니다" end
+		self:SetText("/Relic/Result/Msg", msg)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClearRelicCards()
+		-- 카드 10장을 뒷면(?)으로 되돌린다.
+		self._T.relicItems = {}
+		for i = 1, 10 do
+			local c = self:E("/Relic/Result/Card" .. tostring(i))
+			if isvalid(c) then
+				c:SetEnable(true)
+				c.UITransformComponent.UIScale = Vector3(1, 1, 1)
+				local q = c:GetChildByName("Q")
+				if isvalid(q) then q:SetEnable(true) end
+				for _, n in ipairs({ "Icon", "Name" }) do
+					local ch = c:GetChildByName(n)
+					if isvalid(ch) then ch:SetEnable(false) end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetChestFrame(integer k)
+		local chest = self:E("/Relic/Info/Chest")
+		if not isvalid(chest) then return end
+		local i = 0
+		for r in string.gmatch(self.ChestFrames, "[^,]+") do
+			i = i + 1
+			if i == k then
+				chest.SpriteGUIRendererComponent.ImageRUID = DataRef(r)
+				return
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawRelic(integer n)
+		local eng = self:Comp("script.PlayerEngrave")
+		if eng == nil or self:Busy() or not eng.RelicLoaded or eng.TowerKeys < n or not self:RelicPoolLeft(eng) then return end
+		self._T.busy = self.BusyTimeout
+		self._T.relicMsg = ""
+		self:ClearRelicCards()
+		self:SetChestFrame(1)
+		local btn = "/Relic/Result/BtnOne"
+		if n == 10 then btn = "/Relic/Result/BtnTen" end
+		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
+		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		eng:RequestRelicDraw(n)
+		self:RefreshRelic()
+		log("[VRF] relic gacha ui draw n=" .. tostring(n))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleRelic(Component eng)
+		-- 유물 결과: 상자를 열고(프레임), 다 열리면 카드를 차례로 뒤집는다.
+		self._T.busy = 0
+		local msg = eng.RelicMsg or ""
+		if msg ~= "" then
+			self._T.relicMsg = "<color=#D94545>" .. msg .. "</color>"
+			self:RefreshRelic()
+			return
+		end
+		self:Relics()
+		self._T.relicItems = {}
+		local i = 0
+		for id in string.gmatch(eng.RelicResult or "", "[^,]+") do
+			if i < 10 and self._T.relicMap[id] ~= nil then
+				i = i + 1
+				self._T.relicItems[i] = self._T.relicMap[id]
+			end
+		end
+		local durs = {}
+		for d in string.gmatch(self.ChestDurations, "[^,]+") do table.insert(durs, tonumber(d) or 0.1) end
+		self._T.chest = { k = 1, t = 0, durs = durs }
+		self:SetChestFrame(1)
+		log("[VRF] relic gacha ui result n=" .. tostring(i))
+		self:RefreshRelic()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StartCards()
+		-- 상자가 다 열린 뒤: 카드 뒤집기 대기열.
+		_MainPanelLogic:UiFx(self:E("/Relic/Info/FxOpen"), "fx_get")
+		self._T.queue = {}
+		for i = 1, 10 do
+			if self._T.relicItems[i] ~= nil then table.insert(self._T.queue, { t = (i - 1) * self.RevealInterval, kind = "relic", i = i }) end
+		end
+		self._T.qTime = 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlipSwap(integer i)
+		-- 뒤집기 절반: 뒷면(?) → 유물 아이콘·이름.
+		local r = self._T.relicItems[i]
+		local c = self:E("/Relic/Result/Card" .. tostring(i))
+		if r == nil or not isvalid(c) then return end
+		local q = c:GetChildByName("Q")
+		if isvalid(q) then q:SetEnable(false) end
+		local icon = c:GetChildByName("Icon")
+		if isvalid(icon) and r.icon ~= nil and r.icon ~= "" then
+			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(r.icon)
+			icon:SetEnable(true)
+		end
+		local name = c:GetChildByName("Name")
+		if isvalid(name) then
+			name.TextGUIRendererComponent.Text = r.name or ""
+			name:SetEnable(true)
+		end
+		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
+		_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowRelicTip(integer i)
+		local r = self._T.relicItems[i]
+		if r == nil then return end
+		_TooltipLogic:ShowText(self:E("/Relic/Result/Card" .. tostring(i)), r.name or "", "유물")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		if self._T.tab ~= 2 and self._T.tab ~= 3 then return end
+		if self._T.busy > 0 then
+			self._T.busy = self._T.busy - delta
+			if self._T.busy <= 0 then
+				self._T.busy = 0
+				self:RefreshPet()
+				self:RefreshRelic()
+			end
+		end
+		local pet = self:Comp("script.PlayerPet")
+		if pet ~= nil and pet.PetSeq ~= self._T.petSeq then
+			self._T.petSeq = pet.PetSeq
+			if self._T.tab == 2 then self:HandlePet(pet) end
+		end
+		local eng = self:Comp("script.PlayerEngrave")
+		if eng ~= nil and eng.RelicSeq ~= self._T.relicSeq then
+			self._T.relicSeq = eng.RelicSeq
+			if self._T.tab == 3 and self._T.busy > 0 then self:HandleRelic(eng) end
+		end
+		-- 상자 프레임
+		local ch = self._T.chest
+		if ch ~= nil then
+			ch.t = ch.t + delta
+			while ch ~= nil and ch.t >= (ch.durs[ch.k] or 0.1) do
+				ch.t = ch.t - (ch.durs[ch.k] or 0.1)
+				ch.k = ch.k + 1
+				if ch.k > #ch.durs then
+					self._T.chest = nil
+					ch = nil
+					self:StartCards()
+				else
+					self:SetChestFrame(ch.k)
+				end
+			end
+		end
+		-- 차례 공개
+		if #self._T.queue > 0 then
+			self._T.qTime = (self._T.qTime or 0) + delta
+			local rest = {}
+			for _, q in ipairs(self._T.queue) do
+				if self._T.qTime >= q.t then
+					if q.kind == "pet" then self:RevealPet(q.i)
+					else table.insert(self._T.flips, { i = q.i, t = 0, swapped = false }) end
+				else
+					table.insert(rest, q)
+				end
+			end
+			self._T.queue = rest
+			if #rest == 0 and #self._T.flips == 0 then
+				self:RefreshPet()
+				self:RefreshRelic()
+			end
+		end
+		-- 카드 뒤집기: 가로 1 → 0 (바꾸기) → 1
+		if #self._T.flips > 0 then
+			local rest = {}
+			for _, f in ipairs(self._T.flips) do
+				f.t = f.t + delta
+				local c = self:E("/Relic/Result/Card" .. tostring(f.i))
+				local half = self.FlipTime
+				local sx = 1
+				if f.t < half then
+					sx = 1 - f.t / half
+				else
+					if not f.swapped then
+						f.swapped = true
+						self:FlipSwap(f.i)
+					end
+					sx = math.min(1, (f.t - half) / half)
+				end
+				if isvalid(c) then c.UITransformComponent.UIScale = Vector3(math.max(0.02, sx), 1, 1) end
+				if f.t < half * 2 then table.insert(rest, f) end
+			end
+			self._T.flips = rest
+			if #rest == 0 and #self._T.queue == 0 then
+				self:RefreshPet()
+				self:RefreshRelic()
+			end
+		end
+		-- 재화·데이터 변화
+		local roster = self:Comp("script.PlayerRoster")
+		local sig = tostring(self._T.tab)
+		if pet ~= nil then sig = sig .. "|" .. tostring(pet.PetTickets) .. "|" .. tostring(pet.PetGachaLevel) .. "|" .. tostring(pet.PetGachaExp) end
+		if eng ~= nil then sig = sig .. "|" .. tostring(eng.TowerKeys) .. "|" .. (eng.RelicData or "") end
+		if roster ~= nil then sig = sig .. "|" .. tostring(roster.Diamonds) end
+		if sig ~= self._T.sig then
+			self._T.sig = sig
+			self:RefreshPet()
+			self:RefreshRelic()
+		end
+	end
+
+end

@@ -17,7 +17,9 @@ script SlotUILogic extends Logic
 	-- 선택 카드 이름 글자: 키트 칸 선택 그림(옅은 파랑) 위라 팔레트 기본 글자색
 	property Color SelectedTextColor = Color(0.141, 0.169, 0.212, 1)
 	property Color NormalTextColor = Color(0.14, 0.17, 0.21, 1)
-	property Color SlotSilhouetteColor = Color(0.25, 0.29, 0.34, 1)
+	property Color SlotSilhouetteColor = Color(1, 1, 1, 1)
+	-- 빈 장비 칸: 옛 장비창(UIWindow2 Equip backgrnd3)의 영어 표기 칸, 원본 32px → 2배 64px (2026-12-03)
+	property string SlotLabelRUIDs = "Weapon=d5c74f1c6b00440aba4890bbb0912966,Cap=95d66650e3704127923e56d2a9c16d45,Coat=fc793f23af30415faf0d9dbac8281f7b,Glove=e968747c0eb54d3e8ec0abca6f0ee7e0,Cape=76c5815ce09d4988b6ffd3e91aa6ce08"
 	property integer PartySlots = 3
 	-- 잠재능력 모드 (5-E)
 	property Color GoodTextColor = Color(0.20, 0.48, 0.12, 1)
@@ -41,7 +43,10 @@ script SlotUILogic extends Logic
 		self._T.open = false
 		self._T.slot = "Weapon"
 		self._T.slotNo = 1
-		self._T.mode = "equip"
+		self._T.mode = "all"
+		self._T.lockLine = 1
+		self._T.pop = nil
+		self._T.potSig = ""
 		self._T.selId = 0
 		self._T.cells = {}
 		self._T.cellItems = {}
@@ -81,9 +86,23 @@ script SlotUILogic extends Logic
 		self:Bind(self:Get("/ModePot"), function() self:SetMode("pot") end)
 		_GrowthUILogic:StyleButton(self:Get("/ModeScroll"))
 		_GrowthUILogic:StyleButton(self:Get("/ModePot"))
-		self:Bind(self:Get("/Upgrade"), function()
-			if self._T.mode == "pot" then self:UseCube() end
+		-- 장비·큐브 통합 (2026-12-03): 큐브 사용(파랑) = 대기 결과가 있으면 결과 창 다시 열기, 없으면 사용
+		self:Bind(self:Get("/Pot/CubeUse"), function()
+			local g = self:GetGear()
+			if g ~= nil and g:ParsePend(g.PendData)[tostring(self._T.slotNo) .. "/" .. self._T.slot] ~= nil then
+				self:OpenPendingPopup()
+			else
+				self:UseCube()
+			end
 		end)
+		for i = 1, 3 do
+			local line = i
+			self:Bind(self:Get("/Pot/Before/Lock" .. tostring(line)), function()
+				if self._T.busy > 0 then return end
+				self._T.lockLine = line
+				self:Refresh()
+			end)
+		end
 		-- [장비] 패널: 장착/해제, 자동 장착(파랑 특수), 합성 창 열기
 		self:Bind(self:Get("/Equip/BtnWear"), function() self:WearSelected() end)
 		self:Bind(self:Get("/Equip/BtnAuto"), function() self:AutoEquip() end)
@@ -109,6 +128,7 @@ script SlotUILogic extends Logic
 		_GrowthUILogic:StyleButton(self:Get("/Pot/Keep"))
 		_GrowthUILogic:StyleButton(self:Get("/Pot/Take"))
 		_GrowthUILogic:StyleButton(self:Get("/Upgrade"))
+		_GrowthUILogic:StyleButton(self:Get("/Pot/CubeUse"))
 		for i = 1, 2 do
 			local fx = self:Get("/Fx" .. tostring(i))
 			local key = i
@@ -171,6 +191,7 @@ script SlotUILogic extends Logic
 				self._T.slotIcon[slot] = sd:GetCell(i, "IconRUID")
 			end
 		end
+		for k, v in string.gmatch(self.SlotLabelRUIDs, "(%w+)=(%w+)") do self._T.slotIcon[k] = v end
 		self._T.scrolls = {}
 		local ss = _DataService:GetTable("SlotScrollTable")
 		if ss ~= nil then
@@ -294,6 +315,8 @@ script SlotUILogic extends Logic
 		self._T.glow = 0
 		self._T.potMsg = ""
 		self:SetGlowAlpha(0)
+		self._T.pop = nil
+		if _CubeResultUILogic:IsOpen() then _CubeResultUILogic:Close() end
 		local root = self:Get("")
 		if isvalid(root) then root:SetEnable(false) end
 	end
@@ -383,6 +406,7 @@ script SlotUILogic extends Logic
 			local slotIcon = self:Get("/Slot_" .. id .. "/Icon")
 			if isvalid(slotIcon) then
 				slotIcon:SetEnable(item == nil)
+				if self._T.slotIcon[id] ~= nil then slotIcon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.slotIcon[id]) end
 				slotIcon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor
 			end
 			-- 선택 부위 강조: 키트 fx_select_loop 맥동
@@ -397,11 +421,10 @@ script SlotUILogic extends Logic
 			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.slotIcon[slot])
 			icon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor
 		end
-		if self._T.mode == "pot" then
-			self:RefreshPot(gear, gearAll, busy)
-			return
-		end
+		-- 장비·큐브 한 화면: 장비 정보·보유 격자 + 잠재 옵션·큐브
 		self:RefreshEquip(gear, busy)
+		self:RefreshPot(gear, gearAll, busy)
+		self:RefreshPopup()
 	end
 
 	-- ───────────────────────── [장비] 패널 (2026-12-01) ─────────────────────────
@@ -508,7 +531,9 @@ script SlotUILogic extends Logic
 		end
 		_UIButtonLogic:SetDisabled(self:Get("/Equip/BtnAuto"), busy or next(inv) == nil)
 		_UIButtonLogic:SetDisabled(self:Get("/Equip/BtnFuse"), busy)
-		self:SetText("/Msg", self._T.msg or "")
+		local msg = self._T.potMsg or ""
+		if msg == "" then msg = self._T.msg or "" end
+		self:SetText("/Msg", msg)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -694,6 +719,14 @@ script SlotUILogic extends Logic
 			end
 			self:Refresh()
 		end
+		-- 결과 창이 열려 있으면 잠재·대기·큐브 값이 늦게 도착해도 다시 그린다
+		if _CubeResultUILogic:IsOpen() then
+			local potSig = gear.GearData .. "|" .. gear.PendData .. "|" .. gear.CubeData
+			if potSig ~= self._T.potSig then
+				self._T.potSig = potSig
+				self:RefreshPopup()
+			end
+		end
 		-- 보유·장착이 바뀌면(뽑기·합성·불러오기 완료 등) 다시 그린다
 		local walletSig = gear.InvData .. "|" .. gear.EquipData
 		if walletSig ~= self._T.walletSig then
@@ -701,7 +734,7 @@ script SlotUILogic extends Logic
 			self:Refresh()
 		end
 		-- 다이아가 바뀌면(다른 화면에서 사용 등) 구매 버튼 상태를 다시 그린다
-		if self._T.mode == "pot" then
+		do
 			local roster = _UserService.LocalPlayer:GetComponent("script.PlayerRoster")
 			if roster ~= nil and roster.Diamonds ~= self._T.lastDia then
 				self._T.lastDia = roster.Diamonds
@@ -713,7 +746,7 @@ script SlotUILogic extends Logic
 			self._T.potMsgTimer = self._T.potMsgTimer - delta
 			if self._T.potMsgTimer <= 0 then
 				self._T.potMsg = ""
-				if self._T.mode == "pot" then self:Refresh() end
+				self:Refresh()
 			end
 		end
 		if self._T.glow > 0 then
@@ -759,23 +792,16 @@ script SlotUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void ApplyMode()
 		-- 모드별로 보이는 위젯을 켜고 끈다: [장비] = Equip 묶음·메시지, [잠재능력] = Pot 묶음·큐브 사용 버튼.
-		local pot = self._T.mode == "pot"
-		local equip = self:Get("/Equip")
-		if isvalid(equip) then equip:SetEnable(not pot) end
-		local msgE = self:Get("/Msg")
-		if isvalid(msgE) then msgE:SetEnable(not pot) end
-		local potRoot = self:Get("/Pot")
-		if isvalid(potRoot) then potRoot:SetEnable(pot) end
-		local upgrade = self:Get("/Upgrade")
-		if isvalid(upgrade) then
-			upgrade:SetEnable(pot)
-			if pot then upgrade.TextGUIRendererComponent.Text = "큐브 사용" end
+		-- 장비·큐브 통합 화면: 장비 묶음·잠재 묶음·메시지를 모두 켜고, 예전 모드 탭·대기 결과 위젯은 끈다.
+		for _, rel in ipairs({ "/Equip", "/Msg", "/Pot" }) do
+			local e = self:Get(rel)
+			if isvalid(e) then e:SetEnable(true) end
+		end
+		for _, rel in ipairs({ "/Upgrade", "/ModeScroll", "/ModePot", "/ModeJoin", "/Div1", "/Pot/After", "/Pot/Keep", "/Pot/Take", "/Pot/Grade", "/Pot/Msg", "/Pot/Dia", "/Pot/Rate" }) do
+			local e = self:Get(rel)
+			if isvalid(e) then e:SetEnable(false) end
 		end
 		self._T.gridSig = ""
-		if not pot then
-			self._T.glow = 0
-			self:SetGlowAlpha(0)
-		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -912,7 +938,7 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshPot(Component gear, table gearAll, boolean busy)
-		-- 잠재능력 모드 화면: 등급, 현재 3줄, 대기 결과 비교, 큐브 카드, 확률·천장, 사용·구매·선택 버튼.
+		-- 잠재 옵션 카드(등급·확률·3줄·줄 잠금) + 큐브 카드 + 구매 + 큐브 사용. 결과는 큐브 결과 창(CubeResultUI)에서 본다.
 		local slot = self._T.slot
 		local slotNo = self._T.slotNo
 		local cell = (gearAll[slotNo] or {})[slot] or { lv = 0, bonus = 0, grade = 1, cnt = 0, lines = {} }
@@ -920,6 +946,7 @@ script SlotUILogic extends Logic
 		local pend = gear:ParsePend(gear.PendData)[key]
 		local have = gear:ParseCubes(gear.CubeData)
 		local cubes = gear:CubeList()
+		local potOpen = _UnlockRules:IsOpenLocal("Cube")
 		self._T.cubeKinds = {}
 		local selValid = false
 		for i, c in ipairs(cubes) do
@@ -931,72 +958,47 @@ script SlotUILogic extends Logic
 		if not selValid and #self._T.cubeKinds > 0 then self._T.cube = self._T.cubeKinds[1] end
 		local info = gear:CubeInfo(self._T.cube)
 		local gi = gear:GradeInfo(cell.grade)
-		local pendInfo = nil
-		if pend ~= nil then pendInfo = gear:CubeInfo(pend.kind) end
-		-- 등급
-		-- 장비 단계 보너스: 잠재 줄 값 × (1 + 0.025 × (단계 − 1))
+		-- 제목: 잠재능력 등급 (+장비 단계 보너스). 해금 전이면 해금 문구
 		local eqTier = gear:EquippedTier(slotNo, slot)
 		local bonusPct = (gear:PotMul(eqTier) - 1) * 100
-		local gradeText = "잠재능력  " .. self:GradeTag(gear, cell.grade)
-		if bonusPct > 0 then gradeText = gradeText .. "  <size=22><color=#347F24>+" .. gear:NumStr(bonusPct) .. "%</color></size>" end
-		self:SetText("/Pot/Grade", gradeText)
+		local title = "잠재능력  " .. self:GradeTag(gear, cell.grade)
+		if bonusPct > 0 then title = title .. "  <color=#347F24>+" .. gear:NumStr(bonusPct) .. "%</color>" end
+		if not potOpen then title = "잠재능력  <color=#A7AEB6>" .. _UnlockRules:LockText("Cube") .. "</color>" end
+		self:SetText("/Pot/Before/Title", title)
 		-- 확률·천장
 		local rate = ""
-		if info ~= nil then
-			if info.lock > 0 then
-				rate = "첫 줄 잠금 · 등급 상승 없음"
-			elseif info.up == "None" then
+		if info ~= nil and potOpen then
+			if info.lock > 0 or info.up == "None" then
 				rate = "등급 상승 없음"
 			elseif gear:GradeInfo(cell.grade + 1) == nil or gi == nil then
 				rate = "최고 등급"
 			else
 				local chance = gi.up[info.up] or 0
-				local nextName = self:GradeName(gear, cell.grade + 1)
-				rate = nextName .. " 상승 " .. gear:NumStr(chance) .. "%"
+				rate = self:GradeName(gear, cell.grade + 1) .. " " .. gear:NumStr(chance) .. "%"
 				if gi.ceil > 0 and info.ceilPt > 0 then
 					if cell.cnt + info.ceilPt >= gi.ceil then
-						rate = "<color=#347F24>다음 큐브 등급 상승 확정</color> · 천장 " .. tostring(cell.cnt) .. " / " .. self:Num(gi.ceil) .. "점"
+						rate = "<color=#347F24>다음 상승 확정</color> · 천장 " .. tostring(cell.cnt) .. "/" .. self:Num(gi.ceil)
 					else
-						rate = rate .. " · 천장 " .. tostring(cell.cnt) .. " / " .. self:Num(gi.ceil) .. "점"
+						rate = rate .. " · 천장 " .. tostring(cell.cnt) .. "/" .. self:Num(gi.ceil)
 					end
 				end
 			end
 		end
-		self:SetText("/Pot/Rate", rate)
-		-- 현재 옵션 (대기 결과가 없으면 넓게)
-		local lockNow = false
-		if pend ~= nil then
-			lockNow = pendInfo ~= nil and pendInfo.lock > 0
-		else
-			lockNow = info ~= nil and info.lock > 0
-		end
-		local beforeCard = self:Get("/Pot/Before")
-		if isvalid(beforeCard) then
-			if pend ~= nil then
-				beforeCard.UITransformComponent.anchoredPosition = Vector2(80.22857143, -161.29411765)
-				beforeCard.UITransformComponent.RectSize = Vector2(537.6, 130)
-			else
-				beforeCard.UITransformComponent.anchoredPosition = Vector2(360, -161.29411765)
-				beforeCard.UITransformComponent.RectSize = Vector2(1097.14285714, 130)
-			end
-		end
-		self:SetText("/Pot/Before/Title", "현재 옵션")
+		self:SetText("/Pot/Before/Rate", rate)
+		-- 현재 옵션 3줄 + 줄 잠금 (잠금 큐브를 골랐을 때만 자물쇠, 고른 줄만 진하게)
+		local lockable = info ~= nil and info.lock > 0 and pend == nil and potOpen
+		self._T.lockLine = math.max(1, math.min(3, self._T.lockLine or 1))
 		for i = 1, 3 do
-			self:SetText("/Pot/Before/Line" .. tostring(i), self:LineText(gear, slot, cell.lines[i], i == 1 and lockNow))
+			self:SetText("/Pot/Before/Line" .. tostring(i), self:LineText(gear, slot, cell.lines[i], false))
 			self:SetLineDot("/Pot/Before/Line" .. tostring(i), cell.lines[i])
-		end
-		-- 새 옵션 (블랙·플래티넘 대기 결과)
-		local afterCard = self:Get("/Pot/After")
-		if isvalid(afterCard) then afterCard:SetEnable(pend ~= nil) end
-		if pend ~= nil then
-			local title = "새 옵션"
-			if pendInfo ~= nil then title = title .. " · " .. pendInfo.name end
-			if pend.grade ~= cell.grade then title = title .. " · " .. self:GradeTag(gear, pend.grade) .. " <color=#347F24>상승</color>" end
-			self:SetText("/Pot/After/Title", title)
-			local cand = pend.cands[1] or {}
-			for i = 1, 3 do
-				self:SetText("/Pot/After/Line" .. tostring(i), self:LineText(gear, slot, cand[i], i == 1 and lockNow))
-				self:SetLineDot("/Pot/After/Line" .. tostring(i), cand[i])
+			local lk = self:Get("/Pot/Before/Lock" .. tostring(i))
+			if isvalid(lk) then
+				lk:SetEnable(lockable and cell.lines[i] ~= nil)
+				local on = i == self._T.lockLine
+				local a = 0.28
+				if on then a = 1 end
+				lk.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
+				lk.ButtonComponent.Enable = not busy
 			end
 		end
 		-- 큐브 카드
@@ -1010,12 +1012,12 @@ script SlotUILogic extends Logic
 					local icon = self:Get("/Pot/Cube" .. tostring(i) .. "/Icon")
 					if isvalid(icon) and c.icon ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(c.icon) end
 					self:SetText("/Pot/Cube" .. tostring(i) .. "/Name", c.name)
-					local countText = "보유 " .. tostring(n) .. "개"
+					local countText = tostring(n) .. "개"
 					if n <= 0 then countText = "<color=#D94545>" .. countText .. "</color>" end
 					self:SetText("/Pot/Cube" .. tostring(i) .. "/Count", countText)
 					local selected = c.kind == self._T.cube
 					_UIButtonLogic:SetSelected(btn, selected)
-					_UIButtonLogic:SetDisabled(btn, busy)
+					_UIButtonLogic:SetDisabled(btn, busy or not potOpen)
 					local nameText = self:Get("/Pot/Cube" .. tostring(i) .. "/Name")
 					if isvalid(nameText) then
 						if selected then nameText.TextGUIRendererComponent.FontColor = self.SelectedTextColor else nameText.TextGUIRendererComponent.FontColor = self.NormalTextColor end
@@ -1023,7 +1025,7 @@ script SlotUILogic extends Logic
 				end
 			end
 		end
-		-- 구매 (무료 큐브는 숨김, 다이아 부족이면 비활성)
+		-- 구매 (가격 0이면 숨김, 재화 부족이면 비활성)
 		local dia = 0
 		local player = _UserService.LocalPlayer
 		if isvalid(player) then
@@ -1033,16 +1035,13 @@ script SlotUILogic extends Logic
 		local price = 0
 		if info ~= nil then price = info.price end
 		local buy = self:Get("/Pot/Buy")
-		local diaText = self:Get("/Pot/Dia")
 		if isvalid(buy) then
 			buy:SetEnable(price > 0)
 			if price > 0 then
-				-- 버튼 위쪽 아이콘(다이아)이 재화를 알려 주므로 숫자만
 				buy.TextGUIRendererComponent.Text = self:Comma(price)
-				_UIButtonLogic:SetDisabled(buy, busy or dia < price)
+				_UIButtonLogic:SetDisabled(buy, busy or dia < price or not potOpen)
 			end
 		end
-		-- 금색 메소 구매 버튼 (가격 0이면 숨김). 보유 다이아 글자는 버튼 상태로 대신해 끈다
 		local goldPrice = 0
 		if info ~= nil then goldPrice = gear:CubeGoldPrice(info.kind) end
 		local buyGold = self:Get("/Pot/BuyGold")
@@ -1050,89 +1049,158 @@ script SlotUILogic extends Logic
 			buyGold:SetEnable(goldPrice > 0)
 			if goldPrice > 0 then
 				buyGold.TextGUIRendererComponent.Text = self:Comma(goldPrice)
-				_UIButtonLogic:SetDisabled(buyGold, busy or gear.GoldMeso < goldPrice)
+				_UIButtonLogic:SetDisabled(buyGold, busy or gear.GoldMeso < goldPrice or not potOpen)
 			end
 		end
-		if isvalid(diaText) then
-			diaText:SetEnable(false)
-			local dc = "#5C6675"
-			if dia < price then dc = "#D94545" end
-			diaText.TextGUIRendererComponent.Text = "보유 다이아 <color=" .. dc .. ">" .. tostring(dia) .. "</color>"
-		end
-		-- 사용 / 선택 버튼
+		-- 큐브 사용 (대기 결과가 있으면 [새 옵션] = 결과 창 다시 열기)
 		local count = 0
 		if info ~= nil then count = have[info.kind] or 0 end
-		local upgrade = self:Get("/Upgrade")
-		if isvalid(upgrade) then
-			upgrade:SetEnable(pend == nil)
-			_UIButtonLogic:SetDisabled(upgrade, busy or pend ~= nil or count < 1)
+		local use = self:Get("/Pot/CubeUse")
+		if isvalid(use) then
+			local label = "큐브 사용"
+			if pend ~= nil then label = "새 옵션" end
+			for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+				local t = self:Get("/Pot/CubeUse" .. q)
+				if isvalid(t) then t.TextGUIRendererComponent.Text = label end
+			end
+			_UIButtonLogic:SetDisabled(use, busy or not potOpen or (pend == nil and count < 1))
 		end
-		local keep = self:Get("/Pot/Keep")
-		local take = self:Get("/Pot/Take")
-		if isvalid(keep) then
-			keep:SetEnable(pend ~= nil)
-			_UIButtonLogic:SetDisabled(keep, busy)
+		if self._T.potMsg == "" and potOpen and pend == nil and count < 1 then
+			self:SetText("/Msg", "<color=#D94545>큐브가 부족합니다</color>")
 		end
-		if isvalid(take) then
-			take:SetEnable(pend ~= nil)
-			_UIButtonLogic:SetDisabled(take, busy)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table CopyLines(table lines)
+		local out = {}
+		for i, l in ipairs(lines or {}) do out[i] = { id = l.id, g = l.g } end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshPopup()
+		-- 큐브 결과 창 내용: 대기 큐브 = 현재 → 대기 결과, 즉시 큐브 = 사용 직전 → 지금.
+		local pop = self._T.pop
+		if pop == nil or not _CubeResultUILogic:IsOpen() then return end
+		local gear = self:GetGear()
+		if gear == nil then return end
+		local cell = (gear:ParseGear(gear.GearData)[pop.slotNo] or {})[pop.slot] or { grade = 1, lines = {} }
+		local pend = gear:ParsePend(gear.PendData)[tostring(pop.slotNo) .. "/" .. pop.slot]
+		local info = gear:CubeInfo(pop.kind)
+		local have = gear:ParseCubes(gear.CubeData)
+		local bG = cell.grade
+		local bL = cell.lines
+		local aG = cell.grade
+		local aL = cell.lines
+		if pend ~= nil then
+			aG = pend.grade
+			aL = pend.cands[1] or {}
+		elseif pop.snap ~= nil then
+			bG = pop.snap.grade
+			bL = pop.snap.lines
 		end
-		-- 메시지
-		local msg = self._T.potMsg or ""
-		if msg == "" then
-			if pend ~= nil then
-				msg = "새 옵션을 확인하고 선택하세요"
-			elseif count < 1 then
-				msg = "<color=#D94545>큐브가 부족합니다</color>"
+		local d = { title = "큐브", icon = "", count = have[pop.kind] or 0, pending = pend ~= nil, busy = self._T.busy > 0, lock = pop.lock or 0 }
+		if info ~= nil then
+			d.title = info.name
+			d.icon = info.icon
+		end
+		d.canAgain = d.count > 0
+		d.beforeTitle = self:GradeTag(gear, bG)
+		d.afterTitle = self:GradeTag(gear, aG)
+		if aG > bG then d.afterTitle = d.afterTitle .. "  <color=#347F24>상승</color>" end
+		d.before = {}
+		d.beforeG = {}
+		d.after = {}
+		d.afterG = {}
+		for i = 1, 3 do
+			d.before[i] = self:LineText(gear, pop.slot, bL[i], false)
+			d.after[i] = self:LineText(gear, pop.slot, aL[i], false)
+			d.beforeG[i] = 0
+			d.afterG[i] = 0
+			if bL[i] ~= nil then d.beforeG[i] = bL[i].g end
+			if aL[i] ~= nil then d.afterG[i] = aL[i].g end
+		end
+		_CubeResultUILogic:Render(d)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OpenPendingPopup()
+		-- 대기 결과(블랙·플래티넘)를 결과 창으로 다시 연다. 잠긴 줄은 이전과 같은 줄로 추정.
+		local gear = self:GetGear()
+		if gear == nil then return end
+		local slotNo = self._T.slotNo
+		local slot = self._T.slot
+		local pend = gear:ParsePend(gear.PendData)[tostring(slotNo) .. "/" .. slot]
+		if pend == nil then return end
+		local lock = 0
+		local info = gear:CubeInfo(pend.kind)
+		if info ~= nil and info.lock > 0 then
+			local cur = self:CellOf(gear, slotNo, slot).lines or {}
+			local cand = pend.cands[1] or {}
+			for i = 1, 3 do
+				if lock == 0 and cur[i] ~= nil and cand[i] ~= nil and cur[i].id == cand[i].id and cur[i].g == cand[i].g then lock = i end
 			end
 		end
-		self:SetText("/Pot/Msg", msg)
-		-- 오른쪽 위 정보: 칸·부위, 주문서 단계, 그 칸 잠재능력 합계
-		local who = self._T.partyNames[slotNo] or ""
-		local head = who
-		if head == "" then head = tostring(slotNo) end
-		local text = head .. " · " .. (self._T.slotName[slot] or "")
-		if eqTier > 0 then
-			text = text .. " · 장비 " .. tostring(eqTier) .. "단계\n"
-		else
-			text = text .. " · <color=#A7AEB6>장비 없음</color>\n"
+		self._T.pop = { kind = pend.kind, slotNo = slotNo, slot = slot, lock = lock, snap = nil }
+		_CubeResultUILogic:Open()
+		self:RefreshPopup()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupAgain()
+		-- 결과 창 [다시]: 같은 큐브로 한 번 더 (즉시 큐브).
+		local pop = self._T.pop
+		if pop == nil then return end
+		self._T.cube = pop.kind
+		self:UseCube()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupKeep()
+		-- 결과 창 [이전 유지] (대기 큐브).
+		self:Choose(0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupOk()
+		-- 결과 창 [새 옵션 적용](대기 결과가 있을 때) 또는 [확인](닫기).
+		local gear = self:GetGear()
+		local pop = self._T.pop
+		if gear ~= nil and pop ~= nil and gear:ParsePend(gear.PendData)[tostring(pop.slotNo) .. "/" .. pop.slot] ~= nil then
+			self:Choose(1)
+			return
 		end
-		local sum = gear:PotSum(gear.GearData, slotNo)
-		local parts = {}
-		for _, id in ipairs(self._T.potOrder) do
-			local v = sum[id]
-			if v ~= nil and v ~= 0 then
-				local label = self._T.potLabel[id] or id
-				local a, b = string.find(label, "{v}", 1, true)
-				if a ~= nil then label = string.sub(label, 1, a - 1) .. _EquipUILogic:Num(v) .. string.sub(label, b + 1) end
-				table.insert(parts, label)
-			end
-		end
-		if #parts == 0 then
-			text = text .. "잠재능력 합계: 없음"
-		else
-			text = text .. "잠재능력 합계: " .. table.concat(parts, " · ")
-		end
-		self:SetText("/Info", text)
+		_CubeResultUILogic:Close()
+		self._T.pop = nil
+		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
 	method void UseCube()
-		-- 고른 큐브 사용: 결과가 돌아올 때까지 칸·부위·모드·버튼을 막는다.
+		-- 고른 큐브 사용: 사용 직전 옵션을 기억하고 요청. 잠금 큐브면 고른 줄 번호를 같이 보낸다.
 		local gear = self:GetGear()
 		if gear == nil or not gear.GearLoaded or self._T.busy > 0 then return end
 		local slotNo = self._T.slotNo
 		local slot = self._T.slot
 		if gear:ParsePend(gear.PendData)[tostring(slotNo) .. "/" .. slot] ~= nil then return end
 		if (gear:ParseCubes(gear.CubeData)[self._T.cube] or 0) < 1 then return end
+		local info = gear:CubeInfo(self._T.cube)
+		if info == nil then return end
 		local c = self:CellOf(gear, slotNo, slot)
+		local lock = 0
+		if info.lock > 0 then lock = self._T.lockLine or 1 end
 		self._T.reqGrade = c.grade or 1
+		self._T.pop = { kind = self._T.cube, slotNo = slotNo, slot = slot, lock = lock, snap = { grade = c.grade or 1, lines = self:CopyLines(c.lines) } }
 		self._T.busy = self.BusyTimeout
 		self._T.potMsg = ""
 		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
-		gear:RequestCube(slotNo, slot, self._T.cube)
+		if lock > 0 then
+			gear:RequestCubeLock(slotNo, slot, self._T.cube, lock)
+		else
+			gear:RequestCube(slotNo, slot, self._T.cube)
+		end
 		self:Refresh()
-		log("[VRF] slot ui cube s" .. tostring(slotNo) .. " " .. slot .. " kind=" .. self._T.cube)
+		log("[VRF] slot ui cube s" .. tostring(slotNo) .. " " .. slot .. " kind=" .. self._T.cube .. " lock=" .. tostring(lock))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1184,22 +1252,23 @@ script SlotUILogic extends Logic
 		-- 서버 결과 → 한국어 메시지와 등급 상승 강조.
 		local f = gear:Split(result, ":")
 		if code == "ok" then
-			if f[1] == "cube" then
+			if f[1] == "cube" or f[1] == "pend" then
+				-- 결과 창을 열어 이전 → 바뀐 옵션을 보여 준다. 등급 상승이면 등급별 원작 공개 연출.
 				local grade = math.floor(tonumber(f[5]) or 1)
+				if self._T.pop == nil then self._T.pop = { kind = f[2] or "R", slotNo = self._T.slotNo, slot = self._T.slot, lock = 0, snap = nil } end
+				self._T.pop.lock = math.floor(tonumber(f[7]) or (self._T.pop.lock or 0))
+				self._T.busy = 0
+				self._T.potSig = ""
+				_CubeResultUILogic:Open()
+				self:RefreshPopup()
 				if f[6] == "1" then
-					local name = self:GradeName(gear, grade)
-					self:SetPotMsg(name .. self:Josa(name) .. " 등급 상승!", "#347F24")
-					self:StartGlow(gear, grade)
-				else
-					self:SetPotMsg("옵션이 바뀌었습니다", "")
-				end
-			elseif f[1] == "pend" then
-				if f[6] == "1" then
-					self:SetPotMsg("등급 상승 결과! 새 옵션을 확인하고 선택하세요", "#347F24")
-				else
-					self:SetPotMsg("새 옵션을 확인하고 선택하세요", "")
+					local keys = { [2] = "fx_reveal_epic", [3] = "fx_reveal_unique", [4] = "fx_reveal_legendary" }
+					_CubeResultUILogic:PlayUp(keys[grade] or "fx_success")
+					if f[1] == "cube" then self:StartGlow(gear, grade) end
 				end
 			elseif f[1] == "choose" then
+				_CubeResultUILogic:Close()
+				self._T.pop = nil
 				local grade = math.floor(tonumber(f[6]) or 1)
 				if f[5] == "0" then
 					self:SetPotMsg("이전 옵션을 유지했습니다", "")

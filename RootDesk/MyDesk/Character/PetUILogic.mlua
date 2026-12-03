@@ -38,6 +38,11 @@ script PetUILogic extends Logic
 		self:Bind("DetailBg/Equip", function() self:OnEquip() end)
 		self:Bind("GachaBg/Draw1", function() self:OnDraw(1) end)
 		self:Bind("GachaBg/Draw10", function() self:OnDraw(10) end)
+		-- 2026-12-03: 펫 뽑기는 뽑기 화면 [펫] 탭으로 이동 → 바로가기
+		self:Bind("GachaBg/GoGacha", function()
+			_MainNavUILogic:SelectTab(4)
+			_EquipGachaUILogic:SetTab(2)
+		end)
 		self:Bind("GachaBg/Buy1", function() self:OnBuy(1) end)
 		self:Bind("GachaBg/Buy10", function() self:OnBuy(10) end)
 		self:Bind("GachaBg/Rates", function() self:ShowRateTip() end)
@@ -136,6 +141,7 @@ script PetUILogic extends Logic
 				if p == nil then
 					cell:SetEnable(false)
 				else
+					if not cell.Enable then cell:SetEnable(true) end
 					self:SetIcon(self:Find(self:CellPath(i) .. "/Icon"), p, Color(1, 1, 1, 1), 60)
 					self:SetColor(self:CellPath(i) .. "/Grade", self:GradeColor(p.grade))
 				end
@@ -143,6 +149,7 @@ script PetUILogic extends Logic
 		end
 		for g = 1, 5 do self:SetColor("ListBg/Row" .. tostring(g) .. "/Chip/Bar", self:GradeColor(g)) end
 		self._T.ready = true
+		self._T.listN = #list
 		log("[VRF] pet ui setup cells=" .. tostring(#list))
 		return true
 	end
@@ -608,11 +615,11 @@ script PetUILogic extends Logic
 			local eqSlot = equipped[p.id]
 			local btn = self:Find("DetailBg/Equip")
 			if not has then
-				self:SetText("DetailBg/EqState", "보유하면 장착할 수 있습니다")
+				self:SetText("DetailBg/EqState", "")
 			elseif eqSlot ~= nil then
 				self:SetText("DetailBg/EqState", "현재 " .. eqSlot .. "번 칸에 장착 중")
 			else
-				self:SetText("DetailBg/EqState", "미장착 · 왼쪽 위 칸으로 위치 선택")
+				self:SetText("DetailBg/EqState", "미장착")
 			end
 			if eqSlot ~= nil then
 				self:SetText("DetailBg/Equip", eqSlot .. "번 칸 해제")
@@ -656,7 +663,7 @@ script PetUILogic extends Logic
 		local nextNeed = 0
 		if slots < 3 then nextNeed = need[slots + 1] end
 		if nextNeed > 0 then
-			self:SetText("SlotBg/TotalLv", "펫 총레벨\n" .. tostring(totalLv) .. " / " .. tostring(nextNeed) .. "\n(다음 칸 해금)")
+			self:SetText("SlotBg/TotalLv", "펫 총레벨\n" .. tostring(totalLv) .. " / " .. tostring(nextNeed))
 		else
 			self:SetText("SlotBg/TotalLv", "펫 총레벨\n" .. tostring(totalLv) .. "\n장착 칸 모두 해금")
 		end
@@ -675,11 +682,11 @@ script PetUILogic extends Logic
 			self:SetText("GachaBg/ExpT", tostring(pet.PetGachaExp) .. " / " .. tostring(needDraw))
 			if isvalid(fill) then fill.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, pet.PetGachaExp / needDraw)) end
 		end
-		if info ~= nil then self:SetText("GachaBg/Rates/Text", "등급 확률  " .. self:RateLine(info.rates) .. "   (눌러서 레벨별 확률 보기)") end
+		if info ~= nil then self:SetText("GachaBg/Rates/Text", self:RateLine(info.rates)) end
 		local tickets = pet.PetTickets
 		local dia = self:Diamonds()
-		self:SetText("GachaBg/Tickets", "뽑기권 " .. tostring(tickets) .. "장")
-		self:SetText("GachaBg/Dia", "다이아 " .. tostring(dia))
+		self:SetText("GachaBg/Tickets", tostring(tickets) .. "장")
+		self:SetText("GachaBg/Dia", self:Comma(dia))
 		local p1 = self:Price(pet, 1)
 		local p10 = self:Price(pet, 10)
 		self:SetText("GachaBg/Buy1", "1장 구매 · " .. tostring(p1))
@@ -699,6 +706,11 @@ script PetUILogic extends Logic
 		if not self._T.open then return end
 		local pet = self:GetPet()
 		if pet == nil then return end
+		-- 표를 덜 읽은 채 칸을 배정했으면(첫 프레임 경합) 목록 수가 바뀔 때 다시 배정한다.
+		if self._T.ready and #pet:PetList() ~= (self._T.listN or 0) then
+			self._T.ready = false
+			self._T.key = nil
+		end
 		if not self._T.ready and not self:Setup() then return end
 		if self._T.busy then
 			if pet.PetSeq > (self._T.busySeq or 0) then
@@ -720,6 +732,19 @@ script PetUILogic extends Logic
 			self._T.key = key
 			self:Refresh(pet)
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(any n)
+		-- 천 단위 쉼표 (아직 값이 없으면 0).
+		local s = tostring(math.floor(tonumber(n) or 0))
+		local out = s
+		while true do
+			local k
+			out, k = string.gsub(out, "^(-?%d+)(%d%d%d)", "%1,%2")
+			if k == 0 then break end
+		end
+		return out
 	end
 
 end
