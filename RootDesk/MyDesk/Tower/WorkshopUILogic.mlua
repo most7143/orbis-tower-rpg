@@ -6,10 +6,9 @@ script WorkshopUILogic extends Logic
 	-- 천장: 유니크 이상 없이 N번째 뽑기는 유니크 이상 확정 (서버 GachaPityMax).
 	-- 같은 등급 2·3개 = 세트(에픽 보스 장신구 / 유니크 여명 / 레전더리 칠흑). 일반은 세트 없음.
 	property string RootPath = "/ui/WorkshopUI"
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
-	property number SfxCardVol = 0.35
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
-	property number SfxPickVol = 0.6
+	-- 효과음 = _UISoundLogic 소리 키(2026-12-06): 카드 등장 card_appear, 세트 단계 상승 success, 공개는 등급별 reveal_rare/unique/legend
+	property string SfxCard = "card_appear"
+	property string SfxSet = "success"
 	property string ArrowUpRUID = "dd50b5a9e06c4bf38debab367b1cfb4a"
 	property string ArrowDownRUID = "48cae1d8ccc34c78baf660b3670cc70b"
 	property string StarFull = "e3ee1e458fa84c54b1d8efb534e3fb9e"
@@ -54,6 +53,11 @@ script WorkshopUILogic extends Logic
 		self:Bind("Win/Shop/Discard", function() self:Call("discard") end)
 		self:Bind("Win/Detail/Leave", function() self:Call("leave") end)
 		self._T.shown = nil
+		-- 시작할 때는 연출 없이 바로 숨긴다
+		for _, n in ipairs({ "Dim", "Win" }) do
+			local e0 = self:Find(n)
+			if isvalid(e0) then e0:SetEnable(false) end
+		end
 		self:Show(false)
 		log("[VRF] WorkshopUILogic begin items=" .. tostring(t ~= nil and t:GetRowCount() or 0))
 	end
@@ -123,9 +127,17 @@ script WorkshopUILogic extends Logic
 		-- 화면 켜기/끄기 (흐림 배경 + 창).
 		if self._T.shown == on then return end
 		self._T.shown = on
-		for _, n in ipairs({ "Dim", "Win" }) do
-			local e = self:Find(n)
-			if isvalid(e) then e:SetEnable(on) end
+		local dim = self:Find("Dim")
+		local win = self:Find("Win")
+		if on then
+			if isvalid(dim) then dim:SetEnable(true) end
+			if isvalid(win) then win:SetEnable(true) end
+		else
+			-- 닫힘 연출: 창은 위로 사라지고, 끝나면(다시 열리지 않았을 때) 어둡게 판도 끈다
+			_MainPanelLogic:PopupClose(win, function()
+				if not self._T.shown and isvalid(dim) then dim:SetEnable(false) end
+			end)
+			if not isvalid(win) and isvalid(dim) then dim:SetEnable(false) end
 		end
 		self:ShowNpcLabels(not on)
 		if on then
@@ -181,7 +193,7 @@ script WorkshopUILogic extends Logic
 		table.insert(lines, self:FillValue(d.label, base))
 		for _, s in ipairs(it.subs or {}) do
 			local label = self._T.subLabels[s[1]] or s[1]
-			table.insert(lines, "<color=#347F24>+ " .. self:FillValue(label, s[2]) .. "</color>")
+			table.insert(lines, "<color=#9BF07A>+ " .. self:FillValue(label, s[2]) .. "</color>")
 		end
 		return table.concat(lines, "\n")
 	end
@@ -235,11 +247,15 @@ script WorkshopUILogic extends Logic
 		local d = self._T.defs[it.id]
 		if d == nil then return end
 		e:SetEnable(true)
-		local ruid = d.icon
-		if d.avatar then ruid = "thumbnail://" .. ruid end
+		-- 공용 아이콘 함수(피벗 보정 포함). 귀고리(아바타 아이템)는 썸네일 문자열로 넣는다
 		local t = self:Tier(it)
-		if t ~= nil then ruid = t.icon end
-		sprite.ImageRUID = DataRef(ruid)
+		if t ~= nil then
+			_IconLogic:Set(e, t.icon)
+		elseif d.avatar then
+			_IconLogic:SetThumb(e, d.icon)
+		else
+			_IconLogic:Set(e, d.icon)
+		end
 		sprite.Color = Color(1, 1, 1, 1)
 	end
 
@@ -313,7 +329,7 @@ script WorkshopUILogic extends Logic
 			for g, n in pairs(counts) do
 				if n >= 2 and n > (prev[g] or 0) then
 					_MainPanelLogic:UiFx(self:Find("Win/Gear/Sets/Set" .. tostring(g) .. "/FxSet"), "fx_get")
-					_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
+					_UISoundLogic:Play(self.SfxSet)
 					log("[VRF] workshop set up grade=" .. tostring(g) .. " n=" .. tostring(n))
 				end
 			end
@@ -515,8 +531,11 @@ script WorkshopUILogic extends Logic
 				self._T.seenNo = g.pullNo
 				self:SetStage("back")
 				local card = self:Find("Win/Shop/Card/Back")
-				if isvalid(card) then card.UITransformComponent.UIScale = Vector3(0, 0, 1) end
-				_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
+				if isvalid(card) then
+					card.UITransformComponent.UIScale = Vector3(1, 1, 1)
+					_MainPanelLogic:UiRiseIn(card, 0, 30, 0.25)
+				end
+				_UISoundLogic:Play(self.SfxCard)
 				self._T.anim = { phase = "pop", t = 0, grade = g.pull.grade }
 				log("[VRF] gacha anim pop grade=" .. tostring(g.pull.grade))
 			elseif a.t >= 2.5 then
@@ -527,11 +546,8 @@ script WorkshopUILogic extends Logic
 				log("[VRF] gacha anim timeout")
 			end
 		elseif a.phase == "pop" then
-			-- 뒷면이 통통 커지며 등장 (0.25초) → 레전더리는 더 오래 뜸 들이기
+			-- 뒷면이 아래에서 올라오며 등장 (UiRiseIn 0.25초, 크기 변화 없음) → 레전더리는 더 오래 뜸 들이기
 			local back = self:Find("Win/Shop/Card/Back")
-			local p = math.min(1, a.t / 0.25)
-			local k = 1 + 0.25 * math.sin(p * math.pi)
-			if isvalid(back) then back.UITransformComponent.UIScale = Vector3(p * k, p * k, 1) end
 			local hold = 0.45
 			if a.grade >= 5 then
 				hold = 1.0
@@ -562,7 +578,8 @@ script WorkshopUILogic extends Logic
 			if p >= 1 then
 				local keys = { [3] = "fx_reveal_epic", [4] = "fx_reveal_unique", [5] = "fx_reveal_legendary" }
 				if keys[a.grade] ~= nil then _MainPanelLogic:UiFx(self:Find("Win/Shop/Card/Front/FxReveal"), keys[a.grade]) end
-				if a.grade >= 3 then _SoundService:PlaySound(self.SfxPick, self.SfxPickVol) end
+				local sfx = { [3] = "reveal_rare", [4] = "reveal_unique", [5] = "reveal_legend" }
+				if sfx[a.grade] ~= nil then _UISoundLogic:Play(sfx[a.grade]) end
 				self._T.anim = nil
 				self._T.key = nil
 				log("[VRF] gacha anim reveal grade=" .. tostring(a.grade))
@@ -594,8 +611,10 @@ script WorkshopUILogic extends Logic
 			local cam = _CameraService:GetCurrentCameraComponent()
 			if cam ~= nil then cam:ShakeCamera(0.6, 0.35) end
 		end
-		self._T.burstT = 0
-		burst:SetEnable(true)
+		-- 원형 빛 번짐(backeffect)은 사용자 금지 연출이라 켜지 않는다(2026-12-06). 등급 강조는 FxReveal 테두리 빛으로.
+		self._T.burstT = nil
+		burst:SetEnable(false)
+		log("[VRF] gacha burst skipped grade=" .. tostring(grade))
 	end
 
 	@ExecSpace("ClientOnly")

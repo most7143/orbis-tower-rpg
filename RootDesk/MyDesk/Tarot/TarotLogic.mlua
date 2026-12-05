@@ -22,7 +22,7 @@ script TarotLogic extends Logic
 	-- 보물 방(2026-12-05): 상자 열기 10프레임(output/animations/chest_open_glow) + 프레임 시간(ms), 보상 아이콘·이름
 	property string ChestFrames = "35d6753b40ab48bf93f7c734b4634de3,edc2129dec8e40d4b66b01f229e7e8ea,3dbb94192dea4a19b2ea60800e1a47a9,ef1f24aad19d464587f3c4539b825adf,c1f89dc6e6414f328aad16ab91127148,5849943f535d4433b0feceec2aec0b8d,f84d9d094a54405586250dd1131b9d35,d937666f27e54dbdbf9b6bdcb881245c,bdea221cd6a14c4780391ae85c2b3af1,09f299e5e7c54fd1adcd1925bde00a7a"
 	property string ChestFrameMs = "100,80,60,60,90,110,130,130,150,290"
-	property string TreasureIcons = "meso=02a489cccff24a139a6c3582a5871f58,bless=6e10a6189151478191ef345f7ac7fb28,gear=d5c74f1c6b00440aba4890bbb0912966,heal=1355cb37d0b94d859bc5682aade7e7fe,feather=804a3c5f7abe4ad48f6e428e112da0a5"
+	property string TreasureIcons = "meso=02a489cccff24a139a6c3582a5871f58,bless=6e10a6189151478191ef345f7ac7fb28,gear=d4c5db3c28af4aa0aeb7b9e973a120d0,heal=1355cb37d0b94d859bc5682aade7e7fe,feather=804a3c5f7abe4ad48f6e428e112da0a5"
 	property string TreasureNames = "meso=메소,bless=축복,gear=장비,heal=회복의 샘,feather=여신의 깃털"
 	property number ChestIconSize = 400
 	-- 스킬 선택 카드 (선택 카드 화면 키트): 종류별 카드 틀|선택(같은 그림)|NEW 배지|NEW 배지 x위치. 카드 틀 = 원본 characterCard/CardBackgrnd 419×576
@@ -46,10 +46,11 @@ script TarotLogic extends Logic
 	property number PickRise = 30
 	property number PickSink = 40
 	-- 사운드(원본 UI.img 계열과 비슷한 MSW 효과음): 화면 열림 / 카드 등장 / 마우스 올림 / 카드 고름
-	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
+	-- 2026-12-05 사용자 요청 "카드 선택 사운드가 이상함": 열림·카드 등장이 몬스터 기술 소리였다 → UI 종이·확인음으로 교체, 고름은 클릭음과 겹치지 않게 단독 재생
+	property string SfxOpen = "45b40b9c2f08483eb54896e958ebd975"
+	property string SfxCard = "a67355e4eb7a42f9a7578489dfc32a5f"
 	property string SfxHover = "159bf70a74634bfc8e91a29e527a4be5"
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
+	property string SfxPick = "d1dff9bc09ac4f4d8ac3d00ca946b539"
 	property number SfxOpenVol = 0.55
 	property number SfxCardVol = 0.35
 	property number SfxHoverVol = 0.4
@@ -95,6 +96,8 @@ script TarotLogic extends Logic
 	property Color BookCostLackColor = Color(0.85, 0.27, 0.27, 1)
 	-- 오토 모드: 카드 등장 연출이 끝난 뒤 고르기까지 기다리는 시간(초)
 	property number AutoPickDelay = 0.6
+	-- 카드 설명 한 줄 최대 글자 수(넘으면 띄어쓰기에서 두 줄로)
+	property integer DescLineChars = 17
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -113,7 +116,11 @@ script TarotLogic extends Logic
 		self._T.cardMode = {}
 		for i, c in ipairs(cards) do
 			local slot = i
-			self:Bind(c, function() self:OnPick(slot) end)
+			-- 카드 고름은 고름 효과음만 (공통 클릭음과 겹치면 소리가 탁해진다)
+			if isvalid(c) then
+				local h = c.Entity:ConnectEvent(ButtonClickEvent, function() self:OnPick(slot) end)
+				table.insert(self.clickHandlers, { entity = c.Entity, eventHandler = h })
+			end
 			-- 마우스를 올리면 선택 상태 카드로 교체
 			if isvalid(c) then
 				local e = c.Entity
@@ -403,6 +410,8 @@ script TarotLogic extends Logic
 				local text = js:GetCell(i, "Desc") or ""
 				local vals = { c = num("Chance"), p = num("Pct"), h = num("ProcHits"), cd = num("Cooldown"), bt = num("BuffTime"), v1 = num("V1"), v2 = num("V2"), dp = num("DotPct"), dt = num("DotTime") }
 				for key, v in pairs(vals) do text = (string.gsub(text, "{" .. key .. "}", tostring(math.floor(v)))) end
+				-- 표의 "마나 N 소비," 고정 문구는 실제 비용(직업 배율·돌파 반영)과 달라 떼어 낸다. 비용은 종류 줄에 따로 표시 (2026-12-06 밤샘)
+				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				sk.text = text
 				if self._T.jobSkills[job] == nil then self._T.jobSkills[job] = {} end
 				table.insert(self._T.jobSkills[job], sk)
@@ -548,7 +557,7 @@ script TarotLogic extends Logic
 				table.insert(lines, sk.name .. " Lv." .. tostring(lv) .. "  " .. self:SkillDesc(sk, lv))
 			end
 		end
-		if learned == 0 then table.insert(lines, "아직 배운 스킬이 없습니다 (레벨업마다 스킬 카드 1장 선택)") end
+		if learned == 0 then table.insert(lines, "배운 스킬 없음") end
 		setText("Effect", table.concat(lines, "\n"))
 	end
 
@@ -878,17 +887,17 @@ script TarotLogic extends Logic
 		local name = sub("Name")
 		if isvalid(name) then name.TextGUIRendererComponent.Text = title end
 		local d = sub("Desc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = desc end
+		if isvalid(d) then d.TextGUIRendererComponent.Text = self:WrapDesc(desc) end
 		local icon = sub("Icon")
 		if isvalid(icon) then
 			icon:SetEnable(sk.icon ~= "")
-			if sk.icon ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(sk.icon) end
+			if sk.icon ~= "" then _IconLogic:Set(icon, sk.icon) end
 		end
 		local badge = sub("Badge")
 		if isvalid(badge) then
 			badge:SetEnable(isNew)
 			if isNew then
-				badge.SpriteGUIRendererComponent.ImageRUID = DataRef(art.badge)
+				_IconLogic:Set(badge, art.badge)
 				badge.UITransformComponent.anchoredPosition = Vector2(art.badgeX, 240)
 			end
 		end
@@ -900,6 +909,33 @@ script TarotLogic extends Logic
 		local sel = sub("Sel")
 		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, false) end
 		self._T.cardMode[slot] = mode
+	end
+
+	@ExecSpace("ClientOnly")
+	method string WrapDesc(string text)
+		-- 카드 설명: 한 줄에 다 못 들어가는 길이면 가운데에 가장 가까운 띄어쓰기에서 두 줄로 나눈다 (단어 중간 줄바꿈 방지, 2026-12-06 밤샘)
+		if text == nil or string.find(text, "\n", 1, true) ~= nil then return text or "" end
+		local total = utf8.len(text) or #text
+		if total <= self.DescLineChars then return text end
+		-- "A · B" 꼴이면 가운뎃점 자리에서 나눈다 (둘째 줄이 "·"로 시작하지 않게)
+		local dot = string.find(text, " · ", 1, true)
+		if dot ~= nil then return string.sub(text, 1, dot - 1) .. "\n" .. string.sub(text, dot + string.len(" · ")) end
+		local best = nil
+		local bestScore = 999
+		local pos = 1
+		while true do
+			local a = string.find(text, " ", pos, true)
+			if a == nil then break end
+			local left = utf8.len(string.sub(text, 1, a - 1)) or (a - 1)
+			local score = math.max(left, total - left - 1)
+			if score < bestScore then
+				bestScore = score
+				best = a
+			end
+			pos = a + 1
+		end
+		if best == nil then return text end
+		return string.sub(text, 1, best - 1) .. "\n" .. string.sub(text, best + 1)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -963,7 +999,7 @@ script TarotLogic extends Logic
 		local icon = sub("Icon")
 		if isvalid(icon) then
 			local r = self:MapGet(self.TreasureIcons, kind)
-			if r ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
+			if r ~= "" then _IconLogic:Set(icon, r) end
 			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
 			icon.UITransformComponent.RectSize = Vector2(160, 160)
 		end
@@ -1038,12 +1074,12 @@ script TarotLogic extends Logic
 		local name = sub("Name")
 		if isvalid(name) then name.TextGUIRendererComponent.Text = t:GetCell(row, "Name") or id end
 		local d = sub("Desc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = desc end
+		if isvalid(d) then d.TextGUIRendererComponent.Text = self:WrapDesc(desc) end
 		local icon = sub("Icon")
 		local ruid = t:GetCell(row, "IconRUID") or ""
 		if isvalid(icon) then
 			icon:SetEnable(ruid ~= "")
-			if ruid ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+			if ruid ~= "" then _IconLogic:Set(icon, ruid) end
 		end
 		local badge = sub("Badge")
 		if isvalid(badge) then badge:SetEnable(false) end

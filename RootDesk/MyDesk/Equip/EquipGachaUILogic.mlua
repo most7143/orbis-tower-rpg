@@ -19,12 +19,7 @@ script EquipGachaUILogic extends Logic
 	property number RevealStart = 0.25
 	property number RevealInterval = 0.12
 	property number BusyTimeout = 5
-	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
-	property number SfxOpenVol = 0.55
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
-	property number SfxCardVol = 0.35
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
-	property number SfxPickVol = 0.6
+	-- 소리는 _UISoundLogic 키(gacha_start · reveal_*)로 낸다(UI-Kit-Guide "UI 소리 기준").
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -241,13 +236,10 @@ script EquipGachaUILogic extends Logic
 		local busy = self._T.busy > 0 or #self._T.queue > 0
 		local c1 = math.floor(gear:Cfg("EquipPull1Cost", 100))
 		local c10 = math.floor(gear:Cfg("EquipPull10Cost", 900))
-		self:SetText("/Equip/Result/BtnOne", "1회 뽑기 · 다이아 " .. self:Comma(c1))
-		self:SetText("/Equip/Result/BtnTen", "10회 뽑기 · 다이아 " .. self:Comma(c10))
+		_CharGachaUILogic:GxCost(self:E("/Equip/Result/BtnOne"), "1회", _CharGachaUILogic.DiaRUID, c1)
+		_CharGachaUILogic:GxCost(self:E("/Equip/Result/BtnTen"), "10회", _CharGachaUILogic.DiaRUID, c10)
 		_UIButtonLogic:SetDisabled(self:E("/Equip/Result/BtnOne"), busy or roster.Diamonds < c1 or hold + 1 > maxHold)
 		_UIButtonLogic:SetDisabled(self:E("/Equip/Result/BtnTen"), busy or roster.Diamonds < c10 or hold + 10 > maxHold)
-		local msg = self._T.msg or ""
-		if msg == "" and hold + 1 > maxHold then msg = "<color=#D94545>보유 장비가 가득 찼습니다 · 합성하세요</color>" end
-		self:SetText("/Equip/Result/Msg", msg)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -256,12 +248,13 @@ script EquipGachaUILogic extends Logic
 		local gear = self:Gear()
 		if gear == nil or self._T.busy > 0 or #self._T.queue > 0 then return end
 		self._T.busy = self.BusyTimeout
-		self._T.msg = ""
 		self:ShowEmptyCells()
 		local btn = "/Equip/Result/BtnOne"
 		if n == 10 then btn = "/Equip/Result/BtnTen" end
-		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
-		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		self._T.btn = self:E(btn)
+		local cells = {}
+		for i = 1, 10 do table.insert(cells, self:E("/Equip/Result/Cell" .. tostring(i))) end
+		_CharGachaUILogic:GxStart(self._T.btn, "gacha_start", cells)
 		gear:RequestEquipGacha(n, self._T.part)
 		self:Refresh()
 		log("[VRF] equip gacha ui draw n=" .. tostring(n) .. " part=" .. self._T.part)
@@ -269,15 +262,14 @@ script EquipGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowEmptyCells()
-		-- 뽑기 전·다시 뽑기 직전: 결과 칸 10개를 빈 칸 틀 + 은은한 물음표로 둔다.
+		-- 뽑기 전·다시 뽑기 직전: 결과 칸 10개를 빈 칸 틀 + 원본 카드 뒷면으로 둔다("?" 없음).
 		self._T.items = {}
 		for i = 1, 10 do
 			local c = self:E("/Equip/Result/Cell" .. tostring(i))
 			if isvalid(c) then
 				c:SetEnable(true)
 				_EquipUILogic:SetCell(c, nil)
-				local q = c:GetChildByName("Q")
-				if isvalid(q) then q:SetEnable(true) end
+				_CharGachaUILogic:GxBack(c)
 				local cg = c.CanvasGroupComponent
 				if isvalid(cg) then cg.GroupAlpha = 1 end
 			end
@@ -290,8 +282,8 @@ script EquipGachaUILogic extends Logic
 		self._T.busy = 0
 		local f = gear:Split(result, ":")
 		if code ~= "ok" then
-			local errs = { err_dia = "다이아가 부족합니다", err_full = "보유 장비가 가득 찼습니다 · 합성하세요", err_lobby = "로비에서만 뽑을 수 있습니다", err_locked = "아직 열리지 않았습니다" }
-			self._T.msg = "<color=#D94545>" .. (errs[code] or ("실패 " .. tostring(code))) .. "</color>"
+			local errs = { err_dia = "다이아 부족", err_full = "보유 장비 가득 참", err_lobby = "로비에서만 가능", err_locked = "아직 잠김" }
+			_CharGachaUILogic:GxFail(self._T.btn, self:E("/Equip/Result"), errs[code] or ("실패 " .. tostring(code)))
 			self:Refresh()
 			return
 		end
@@ -306,8 +298,10 @@ script EquipGachaUILogic extends Logic
 			if it ~= nil and isvalid(cell) then
 				self._T.items[i] = it
 				_EquipUILogic:SetCell(cell, it)
-				local q = cell:GetChildByName("Q")
-				if isvalid(q) then q:SetEnable(false) end
+				for _, n in ipairs({ "Q", "Back" }) do
+					local ch = cell:GetChildByName(n)
+					if isvalid(ch) and ch.Enable then ch:SetEnable(false) end
+				end
 				cell:SetEnable(true)
 				local d = self.RevealStart + (i - 1) * self.RevealInterval
 				_MainPanelLogic:UiRiseIn(cell, d, 40, 0.35)
@@ -317,7 +311,7 @@ script EquipGachaUILogic extends Logic
 		end
 		local lv0 = math.floor(tonumber(f[4]) or 1)
 		local lv1 = math.floor(tonumber(f[5]) or lv0)
-		if lv1 > lv0 then self._T.msg = "<color=#347F24>뽑기 레벨 " .. tostring(lv1) .. " 달성</color>" end
+		if lv1 > lv0 then _CharGachaUILogic:GxToast(self:E("/Equip/Result"), "뽑기 Lv." .. tostring(lv1), false) end
 		self._T.qTime = 0
 		self:Refresh()
 		log("[VRF] equip gacha ui result n=" .. tostring(#self._T.items) .. " best=" .. tostring(best) .. " lv=" .. tostring(lv0) .. "->" .. tostring(lv1))
@@ -329,15 +323,14 @@ script EquipGachaUILogic extends Logic
 		local gear = self:Gear()
 		local cell = self:E("/Equip/Result/Cell" .. tostring(i))
 		if gear == nil or not isvalid(cell) then return end
-		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
 		local g = gear:GradeOfTier(tier)
 		if g >= 2 then
 			local keys = { "", "fx_reveal_epic", "fx_reveal_unique", "fx_reveal_legendary" }
 			_MainPanelLogic:UiFx(cell:GetChildByName("FxReveal"), keys[g])
-			_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
 		else
 			_MainPanelLogic:UiFx(cell:GetChildByName("FxGet"), "fx_get")
 		end
+		_UISoundLogic:Play(_CharGachaUILogic:GxSoundKey(math.min(5, g + 1)))
 		log("[VRF] equip gacha reveal cell=" .. tostring(i) .. " tier=" .. tostring(tier) .. " grade=" .. tostring(g))
 	end
 

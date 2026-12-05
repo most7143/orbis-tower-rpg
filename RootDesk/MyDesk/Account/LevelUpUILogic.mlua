@@ -27,6 +27,9 @@ script LevelUpUILogic extends Logic
 	property string FxGetFrames = "7d72e09e5a56419e80096a6f0839b026,71f3b37e359e4bb68d78ad4a819be3e2,154f5f5e4da84959bcffc7fbde9f57a4,349b51e770524132bafb070cf7b81774"
 	property number FxGetMs = 165
 	property number FxGetDelay = 0.3
+	-- 등장·사라짐 이동 거리(px). 등장 = 아래에서 올라옴, 사라짐 = 위로 올라감 (스케일 변화 금지, 2026-12-06)
+	property number RiseInDist = 24
+	property number RiseOutDist = 16
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -36,6 +39,9 @@ script LevelUpUILogic extends Logic
 		self._T.lastSeq = nil
 		self._T.closing = -1
 		if isvalid(self.root) then self.root:SetEnable(false) end
+		self._T.band = nil
+		if isvalid(self.titleText) then self._T.band = self.titleText.Entity.Parent end
+		if isvalid(self._T.band) then self._T.bandBase = self._T.band.UITransformComponent.anchoredPosition end
 		if isvalid(self.blocker) then
 			self._T.blockHandler = self.blocker:ConnectEvent(UITouchDownEvent, function() self:OnBlockerDown() end)
 		end
@@ -100,6 +106,7 @@ script LevelUpUILogic extends Logic
 	method void OnBlockerDown()
 		-- 화면 클릭: 등장 애니메이션이 끝났으면 닫기 시작 (클릭은 판이 흡수).
 		if self._T.t < self.ClickDelay or self._T.closing >= 0 then return end
+		_UISoundLogic:PlayClick()
 		self._T.closing = 0
 		log("[VRF] levelup banner click close")
 	end
@@ -134,11 +141,16 @@ script LevelUpUILogic extends Logic
 			log("[VRF] levelup fx_get play")
 		end
 		local a = math.min(1, t / self.FadeIn)
+		-- 띠 위치: 등장 = 아래 RiseInDist 에서 감속으로 올라옴, 사라짐 = 위로 RiseOutDist 가속
+		local dy = -self.RiseInDist * (1 - a) * (1 - a)
 		if self._T.closing >= 0 then
 			self._T.closing = self._T.closing + delta
-			a = math.max(0, 1 - self._T.closing / self.FadeOut)
+			local p = math.min(1, self._T.closing / self.FadeOut)
+			a = 1 - p
+			dy = self.RiseOutDist * p * p
 		end
 		self:SetAlpha(a)
+		self:SetBandOffset(dy)
 		-- 안내 글자: 클릭 가능해지면 천천히 깜빡임
 		if isvalid(self.hintText) then
 			local h = 0
@@ -146,15 +158,11 @@ script LevelUpUILogic extends Logic
 			local c = self.hintText.FontColor
 			self.hintText.FontColor = Color(c.r, c.g, c.b, h)
 		end
-		-- 제목 살짝 튀어나오는 크기 (0.25초 동안 1.25 → 1)
-		if isvalid(self.titleText) then
-			local s = 1 + 0.25 * math.max(0, 1 - t / self.FadeIn) ^ 2
-			self.titleText.Entity.UITransformComponent.UIScale = Vector3(s, s, 1)
-		end
 		if self._T.closing >= self.FadeOut then
 			self._T.t = -1
 			self._T.closing = -1
 			if isvalid(self.root) then self.root:SetEnable(false) end
+			self:SetBandOffset(0)
 			self:StopAllFx()
 			log("[VRF] levelup banner hide")
 		end
@@ -166,6 +174,15 @@ script LevelUpUILogic extends Logic
 		if not isvalid(self.root) then return end
 		local cg = self.root.CanvasGroupComponent
 		if isvalid(cg) then cg.GroupAlpha = a end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBandOffset(number dy)
+		-- 띠(Band)를 제자리에서 dy px 옮긴다(등장·사라짐 연출).
+		local band = self._T.band
+		if not isvalid(band) or self._T.bandBase == nil then return end
+		local b = self._T.bandBase
+		band.UITransformComponent.anchoredPosition = Vector2(b.x, b.y + dy)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -211,8 +228,22 @@ script LevelUpUILogic extends Logic
 		self._T.t = 0
 		self._T.closing = -1
 		self:SetAlpha(0)
+		self:SetBandOffset(-self.RiseInDist)
+		if isvalid(self.titleText) then self.titleText.Entity.UITransformComponent.UIScale = Vector3(1, 1, 1) end
+		_UISoundLogic:Play("levelup")
 		-- 레벨업 이펙트(원본 LEVEL UP 연출) 1회
 		self:PlayFx(self.fxLevelUp, self:Frames(self.FxLevelUpFrames), self.FxLevelUpMs, false)
+		-- 보상 줄·해금 글자: 띠보다 조금 늦게 아래 20px에서 올라오며 나타남(알파 0→1, 크기 변화 없음)
+		local riseList = { self.rewards }
+		if hasUnlock then table.insert(riseList, self.unlockText.Entity) end
+		for i, e in ipairs(riseList) do
+			if isvalid(e) then
+				e.UITransformComponent.UIScale = Vector3(1, 1, 1)
+				if not isvalid(e.CanvasGroupComponent) then e:AddComponent(CanvasGroupComponent) end
+				_MainPanelLogic:UiRiseIn(e, 0.12 + (i - 1) * 0.12, 20, 0.25)
+			end
+		end
+		log("[VRF] levelup rewards rise n=" .. tostring(#riseList) .. " dist=20")
 		log("[VRF] levelup banner show lv=" .. tostring(newLv) .. " meso=" .. tostring(meso) .. " dia=" .. tostring(dia) .. " unlock=" .. unlocks)
 	end
 

@@ -17,20 +17,26 @@ script DealUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
 		self.clickHandlers = {}
-		self:Bind(self.angelBtn, function() self:OnPick("Angel") end)
-		self:Bind(self.devilBtn, function() self:OnPick("Devil") end)
-		self:Bind(self.skipBtn, function() self:OnPick("") end)
+		-- 제안 고름 = 획득 소리(reward_get), 넘기기 = 클릭음
+		self:Bind(self.angelBtn, function() self:OnPick("Angel") end, "reward_get")
+		self:Bind(self.devilBtn, function() self:OnPick("Devil") end, "reward_get")
+		self:Bind(self.skipBtn, function() self:OnPick("") end, "click")
 		self._T.shown = nil
+		-- 시작할 때는 연출 없이 바로 숨긴다
+		if isvalid(self.rootEntity) then self.rootEntity:SetEnable(false) end
+		local dim0 = self:E("ScreenDim")
+		if isvalid(dim0) then dim0:SetEnable(false) end
 		self:Show(false)
 		log("[VRF] goddess UI ready two offers target-benefit-cost")
 	end
 
 	@ExecSpace("ClientOnly")
-	method void Bind(ButtonComponent button, any fn)
+	method void Bind(ButtonComponent button, any fn, string sfx)
+		-- 버튼 클릭 연결(막힌 버튼·응답 대기 중은 무시) + 소리 키.
 		if not isvalid(button) then return end
 		local h = button.Entity:ConnectEvent(ButtonClickEvent, function()
 			if not button.Enable or self._T.awaiting then return end
-			_UISoundLogic:PlayClick()
+			if sfx == "click" or sfx == "" then _UISoundLogic:PlayClick() else _UISoundLogic:Play(sfx) end
 			fn()
 		end)
 		table.insert(self.clickHandlers, { entity = button.Entity, eventHandler = h })
@@ -55,14 +61,22 @@ script DealUILogic extends Logic
 	method void Show(boolean on)
 		if self._T.shown == on then return end
 		self._T.shown = on
-		if isvalid(self.rootEntity) then self.rootEntity:SetEnable(on) end
 		local dim = self:E("ScreenDim")
-		if isvalid(dim) then dim:SetEnable(on) end
+		if on then
+			if isvalid(self.rootEntity) then self.rootEntity:SetEnable(true) end
+			if isvalid(dim) then dim:SetEnable(true) end
+		else
+			-- 닫힘 연출: 창은 위로 사라지고, 끝나면(다시 열리지 않았을 때) 어둡게 판도 끈다
+			_MainPanelLogic:PopupClose(self.rootEntity, function()
+				if not self._T.shown and isvalid(dim) then dim:SetEnable(false) end
+			end)
+			if not isvalid(self.rootEntity) and isvalid(dim) then dim:SetEnable(false) end
+		end
 		if not on then self._T.seq = nil self._T.awaiting = false end
 		if on then
-			-- 키트 연출: 팝업 열림 + 중요 결과(보스 보상 제안) fx_burst
+			-- 키트 연출: 팝업 열림(아래에서 위로 + 페이드)만. 원형 번짐(fx_burst)은 사용자 확정 12-06으로 삭제
 			_MainPanelLogic:PopupOpen(self.rootEntity)
-			_MainPanelLogic:UiFx(self:E("Deal/FxBurst"), "fx_burst")
+			log("[VRF] deal open PopupOpen no fx_burst rise-in")
 		end
 	end
 
@@ -99,7 +113,8 @@ script DealUILogic extends Logic
 			local badTime = ""
 			if offer ~= nil then
 				self:SetText(p .. "/Name", offer.name)
-				self:SetText(p .. "/Target", offer.scope .. " · " .. offer.targetLabel)
+				-- 전체 대상은 "파티 전체"만(“전체 적용 · 파티 전체” 중복 제거, 2026-12-06 밤샘)
+				self:SetText(p .. "/Target", (offer.target or 0) == 0 and offer.targetLabel or (offer.scope .. " · " .. offer.targetLabel))
 				for _, effect in ipairs(offer.effects or {}) do
 					if effect.bad then bad = string.gsub(effect.text, "최대 체력의 ", "최대 체력 ") badTime = effect.duration
 					else good = string.gsub(effect.text, "최대 체력의 ", "최대 체력 ") goodTime = effect.duration end

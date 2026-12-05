@@ -114,6 +114,9 @@ script HeroSkillUILogic extends Logic
 		self._T.selected = 1
 		self._T.pickSlot = 0
 		self._T.msg = ""
+		self._T.tips = {}
+		self:InitTextTip("Info/SynthInfo")
+		self:InitTextTip("Info/Category")
 		self._T.open = true
 		self:SetOpen(false)
 		log("[VRF] HeroSkillUILogic iconPivot=UIRectCenter lightSlots=true previewBrightness=0.70")
@@ -129,10 +132,35 @@ script HeroSkillUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void InitTextTip(string name)
+		-- 화면 글자는 핵심어만 두고, 글자를 누르면 설명 툴팁을 띄운다 (누름 받기는 런타임에 붙인다).
+		local e = self:Get(name)
+		if not isvalid(e) then return end
+		if not isvalid(e.UITouchReceiveComponent) then e:AddComponent("UITouchReceiveComponent") end
+		if e.SpriteGUIRendererComponent ~= nil then e.SpriteGUIRendererComponent.RaycastTarget = true end
+		local show = function()
+			local tip = self._T.tips[name]
+			if tip == nil or tip.body == "" then return end
+			_UISoundLogic:PlayClick()
+			_TooltipLogic:ShowText(e, tip.title, tip.body)
+		end
+		local h = e:ConnectEvent(UITouchDownEvent, show)
+		table.insert(self.clickHandlers, { entity = e, eventHandler = h, evt = UITouchDownEvent })
+		_TooltipLogic:Register(e, show)
+		log("[VRF] HeroSkillUILogic text tip ready " .. name)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetTip(string name, string title, string body)
+		-- 글자 툴팁 내용 갱신 (body가 ""이면 눌러도 툴팁 없음).
+		self._T.tips[name] = { title = title, body = body }
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnEndPlay()
-		-- 버튼 이벤트 해제.
+		-- 버튼·글자 누름 이벤트 해제.
 		for _, rec in ipairs(self.clickHandlers) do
-			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt or ButtonClickEvent, rec.eventHandler) end
 		end
 		self.clickHandlers = {}
 	end
@@ -158,12 +186,10 @@ script HeroSkillUILogic extends Logic
 		local e = self:Get(name)
 		if not isvalid(e) then return end
 		local sprite = e.SpriteGUIRendererComponent
-		local mode = PreserveSpriteType.None
-		if ruid == self.HolyIconRUID then mode = PreserveSpriteType.AspectOnly end
-		if sprite.PreserveSprite ~= mode then sprite.PreserveSprite = mode end
-		sprite.LocalPosition = Vector2(0, 0)
-		sprite.ImageRUID = DataRef(ruid)
-		e.SpriteGUIRendererComponent.Color = c
+		-- 공용 아이콘 함수로 그림·피벗·렌더러를 맞춘 뒤, 성수 아이콘만 비율 유지로 되돌린다
+		_IconLogic:Set(e, ruid)
+		if ruid == self.HolyIconRUID and sprite.PreserveSprite ~= PreserveSpriteType.AspectOnly then sprite.PreserveSprite = PreserveSpriteType.AspectOnly end
+		sprite.Color = c
 	end
 
 	@ExecSpace("ClientOnly")
@@ -565,6 +591,7 @@ script HeroSkillUILogic extends Logic
 		if lv > 0 then lvText = "Lv." .. tostring(lv) .. " / " .. tostring(cfg.SkillMaxLv) end
 		self:SetText("Info/Grade", g.name .. "  ·  " .. lvText, g.color)
 		self:SetText("Info/Category", sk.category .. "  ·  " .. sk.role, self.SubTextColor)
+		self:SetTip("Info/Category", "", "")
 		self:SetText("Info/Desc", sk.desc, self.MainTextColor)
 		local power = "기본 능력치  ×" .. self:FormatNum(self:Power(math.max(1, lv)))
 		if lv > 0 and lv < cfg.SkillMaxLv then power = power .. "   (다음 레벨 ×" .. self:FormatNum(self:Power(lv + 1)) .. ")" end
@@ -574,15 +601,20 @@ script HeroSkillUILogic extends Logic
 		if lv > 0 and lv < cfg.SkillMaxLv then mat = mat .. "   ·   레벨업에 " .. tostring(need) .. "개 필요" end
 		if lv >= cfg.SkillMaxLv then mat = mat .. "   ·   최고 레벨" end
 		self:SetText("Info/Material", mat, self.MainTextColor)
-		local synthText = "같은 스킬 " .. tostring(cfg.SkillSynthCount) .. "개를 합성하면 " .. self:FormatNum(g.synth) .. "% 확률로 상위 등급 스킬 (실패하면 같은 등급 스킬)"
+		-- 화면에는 "합성 ×3 · 20%"만, 문장 설명은 글자를 누르면 툴팁 (최고 등급은 글자 없이 합성 버튼 비활성만)
+		local synthText = "합성 ×" .. tostring(cfg.SkillSynthCount) .. "  ·  " .. self:FormatNum(g.synth) .. "%"
+		local synthTip = "같은 스킬 " .. tostring(cfg.SkillSynthCount) .. "개를 합성하면 " .. self:FormatNum(g.synth) .. "% 확률로 상위 등급 스킬\n실패하면 같은 등급 스킬"
 		local nextGrade = self._T.grades[sk.grade + 1]
-		if g.synth <= 0 or nextGrade == nil then synthText = "가장 높은 등급이라 합성할 수 없습니다" end
+		if g.synth <= 0 or nextGrade == nil then
+			synthText = ""
+			synthTip = ""
+		end
 		self:SetText("Info/SynthInfo", synthText, self.SubTextColor)
+		self:SetTip("Info/SynthInfo", "스킬 합성", synthTip)
 		_UIButtonLogic:SetDisabled(self:Get("BtnUpgrade"), lv <= 0 or lv >= cfg.SkillMaxLv or cnt < need)
 		_UIButtonLogic:SetDisabled(self:Get("BtnSynth"), g.synth <= 0 or nextGrade == nil or cnt < cfg.SkillSynthCount)
-		local msg = self._T.msg or ""
-		if msg == "" then msg = "위쪽 장착 칸을 누른 뒤 아래에서 바꿔 낄 스킬을 고르세요" end
-		self:SetText("Msg", msg, nil)
+		-- 기본 안내 문장은 두지 않는다 (장착 칸 선택은 칸 테두리로 보임). 결과 알림만 표시.
+		self:SetText("Msg", self._T.msg or "", nil)
 		self:SetText("Books", "보유 스킬북  " .. tostring(eng.SkillBooks), nil)
 	end
 
@@ -599,12 +631,15 @@ script HeroSkillUILogic extends Logic
 		local lvText = "잠김  ·  레벨업으로 해금"
 		if lv > 0 then lvText = "Lv." .. tostring(lv) .. " / " .. tostring(maxLv) end
 		self:SetText("Info/Grade", "고유 패시브  ·  " .. lvText, self.GoldTextColor)
-		local kindText = "패시브  ·  콤보 자원 (장착 칸 사용 안 함)"
-		if self._T.job == "Bishop" then kindText = "패시브  ·  성수 자원 (장착 칸 사용 안 함)"
-		elseif self._T.job == "NightLord" then kindText = "패시브  ·  표식 자원 (장착 칸 사용 안 함)"
-		elseif self._T.job == "Bowmaster" then kindText = "패시브  ·  강화 화살 자원 (장착 칸 사용 안 함)"
-		elseif self._T.job == "Viper" then kindText = "패시브  ·  에너지 자원 (장착 칸 사용 안 함)" end
-		self:SetText("Info/Category", kindText, self.SubTextColor)
+		-- 화면에는 "패시브 · 자원 이름"만, 괄호 설명은 글자를 누르면 툴팁
+		local res = "콤보"
+		if self._T.job == "Bishop" then res = "성수"
+		elseif self._T.job == "NightLord" then res = "표식"
+		elseif self._T.job == "Bowmaster" then res = "강화 화살"
+		elseif self._T.job == "Viper" then res = "에너지" end
+		self:SetText("Info/Category", "패시브  ·  " .. res, self.SubTextColor)
+		self:SetTip("Info/Category", "고유 패시브", res .. " 자원을 쓰는 직업 고유 패시브\n장착 칸을 쓰지 않고 항상 적용")
+		self:SetTip("Info/SynthInfo", "", "")
 		self:SetText("Info/Desc", info.desc, self.MainTextColor)
 		local function per(l) return info.base + (l - 1) * info.per end
 		local power = info.unit .. (info.stat or " 기본 공격력") .. " +" .. self:FormatNum(per(math.max(1, lv))) .. "%  (" .. info.fullName .. " +" .. self:FormatNum(per(math.max(1, lv)) * info.full) .. "%)"
@@ -617,7 +652,8 @@ script HeroSkillUILogic extends Logic
 			if lv <= 0 then mat = "해금에 스킬북 " .. tostring(cost) .. "권 필요" else mat = "레벨업에 스킬북 " .. tostring(cost) .. "권 필요" end
 		end
 		self:SetText("Info/Material", mat, self.MainTextColor)
-		self:SetText("Info/SynthInfo", "고유 패시브는 합성할 수 없습니다", self.SubTextColor)
+		-- 합성 불가 안내 문장은 지우고 합성 버튼 비활성만으로 보여 준다 (글자 최소화, 03-UI-Audit 묶음 3)
+		self:SetText("Info/SynthInfo", "", self.SubTextColor)
 		_UIButtonLogic:SetDisabled(self:Get("BtnUpgrade"), lv >= maxLv or eng.SkillBooks < cost)
 		_UIButtonLogic:SetDisabled(self:Get("BtnSynth"), true)
 		self:SetText("Msg", self._T.msg or "", nil)

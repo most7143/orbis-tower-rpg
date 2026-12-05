@@ -17,9 +17,7 @@ script ResultPopupLogic extends Logic
 	-- 구간 상자 칸 = UI 키트 slot_normal / slot_disabled (Docs/UI/UI-Kit-Guide.md)
 	property string TileNormal = "530fe3f3426d4dac956ce77e4a3fa17f"
 	property string TileDisabled = "efc2bf1172f54fabb6bb64a094ea8d7b"
-	-- UI 키트 이펙트: 결과 팝업 열림 = fx_burst, 보상 공개·수령 = fx_get. 프레임 RUID는 쉼표 구분.
-	property string FxBurstFrames = "50eae5d4aaab460881bfe04d7961159d,b71f68eec03549ed8128e60716b70e55,86ada31023834c76b50c82b0d10189c8,3f78b037fd3242e3a08d5a3378c681b5"
-	property number FxBurstMs = 150
+	-- UI 키트 이펙트: 보상 공개·수령 = fx_get. 프레임 RUID는 쉼표 구분. (결과 팝업 열림 fx_burst 는 12-06 원형 번짐 금지로 삭제)
 	property string FxGetFrames = "7d72e09e5a56419e80096a6f0839b026,71f3b37e359e4bb68d78ad4a819be3e2,154f5f5e4da84959bcffc7fbde9f57a4,349b51e770524132bafb070cf7b81774"
 	property number FxGetMs = 165
 	property number LootFxDelay = 0.45
@@ -116,7 +114,7 @@ script ResultPopupLogic extends Logic
 		-- 재생 중인 이펙트 타이머 해제 + 이펙트 노드 끄기 (결과 화면 닫힘·종료).
 		for _, id in pairs(self._T.fxTimers or {}) do _TimerService:ClearTimer(id) end
 		self._T.fxTimers = {}
-		local list = { "FxBurst" }
+		local list = { "FxBurst" } -- FxBurst 노드는 더 이상 재생하지 않지만, 남아 있으면 끈다
 		for k = 0, 7 do table.insert(list, "LootView/Loot" .. tostring(k) .. "/FxGet") end
 		for i = 0, 2 do table.insert(list, "resultChestTile" .. tostring(i) .. "/FxGet") end
 		for _, sub in ipairs(list) do
@@ -162,6 +160,14 @@ script ResultPopupLogic extends Logic
 		end
 		if not e.Enable then e:SetEnable(true) end
 		if e.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PrepRise(Entity e)
+		-- UiRiseIn 준비: 크기는 1 고정(옛 0→1.15 튐 잔여값 정리), 알파 페이드용 CanvasGroup 이 없으면 붙인다.
+		if not isvalid(e) then return end
+		e.UITransformComponent.UIScale = Vector3(1, 1, 1)
+		if not isvalid(e.CanvasGroupComponent) then e:AddComponent(CanvasGroupComponent) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -224,6 +230,8 @@ script ResultPopupLogic extends Logic
 			local b = 1 << j
 			local ruid = self.StarEmpty
 			if gained & b ~= 0 then ruid = self.StarNew elseif now & b ~= 0 then ruid = self.StarFilled end
+			-- 실패 화면: 큰 별은 빈 별(이번 판 결과). 기존 기록은 아래 미션 줄 작은 별·"기존 달성"으로 보인다 (밤샘 3차)
+			if not clear then ruid = self.StarEmpty end
 			self:SetImage("largeStar" .. tostring(j), ruid)
 		end
 		local newCount = self:StarCount(gained)
@@ -267,14 +275,16 @@ script ResultPopupLogic extends Logic
 			local p = "LootView/Loot" .. tostring(k)
 			self:Show(p, it ~= nil)
 			if it ~= nil then
-				self:SetImage(p .. "/Loot" .. tostring(k) .. "Icon", it.icon)
-				-- 다이아 스프라이트는 피벗이 가운데가 아니라 AspectOnly에서 위로 밀린다 → 다이아만 None (칸 재사용이라 매번 되돌림)
+				-- 보상 아이콘: 공용 _IconLogic:Set(피벗 0.5·PreserveSprite None·렌더러 위치 보정). AspectOnly 되돌리기는 삭제(아이콘 규칙 None)
 				local iconEnt = self:E(p .. "/Loot" .. tostring(k) .. "Icon")
 				if isvalid(iconEnt) then
-					local spr = iconEnt.SpriteGUIRendererComponent
-					local want = PreserveSpriteType.AspectOnly
-					if it.icon == self.IconDiamond or it.cube == true or it.center == true then want = PreserveSpriteType.None end
-					if spr.PreserveSprite ~= want then spr.PreserveSprite = want end
+					if it.icon == nil or it.icon == "" then
+						if iconEnt.Enable then iconEnt:SetEnable(false) end
+					else
+						if not iconEnt.Enable then iconEnt:SetEnable(true) end
+						_IconLogic:Set(iconEnt, it.icon)
+					end
+					if k == 0 then log("[VRF] result loot icon via _IconLogic n=" .. tostring(#items)) end
 				end
 				self:SetText(p .. "/Loot" .. tostring(k) .. "Count", "x" .. tostring(it.n), nil)
 				self:SetText(p .. "/Loot" .. tostring(k) .. "Name", it.name, nil)
@@ -286,6 +296,7 @@ script ResultPopupLogic extends Logic
 		self:SetText("retry/retryText", "다시 도전", nil)
 		self._T.accountBar = nil
 		self._T.revealT = 0
+		self._T.riseStarted = false
 		-- 늦게 도착한 Sync 값 반영용: 마지막으로 채운 키
 		self._T.fillKey = tostring(floor) .. ":" .. tostring(prev) .. ":" .. tostring(now) .. ":" .. tostring(clear)
 		log("[VRF] result fill floor=" .. tostring(floor) .. " clear=" .. tostring(clear) .. " prev=" .. tostring(prev) .. " now=" .. tostring(now) .. " loot=" .. tostring(#items))
@@ -317,12 +328,12 @@ script ResultPopupLogic extends Logic
 				end
 			end
 			art:SetEnable(stand ~= "")
-			if stand ~= "" then art.SpriteGUIRendererComponent.ImageRUID = "thumbnail://" .. stand end
+			if stand ~= "" then _IconLogic:SetThumb(art, stand) end
 		end
 		local icon = self:E("retry/retryCostIcon")
 		if isvalid(icon) then
 			local want = bossRun and "7e932b7340f74fba8372c5b217f93000" or "3d5c35546d4944598ed6e1be129ff12b"
-			if icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= want then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(want) end
+			_IconLogic:Set(icon, want)
 		end
 	end
 
@@ -351,7 +362,7 @@ script ResultPopupLogic extends Logic
 		if mgr.RunScrolls > 0 then
 			local gexp = mgr.RunScrollExp
 			if gexp <= 0 then gexp = mgr.RunScrolls end
-			table.insert(items, { icon = self.IconScroll, name = "장비 뽑기 경험치", n = gexp })
+			table.insert(items, { icon = self.IconScroll, name = "뽑기 경험치", n = gexp })  -- 칸 아래 이름은 짧게(긴 이름은 글자가 아주 작아짐, 2026-12-06 밤샘)
 		end
 		-- 보스전 경험의 서 (BossResult "id:step:gold:s:m:l:...")
 		if bossRun and mgr.BossResult ~= "" then
@@ -525,10 +536,9 @@ script ResultPopupLogic extends Logic
 			if show then
 				self._T.claiming = false
 				self:Fill(mgr)
-				-- 중요 결과 팝업 열림: 가운데 fx_burst 1회, 보상 칸 fx_get 은 등장 연출(revealT) 중에 차례로
+				-- 결과 팝업 열림: 원형 번짐(fx_burst) 없음(사용자 확정 12-06). 보상 칸 fx_get 은 등장 연출(revealT) 중에 차례로
 				self._T.lootFxNext = 0
-				self:PlayFx(self:E("FxBurst"), self:Frames(self.FxBurstFrames), self.FxBurstMs, false)
-				log("[VRF] result screen shown floor=" .. tostring(mgr.ResultFloor) .. " fx_burst")
+				log("[VRF] result screen shown floor=" .. tostring(mgr.ResultFloor) .. " no fx_burst")
 			else
 				self:StopAllFx()
 			end
@@ -588,44 +598,44 @@ script ResultPopupLogic extends Logic
 		if pbr ~= nil then
 			self:SetText("retry/retryCost", tostring(pbr.TicketsLeft) .. "/" .. tostring(pbr.TicketMax), nil)
 		else
-			self:SetText("retry/retryCost", "에너지 " .. tostring(cost), nil)
+			self:SetText("retry/retryCost", tostring(cost), nil)
 		end
-		-- 등장: 큰 별이 차례로 커지며 나타남, 새 별은 더 크게 튀어나옴
+		-- 등장(사용자 확정 12-06): 큰 별·보상 칸이 차례로 아래 24px 에서 올라오며 알파 0→1(UiRiseIn). 크기 변화 없음(UIScale 1 고정).
+		-- 새 별은 StarNew(반짝이는 별) 그림으로 구분한다. UiFlash·UiPulse 는 겹친 강조 그림을 사라지게 하는 함수라 별 자체에는 쓰지 않는다.
 		if self._T.revealT ~= nil then
+			local shown = math.min(self._T.lootCount or 0, self.LootSlots)
+			if not self._T.riseStarted then
+				self._T.riseStarted = true
+				local stars = 0
+				if not self._T.bossRun then
+					for j = 0, 2 do
+						local e = self:E("largeStar" .. tostring(j))
+						if isvalid(e) then
+							self:PrepRise(e)
+							_MainPanelLogic:UiRiseIn(e, 0.15 + j * 0.18, 24, 0.25)
+							stars = stars + 1
+						end
+					end
+				end
+				for k = 0, shown - 1 do
+					local le = self:E("LootView/Loot" .. tostring(k))
+					if isvalid(le) then
+						self:PrepRise(le)
+						_MainPanelLogic:UiRiseIn(le, math.max(0, self.LootFxDelay + k * self.LootFxStep - 0.1), 24, 0.25)
+					end
+				end
+				log("[VRF] result rise-in stars=" .. tostring(stars) .. " loot=" .. tostring(shown) .. " scale=1 no-pop")
+			end
 			self._T.revealT = self._T.revealT + delta
 			local t = self._T.revealT
-			for j = 0, 2 do
-				local e = self:E("largeStar" .. tostring(j))
-				if isvalid(e) then
-					local u = math.max(0, math.min(1, (t - 0.15 - j * 0.18) / 0.3))
-					local isNew = ((self._T.gained or 0) & (1 << j)) ~= 0
-					local over = isNew and 0.35 or 0.12
-					local sc = u <= 0 and 0 or (u < 0.7 and (u / 0.7) * (1 + over) or (1 + over) - over * ((u - 0.7) / 0.3))
-					e.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-				end
-			end
 			-- 전투 보상 칸 공개: LootFxDelay 뒤 LootFxStep 간격으로 칸마다 fx_get 1회
 			local nextK = self._T.lootFxNext or 0
-			local shown = math.min(self._T.lootCount or 0, self.LootSlots)
-			-- 보상 칸이 차례로 튀어나온다 (0 → 1.15 → 1, 칸마다 LootFxStep 늦게)
-			for k = 0, shown - 1 do
-				local le = self:E("LootView/Loot" .. tostring(k))
-				if isvalid(le) then
-					local u = math.max(0, math.min(1, (t - self.LootFxDelay - k * self.LootFxStep + 0.1) / 0.25))
-					local sc = u <= 0 and 0 or (u < 0.7 and (u / 0.7) * 1.15 or 1.15 - 0.15 * ((u - 0.7) / 0.3))
-					le.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-				end
-			end
 			if nextK < shown and t >= self.LootFxDelay + nextK * self.LootFxStep then
 				self:PlayFx(self:E("LootView/Loot" .. tostring(nextK) .. "/FxGet"), self:Frames(self.FxGetFrames), self.FxGetMs, false)
 				self._T.lootFxNext = nextK + 1
 				if nextK + 1 == shown then log("[VRF] result loot fx_get n=" .. tostring(shown)) end
 			end
 			if t > 1.2 and (self._T.lootFxNext or 0) >= shown and t > self.LootFxDelay + shown * self.LootFxStep + 0.3 then
-				for k = 0, shown - 1 do
-					local le = self:E("LootView/Loot" .. tostring(k))
-					if isvalid(le) then le.UITransformComponent.UIScale = Vector3(1, 1, 1) end
-				end
 				self._T.revealT = nil
 			end
 		end

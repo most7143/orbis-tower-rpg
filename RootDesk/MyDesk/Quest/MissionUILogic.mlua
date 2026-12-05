@@ -36,7 +36,7 @@ script MissionUILogic extends Logic
 		self._T.tab = "d"
 		self._T.lastSeq = nil
 		self._T.waiting = false
-		self._T.noticeT = 0
+		self._T.closing = false
 		self._T.icons = {}
 		for part in string.gmatch(self.KindIcons, "[^;]+") do
 			local k, v = string.match(part, "^([^=]+)=(.+)$")
@@ -222,9 +222,10 @@ script MissionUILogic extends Logic
 		if comp == nil or not comp.MissionLoaded or not isvalid(self.root) then return end
 		self._T.waiting = false
 		self._T.sig = nil
-		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self._T.closing = false
 		self.root:SetEnable(true)
 		_MainPanelLogic:PopupOpen(self.frame)
+		_UISoundLogic:Play("popup_open")
 		-- 받을 것이 일일에 없고 주간에 있으면 주간 탭으로
 		local tab = "d"
 		local dayHas, weekHas = false, false
@@ -237,9 +238,17 @@ script MissionUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Close()
-		if not self:IsOpen() then return end
+		-- 창 틀이 위로 16px 올라가며 사라진 뒤(PopupClose) 루트를 끈다. 닫히는 중에 다시 열면 열림이 이긴다.
+		if not self:IsOpen() or self._T.closing then return end
+		self._T.closing = true
 		_TooltipLogic:Hide()
-		self.root:SetEnable(false)
+		_MainPanelLogic:PopupClose(self.frame, function()
+			if isvalid(self.frame) then self.frame:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end)
 		log("[VRF] mission popup close")
 	end
 
@@ -285,13 +294,13 @@ script MissionUILogic extends Logic
 			if isvalid(chest) then
 				local ruid = self.ChestDaily
 				if def.per == "w" then ruid = self.ChestWeekly end
-				chest.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+				_IconLogic:Set(chest, ruid)
 			end
 		else
 			local iconCell = row:GetChildByName("Icon")
 			local icon = isvalid(iconCell) and iconCell:GetChildByName("Icon") or nil
 			if isvalid(icon) then
-				icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.icons[def.kind] or self.DiaIcon)
+				_IconLogic:Set(icon, self._T.icons[def.kind] or self.DiaIcon)
 				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 			end
 			local name = row:GetChildByName("Name")
@@ -316,7 +325,7 @@ script MissionUILogic extends Logic
 			if isvalid(icon) then
 				local ruid = self.DiaIcon
 				if def.rtype == "meso" then ruid = self.MesoIcon end
-				icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+				_IconLogic:Set(icon, ruid)
 				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 			end
 			local cnt = rw:GetChildByName("Count")
@@ -360,32 +369,51 @@ script MissionUILogic extends Logic
 		log("[VRF] mission reply client msg=" .. msg .. " result=" .. pq.MissionResult)
 		if wasWaiting and self:IsOpen() then
 			if msg == "ok" then
-				_UISoundLogic:PlayClick()
+				-- 수령: 보상 칸 fx_get + 동전(메소·다이아) 소리, 완료 표시(Check)는 아래에서 올라오며 나타남
+				_UISoundLogic:Play("meso_get")
 				local row = self:Row(self._T.claimRow or 0)
 				if isvalid(row) then
 					local fx = row:GetChildByName("FxGet")
 					if isvalid(fx) then _MainPanelLogic:UiFx(fx, "fx_get") end
+					self._T.riseCheck = row
 				end
 			elseif msg ~= "busy" then
 				local texts = {
 					notready = "불러오는 중입니다",
 					lobby = "로비에서만 받을 수 있습니다",
 					state = "아직 받을 수 없습니다",
-					save_fail = "저장에 실패했습니다. 잠시 후 다시 시도해 주세요",
+					save_fail = "저장에 실패했습니다",
 				}
 				self:Notice(texts[msg] or "받기에 실패했습니다")
 			end
 		end
 		self._T.sig = nil
 		self:Refresh(true)
+		-- 받은 줄의 완료 표시(Check)가 켜진 뒤 아래 20px에서 올라오며 나타나게. 알파 페이드용 CanvasGroup 이 없으면 붙인다(크기 1 고정).
+		local rr = self._T.riseCheck
+		self._T.riseCheck = nil
+		if isvalid(rr) then
+			local check = rr:GetChildByName("Check")
+			if isvalid(check) and check.Enable then
+				check.UITransformComponent.UIScale = Vector3(1, 1, 1)
+				if not isvalid(check.CanvasGroupComponent) then check:AddComponent(CanvasGroupComponent) end
+				_MainPanelLogic:UiRiseIn(check, 0, 20, 0.25)
+				log("[VRF] mission claim check rise row=" .. tostring(self._T.claimRow) .. " dist=20 alpha=canvasgroup")
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Notice(string text)
+		-- 실패 안내: 토스트(올라와 잠시 머문 뒤 위로 사라짐, 실패음) + 그 줄 받기 버튼 좌우 흔들림.
 		if not isvalid(self.noticeText) then return end
-		self.noticeText.Text = text
-		self.noticeText.Entity:SetEnable(true)
-		self._T.noticeT = self.NoticeDuration
+		_MainPanelLogic:UiToast(self.noticeText.Entity, text, self.NoticeDuration, true)
+		local row = self:Row(self._T.claimRow or 0)
+		if isvalid(row) then
+			local claim = row:GetChildByName("Claim")
+			if isvalid(claim) and claim.Enable then _MainPanelLogic:UiNudge(claim) end
+		end
+		log("[VRF] mission notice " .. text)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -447,10 +475,6 @@ script MissionUILogic extends Logic
 					if d > 0 then t = tostring(d) .. "일 " .. t end
 					self.timerText.Text = "초기화 " .. t
 				end
-			end
-			if self._T.noticeT > 0 then
-				self._T.noticeT = self._T.noticeT - delta
-				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
 			end
 		end
 		if inLobby then

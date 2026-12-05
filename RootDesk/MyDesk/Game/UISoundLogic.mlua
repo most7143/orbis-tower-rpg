@@ -1,10 +1,15 @@
 @Logic
 script UISoundLogic extends Logic
-	-- UI 버튼 공통 효과음. 각 UI 로직의 Bind 도우미가 클릭 때마다 PlayClick을 부른다.
+	-- UI 공통 효과음. 각 UI 로직의 Bind 도우미가 클릭 때마다 PlayClick을 부른다.
+	-- 상황별 소리는 Play(key)로 낸다. 키 → RUID·볼륨 표는 SoundDefs(기준: Docs/UI/UI-Kit-Guide.md "UI 소리 기준", 02 기획 §5-2).
 	property string ClickSoundRUID = "972843e759204d3e9ad84e7d3fa94f83"
 	property number ClickVolume = 0.8
+	-- 인스펙터에서 표를 덮어쓸 때: "key=ruid@vol;key2=ruid2@vol2" (볼륨 생략 가능, ruid 를 비우면 그 키는 소리 없음)
+	property string SoundOverride = ""
 	@HideFromInspector
 	property integer ClickCount = 0
+	@HideFromInspector
+	property integer SfxCount = 0
 
 	@ExecSpace("ClientOnly")
 	method void PlayClick()
@@ -13,5 +18,102 @@ script UISoundLogic extends Logic
 		_SoundService:PlaySound(self.ClickSoundRUID, self.ClickVolume)
 		self.ClickCount = self.ClickCount + 1
 		log("[VRF] ui click sound n=" .. tostring(self.ClickCount))
+	end
+
+	method table SoundDefs()
+		-- 키 → { ruid, vol, pri } 표 (처음 한 번 만들고 SoundOverride 를 덮어쓴다). 서버·클라이언트 어느 쪽에서도 읽을 수 있다.
+		-- pri = PlayBest 우선순위(클수록 먼저). MSW 분류 etc·item 소리만 쓴다(mob·skill 금지).
+		if self._T.defs ~= nil then return self._T.defs end
+		local d = {
+			click = { ruid = "972843e759204d3e9ad84e7d3fa94f83", vol = 0.8, pri = 8 },            -- UI.img/BtMouseClick 0.26 ↔ etc 0.261
+			hover = { ruid = "159bf70a74634bfc8e91a29e527a4be5", vol = 0.4, pri = 5 },            -- UI.img/BtMouseOver 0.26 ↔ etc 0.261
+			tab = { ruid = "972843e759204d3e9ad84e7d3fa94f83", vol = 0.6, pri = 10 },             -- UI.img/Tab 0.156 (같은 길이 없음 → click 소리 작게)
+			popup_open = { ruid = "5099cf9ad7914c01948f47b333fa0fdd", vol = 0.45, pri = 15 },     -- UI.img/MenuUp 0.39 ↔ etc 0.758
+			toast = { ruid = "1f7f9d1e81fd44f284f045e8f38817f7", vol = 0.4, pri = 30 },           -- UI.img/DlgNotice 0.962 ↔ etc 0.967
+			fail = { ruid = "174d501eccd04eadbd6c6411d4ade7e7", vol = 0.5, pri = 38 },            -- UI.img/SkillUseFail 0.836 ↔ etc 0.888
+			buy = { ruid = "a7f7e4415e96435cb28cbd25097ea6fa", vol = 0.7, pri = 40 },             -- UI.img/BuyShopItem 1.17 ↔ etc 1.202
+			reroll = { ruid = "4c42bdcb693140dd8b6bf786a4cf795c", vol = 0.6, pri = 28 },          -- UI.img/RollUp 0.702 ↔ etc 0.888
+			lock = { ruid = "103c75883a844cc4abb0663413a9c336", vol = 0.7, pri = 12 },            -- UI.img/Lock 0.209 ↔ etc 0.235
+			unlock = { ruid = "103c75883a844cc4abb0663413a9c336", vol = 0.7, pri = 12 },          -- UI.img/Unlock 0.235 ↔ etc 0.235
+			shop_levelup = { ruid = "93ed79be2cc64778bd2ce0bc993c612c", vol = 0.6, pri = 45 },    -- UI.img/CashShopComplete 0.809 ↔ etc 0.836
+			card_appear = { ruid = "a67355e4eb7a42f9a7578489dfc32a5f", vol = 0.35, pri = 20 },    -- UI.img/DragStart 0.338 대체 ↔ etc 0.601
+			gacha_start = { ruid = "7856ea5ded3745569c2837827941018c", vol = 0.55, pri = 50 },    -- UI.img/mysticSealWait 1.304 ↔ etc 1.358
+			gacha_start_scroll = { ruid = "a057d99306ad4f36a6bd5502409e89c8", vol = 0.55, pri = 50 }, -- UI.img/ScrollOpen 1.378 ↔ etc 1.384
+			reveal_rare = { ruid = "da5a0d3c05a342b786b082c2a8d901d5", vol = 0.45, pri = 80 },    -- UI.img/royalStyle_common_end 1.41 느낌 ↔ etc 0.967
+			reveal_unique = { ruid = "03c8662f952b47cb9773532744abf92e", vol = 0.55, pri = 90 },  -- UI.img/wonderBerry_special_end 1.20 ↔ item 1.202
+			reveal_legend = { ruid = "74c2d2c6d3044386a142b168adb3082a", vol = 0.6, pri = 100 },  -- UI.img/ArtifactGradeUp 2.29 ↔ etc 2.299
+			reward_get = { ruid = "b39a65fe47ac4fdf8a4c8a53c3994788", vol = 0.5, pri = 60 },      -- Game.img/PickUpItem 1.118 ↔ etc 1.149
+			meso_get = { ruid = "b60b80b3ae404ab4b41bfdc44f45407f", vol = 0.5, pri = 55 },        -- Game.img/PickUpItem(동전) ↔ etc 1.149
+			success = { ruid = "9a5a09ba7ecc494eacd4f6fcc91e3a01", vol = 0.55, pri = 70 },        -- UI.img/EnchantSuccess 2.136 ↔ etc 2.194
+			levelup = { ruid = "20b32ab54bab4fada882247b81cb7225", vol = 0.6, pri = 95 },         -- Game.img/LevelUp 5.02 ↔ etc 4.885
+		}
+		for entry in string.gmatch(self.SoundOverride or "", "[^;]+") do
+			local k, ruid, vol = string.match(entry, "^%s*([%w_]+)%s*=%s*([%w]*)@?([%d%.]*)%s*$")
+			if k ~= nil then
+				local old = d[k] or { ruid = "", vol = 0.6, pri = 0 }
+				d[k] = { ruid = ruid, vol = tonumber(vol) or old.vol, pri = old.pri }
+			end
+		end
+		self._T.defs = d
+		return d
+	end
+
+	method string GetRUID(string key)
+		-- 키의 RUID (없으면 ""). 서버에서 특정 유저에게 낼 때 _SoundService:PlaySound(ruid, vol, userId) 용.
+		local def = self:SoundDefs()[key]
+		if def == nil then return "" end
+		return def.ruid
+	end
+
+	method number GetVolume(string key)
+		-- 키의 볼륨 (없으면 0).
+		local def = self:SoundDefs()[key]
+		if def == nil then return 0 end
+		return def.vol
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Play(string key)
+		-- 표의 키 소리를 낸다. 표에 없거나 RUID 가 빈 키는 무시.
+		self:PlayScaled(key, 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayScaled(string key, number volScale)
+		-- 표의 키 소리를 볼륨 배율을 곱해 낸다(같은 순간 여러 장일 때 작게 등).
+		local def = self:SoundDefs()[key]
+		if def == nil or def.ruid == "" then
+			log("[VRF] ui sfx skip key=" .. tostring(key))
+			return
+		end
+		_SoundService:PlaySound(def.ruid, def.vol * math.max(0, volScale))
+		self.SfxCount = self.SfxCount + 1
+		log("[VRF] ui sfx key=" .. key .. " n=" .. tostring(self.SfxCount))
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PlayBest(table keys)
+		-- 같은 순간 여러 소리 중 우선순위가 가장 높은 하나만 낸다(reveal_legend > reveal_unique > reveal_rare > card_appear …). 고른 키를 돌려준다.
+		local defs = self:SoundDefs()
+		local best = ""
+		local bestPri = -1
+		for _, k in ipairs(keys or {}) do
+			local def = defs[k]
+			if def ~= nil and def.ruid ~= "" and def.pri > bestPri then
+				best = k
+				bestPri = def.pri
+			end
+		end
+		if best ~= "" then self:Play(best) end
+		return best
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PlayToUser(string key, string userId)
+		-- 서버에서 한 유저에게만 키 소리를 낸다(판 안 레벨업 등).
+		local def = self:SoundDefs()[key]
+		if def == nil or def.ruid == "" or userId == "" then return end
+		_SoundService:PlaySound(def.ruid, def.vol, userId)
+		log("[VRF] ui sfx server key=" .. key .. " user=" .. userId)
 	end
 end

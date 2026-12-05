@@ -171,7 +171,7 @@
 | 선택 칸·장착 가능 칸 강조 | fx_select_loop | CharacterUI, SkillUI, PetUI, EngraveUI, SymbolUI |
 | 레벨업·돌파·새 스킬 | fx_levelup | LevelUpUI, CharacterUI(차수 돌파), SkillUI |
 | 중요 결과 팝업 열림 | fx_burst | ResultPopup, 강화 결과, 보스 보상(DealUI) |
-| 일반 팝업 열림 | 이펙트 없음 — 0.15초 크기 0.92→1 + 알파 0→1 | 모든 popup |
+| 일반 팝업 열림 | 이펙트 없음 — 0.2초 아래 24px에서 올라오며 알파 0→1 (크기 변화 금지, 2026-12-06) | 모든 popup |
 
 ### 공통 런타임 함수 (3-B, 2026-11-27 — 이것을 먼저 쓴다)
 
@@ -179,12 +179,22 @@
 
 | 호출 | 하는 일 |
 |---|---|
-| `_MainPanelLogic:PopupOpen(box)` | 일반 팝업 열림: 0.15초 크기 0.92→1 + (box 에 CanvasGroup 이 있으면) 알파 0→1. 창 루트를 켠 직후 부른다 |
+| `_MainPanelLogic:PopupOpen(box)` | 일반 팝업 열림: 0.2초 아래 24px에서 올라오며 (box 에 CanvasGroup 이 있으면) 알파 0→1. 크기 변화는 쓰지 않는다(2026-12-06). 창 루트를 켠 직후 부른다 |
 | `_MainPanelLogic:UiFx(fx, "fx_get")` | kit.fx 노드를 첫 프레임부터 재생. 1회 이펙트는 끝나면 스스로 꺼진다 |
 | `_MainPanelLogic:UiStopFx(fx)` | 멈추고 끈다 |
 | `_MainPanelLogic:UiNotify(fx, true)` | kit.notify 노드를 알림 펄스로 등록. 화면에 보일 때(`EnabledInHierarchy`)만 프레임을 넘기므로, 점(부모)을 켜고 끄면 같이 보이고 숨는다 |
 | `_MainPanelLogic:UiFlash(fx, 0.4)` | fx_select_loop 그림을 켜고 알파 1→0 (탭 선택 순간) |
 | `_MainPanelLogic:UiPulse(fx, true)` | fx_select_loop 알파 1.0↔0.4 맥동 (선택·수령 가능 칸) |
+| `_MainPanelLogic:UiRiseIn(e, delay, dist, dur)` | delay 초 뒤 dur 초 동안 아래 dist px 에서 제자리로 올라오며 알파 0→1 (카드·결과 칸 등장, 권장 24px·0.25초·간격 0.06~0.12초) |
+| `_MainPanelLogic:PopupClose(box, onDone)` | 팝업 닫힘(2026-12-06): 0.15초 위로 16px + 알파 1→0, 시작 즉시 `CanvasGroup.Interactable=false`. 끝나면 box 를 끄고 위치·알파·입력을 되돌린 뒤 `onDone()`(없으면 nil). 닫히는 중 `PopupOpen` 이 오면 열림이 이기고 onDone 은 불리지 않는다. 기존 `root:SetEnable(false)` 자리를 이것으로 바꾼다 |
+| `_MainPanelLogic:UiRiseOut(e, delay, dist, dur, disableAtEnd, onDone)` | 위로 dist px 올라가며(가속 p²) 알파 1→0, 시작 즉시 입력 막음. 끝나면 위치 제자리·알파 1·입력 가능으로 복구(disableAtEnd 면 먼저 끔) 후 `onDone()`. 구매 `(0, 28, 0.22, false, fn)` / 리롤 `(0, 12, 0.10, false, fn)` |
+| `_MainPanelLogic:UiToast(e, text, hold, bad)` | 토스트: e 를 켜고 자식 `Text`(없으면 e 자신·첫 글자 자식)에 text → 아래 24px에서 0.2초 등장 → hold 초(0 이하 = 1.4) 머묾 → 위로 16px 0.25초 사라짐 후 끔. 떠 있는 중에 다시 부르면 글자만 바꾸고 머묾을 다시 셈. 입력 안 받음. 소리 = bad 면 `fail`, 아니면 `toast` |
+| `_MainPanelLogic:UiPress(e)` | 그림 없는 칸·카드·아이콘 버튼 눌림: 0.06초 아래 2px → 0.08초 제자리 (공용 글자 버튼은 Pressed 그림 + 글자 Y−2 가 이미 있으므로 쓰지 않는다) |
+| `_MainPanelLogic:UiNudge(e)` | 실패 흔들림: 0.24초 좌우 +6 → −4 → +2 → 0 px (메소·다이아 부족, 잠긴 기능). 소리 `fail` 은 부르는 쪽에서 |
+| `_MainPanelLogic:UiCountTo(textComp, from, to, dur, prefix)` | 숫자 굴림(권장 0.3초, 감속, 정수 반올림). 글자 = prefix .. 숫자, 끝값은 반드시 to |
+
+- 공통 규칙(2026-12-06): **스케일 변화·원형 번짐 금지**(모든 함수가 UIScale 을 건드리지 않는다). 같은 엔티티에 새 위치 연출(`PopupOpen`·`UiRiseIn`·`UiRiseOut`·`PopupClose`·`UiPress`·`UiNudge`·`UiToast`)이 오면 **새 연출이 이긴다** — 이전 기록을 지우고 저장된 제자리(base)에서 다시 시작한다(`UiTakeBase`). 알파 연출은 CanvasGroup 이 있어야 한다. 엔티티가 중간에 지워지면 기록만 지운다(`UiRiseOut`·`PopupClose` 의 onDone 은 그래도 불리므로 콜백 안에서 `isvalid` 확인).
+- 모든 신규 함수는 같은 엔티티 첫 호출 때 `[VRF] fx <함수명> <엔티티 이름> scale=x,y` 로그를 남긴다.
 
 - 적용 예: ConfirmUI(중단 확인)·OfflineUI·AccountUI 열림 = `PopupOpen`, OfflineUI 보상 안착 = `UiFx(…,"fx_get")`, 로비 오프라인 버튼·구간 상자·하단 메뉴 알림 = `UiNotify`, 하단 메뉴 선택 = `UiFlash`, MainPanel 강화 = `fx_execute` → `fx_success`/`fx_fail`.
 - 3-C 적용 예(성장 묶음): 실행 버튼 누름 = 대상 칸 위 `UiFx(…,"fx_execute")`, 서버 결과 = `fx_success`/`fx_fail`(슬롯 강화·각인·은총·스킬 합성), 스킬 레벨업·고유 패시브·새 스킬 = `fx_levelup`, 큐브 구매 = `fx_get`, 선택 칸 = 칸 +28px `fx_select_loop` 노드를 `UiPulse(노드, 선택 여부)`(옛 `SetEnable` 대신), 성장 탭·각인 칸 알림 = `kit.notify` + `UiNotify`. 마법의 서 열림 = `PopupOpen(Win)`.
@@ -194,6 +204,48 @@
 - 3-E 적용 예(전투 중 화면 묶음): 스킬·돌파 선택 카드(TarotUI Choice/Pick, UIScale 0.72 유지) = 칸 slot 5상태 + 카드 종류별 등급 테두리 `Ring`(패시브 rare / 액티브 epic / 하이퍼 unique / 5차 legendary) + 마우스 올린 카드 `Sel` 의 `UiPulse` + 카드가 펼쳐질 때 등급 공개(레어 = `fx_get`, 그 위 = `fx_reveal_*`) + 고른 순간 루트 노드 `FxPickBurst`(`fx_burst`, 강화·돌파) / `FxPickLevel`(`fx_levelup`, 새 스킬)을 고른 카드 위치로 옮겨 재생. 직업 선택 카드 = 칸 slot 상태 그림(로직 `JobCardRUIDs`) + 선택 카드 `Sel` 맥동, 확인 버튼 = 공용 초록 long 4상태. 여신의 제안(DealUI) 열림 = `PopupOpen` + `fx_burst`, 제안 고름 = 루트 `FxGetAngel/Devil` 에 `fx_get`. 정비소(WorkshopUI) 열림 = `PopupOpen`, 진열 카드 = 줄 row(선택·판매 완료는 UIButtonLogic 선택·비활성), 장착 칸 = slot, 놓을 칸 깜빡임 `Blink` = `fx_select_loop` 그림 + `UiPulse`, 구매·바꿔 끼기·판매 = 칸 `FxGet` 에 `fx_get`, 다시 뽑기 = `fx_execute`. 물음표(MysteryUI) 열림 = `PopupOpen`, 받는다 = 루트 `FxGet` 에 `fx_get`.
 - 3-E 메모: 누르면 창이 바로 닫히는 화면(스킬 선택·여신의 제안·물음표)의 확정 연출은 창 안이 아니라 화면 파일 루트 바로 아래 노드에 둔다(창이 꺼져도 이어서 보임). 카드 별은 키트 `star_full/star_empty`(새 표식), NEW 배지는 키트 `new`(116×64 = 2배). 여신의 제안은 화면 어둡게 판(ScreenDim)이 창 위에 그려지던 형제 순서를 창 아래로 바꿨다.
 - `PopupOpen` 의 알파는 CanvasGroup 이 있어야 한다. 없는 창은 `addComponent(…CanvasGroupComponent…)` 로 넣는다(3-B 에서 ConfirmUI Box·OfflineUI Panel 추가).
+
+### UI 소리 기준 (2026-12-06)
+
+소리 도우미 = `RootDesk/MyDesk/Game/UISoundLogic.mlua`(@Logic). 화면 로직은 RUID 를 직접 쓰지 말고 키로 부른다.
+
+| 호출 | 하는 일 |
+|---|---|
+| `_UISoundLogic:PlayClick()` | 버튼 클릭(기존, 모든 Bind 도우미가 부름 — 그대로 둔다) |
+| `_UISoundLogic:Play(key)` | 키 소리 1회(클라이언트). 표에 없거나 RUID 가 빈 키는 무시. 로그 `[VRF] ui sfx key=…` |
+| `_UISoundLogic:PlayScaled(key, volScale)` | 볼륨 배율을 곱해 재생 |
+| `_UISoundLogic:PlayBest({ k1, k2, … })` | 같은 순간 여러 소리 중 우선순위가 가장 높은 하나만 재생, 고른 키를 돌려줌 (reveal_legend > levelup > reveal_unique > reveal_rare > success > reward_get > meso_get > gacha_start > shop_levelup > buy > fail > toast > reroll > card_appear > popup_open > lock > tab > click > hover) |
+| `_UISoundLogic:PlayToUser(key, userId)` | 서버에서 한 유저에게만(판 안 레벨업 등) |
+| `_UISoundLogic:GetRUID(key)` / `GetVolume(key)` | 키의 RUID·볼륨(서버에서 `_SoundService:PlaySound(ruid, vol, userId)` 를 직접 쓸 때) |
+
+- 원칙(02 기획 §0 규칙 6): 원본 `Sound/UI.img`·`Game.img` 와 **길이·느낌이 가까운 MSW 소리**만 쓴다. MSW 분류 `mob`·`skill` 소리는 UI 에 쓰지 않는다(`etc`·`item` 만). 사용자가 귀로 확인하므로 예비 후보를 함께 적는다.
+- 표를 바꿀 때: 코드의 `SoundDefs()` 표를 고치거나, 인스펙터 `SoundOverride` 에 `key=ruid@vol;key2=ruid2@vol2`(볼륨 생략 가능, RUID 를 비우면 그 키는 무음).
+
+| 키 | 상황 | 원본 이름 (길이) | RUID (분류·길이) | 볼륨 | 예비 |
+|---|---|---|---|---|---|
+| `click` | 버튼 클릭 | `UI.img/BtMouseClick` (0.26) | `972843e759204d3e9ad84e7d3fa94f83` (etc 0.261) | 0.8 | — |
+| `hover` | 마우스 올림(카드·칸) | `UI.img/BtMouseOver` (0.26) | `159bf70a74634bfc8e91a29e527a4be5` (etc 0.261) | 0.4 | `4b8b139af562495d9c816fabe80c9a48` (etc 0.287) |
+| `tab` | 탭 전환 | `UI.img/Tab` (0.156) | `972843e759204d3e9ad84e7d3fa94f83` (click 과 같음, 작게) | 0.6 | — |
+| `popup_open` | 일반 팝업 열림 | `UI.img/MenuUp` (0.39) | `5099cf9ad7914c01948f47b333fa0fdd` (etc 0.758) | 0.45 | `06e985dbc42c4511a38f8b8862623439` (etc 0.627) |
+| `toast` | 토스트·알림 | `UI.img/DlgNotice` (0.962) | `1f7f9d1e81fd44f284f045e8f38817f7` (etc 0.967) | 0.4 | `3075b90f03484d118743857c7d7a6db4` (etc 0.993) |
+| `fail` | 메소·다이아 부족, 불가 | `UI.img/SkillUseFail` (0.836) | `174d501eccd04eadbd6c6411d4ade7e7` (etc 0.888) | 0.5 | `750075f4f0684f9ca3f6b7ecb1386c82` (etc 0.862) |
+| `buy` | 상점 카드 구매 | `UI.img/BuyShopItem` (1.17) | `a7f7e4415e96435cb28cbd25097ea6fa` (etc 1.202) | 0.7 | `110f1ed7081c40669be64a4e6bc52319` (item 0.470, 옛 값) |
+| `reroll` | 상점 리롤 | `UI.img/RollUp` (0.702) | `4c42bdcb693140dd8b6bf786a4cf795c` (etc 0.888) | 0.6 | `5ffcdd8177a943638529749d26627f67` (etc 0.888) |
+| `lock` | 카드 잠금·잠금 모드 | `UI.img/Lock` (0.209) | `103c75883a844cc4abb0663413a9c336` (etc 0.235) | 0.7 | `96b51917b88744599fde8ab50aaf37a3` (etc 0.601, 옛 값) |
+| `unlock` | 잠금 해제 | `UI.img/Unlock` (0.235) | `103c75883a844cc4abb0663413a9c336` (lock 과 공용) | 0.7 | 같음 |
+| `shop_levelup` | 상점 레벨업 | `UI.img/CashShopComplete` (0.809) 느낌 | `93ed79be2cc64778bd2ce0bc993c612c` (etc 0.836) | 0.6 | `a0f10d19dd36446e935ff0f784a83d2b` (etc 0.862) |
+| `card_appear` | 카드·결과 칸 등장(10장 동시면 첫 장만) | `UI.img/DragStart` (0.338) 대체 | `a67355e4eb7a42f9a7578489dfc32a5f` (etc 0.601) | 0.35 | — |
+| `gacha_start` | 뽑기 버튼(장신구·장비·펫·유물·큐브) | `UI.img/mysticSealWait` (1.304) | `7856ea5ded3745569c2837827941018c` (etc 1.358) | 0.55 | — |
+| `gacha_start_scroll` | 스킬 뽑기 시작 | `UI.img/ScrollOpen` (1.378) | `a057d99306ad4f36a6bd5502409e89c8` (etc 1.384) | 0.55 | — |
+| `reveal_rare` | 레어·에픽 공개 | `UI.img/royalStyle_common_end` (1.41) 느낌 | `da5a0d3c05a342b786b082c2a8d901d5` (etc 0.967) | 0.45 | `1f7f9d1e81fd44f284f045e8f38817f7` |
+| `reveal_unique` | 유니크 공개, 큐브 등급 상승 | `UI.img/wonderBerry_special_end` (1.20) | `03c8662f952b47cb9773532744abf92e` (item 1.202) | 0.55 | `b39a65fe47ac4fdf8a4c8a53c3994788` (etc 1.149) |
+| `reveal_legend` | 레전더리(+초월) 공개 | `UI.img/ArtifactGradeUp` (2.29) | `74c2d2c6d3044386a142b168adb3082a` (etc 2.299) | 0.6 | `9a5a09ba7ecc494eacd4f6fcc91e3a01` (etc 2.194) |
+| `reward_get` | 보상·아이템 획득 | `Game.img/PickUpItem` (1.118) | `b39a65fe47ac4fdf8a4c8a53c3994788` (etc 1.149) | 0.5 | — |
+| `meso_get` | 메소·다이아 획득 | `Game.img/PickUpItem` (동전) | `b60b80b3ae404ab4b41bfdc44f45407f` (etc 1.149) | 0.5 | `cbfed61f6291460e831b7dbfd32b2bc3` (etc 1.149) |
+| `success` | 합성·강화 성공 | `UI.img/EnchantSuccess` (2.136) | `9a5a09ba7ecc494eacd4f6fcc91e3a01` (etc 2.194) | 0.55 | `2bc2c08dab17475c85cb36e02f2c7c6b` (etc 2.194) |
+| `levelup` | 판 안 레벨업(서버, 유저 지정) | `Game.img/LevelUp` (5.02) | `20b32ab54bab4fada882247b81cb7225` (etc 4.885) | 0.6 | `655fec4efe3643d88eac1c686e5af922` (etc 3.892) |
+
+- 팝업 닫힘(`UI.img/MenuDown` 0.182)은 별도 소리 없음 — 닫기 클릭음이 이미 난다.
 
 ### 런타임 재생 패턴 (참고 — 위 공통 함수를 못 쓰는 특수한 경우만 화면 로직에 직접)
 
@@ -433,7 +485,7 @@ python3 .builder-work/review45/overview.py   # 전체 개요 이미지 output/pr
 
 ### 사운드 (`sounds.choice_card`, 볼륨 0.35~0.6)
 
-화면 열림 `b657509581d94fb7bb8d94bbf92e1485`(0.55) / 카드 등장(장마다) `79237981a231482f870075aa1df3edbb`(0.35) / 마우스 올림 `159bf70a74634bfc8e91a29e527a4be5`(0.4) / 고름 `3a93222977ee48308860974aaf4f4e01`(0.6, 기존 클릭음과 함께). 재생은 `[VRF] tarot sfx …` 로그로 확인. MSW 검색 색인에 원본 파일 이름이 없어, 원본 UI.img 소리와 길이·느낌이 가까운 것으로 골랐다.
+화면 열림 `45b40b9c2f08483eb54896e958ebd975`(0.55, 종이 펼침) / 카드 등장(장마다) `a67355e4eb7a42f9a7578489dfc32a5f`(0.35, 종이 바스락) / 마우스 올림 `159bf70a74634bfc8e91a29e527a4be5`(0.4) / 고름 `d1dff9bc09ac4f4d8ac3d00ca946b539`(0.6, 클릭음 없이 단독). 2026-12-05: 예전 열림·등장·고름 소리는 몬스터 분류 소리라 교체. 재생은 `[VRF] tarot sfx …` 로그로 확인. MSW 검색 색인에 원본 파일 이름이 없어, 원본 UI.img 소리와 길이·느낌이 가까운 것으로 골랐다.
 
 ### 새 선택 화면을 만들 때
 

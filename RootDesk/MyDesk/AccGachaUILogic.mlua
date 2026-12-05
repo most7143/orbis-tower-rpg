@@ -2,6 +2,8 @@
 script AccGachaUILogic extends Logic
 
 	property string RootPath = "/ui/CharGachaUI/Root/Acc"
+	-- 빈 장착 칸: 옛 장비창(UIWindow2 Equip backgrnd3) RING·PENDANT·EAR ACC 표기 칸 2배 (2026-12-06 밤샘, SSD 수정한리소스 slot_label)
+	property string SlotLabelRUIDs = "Ring=972bd85aeea94d09a66bd5865064d57c,Pendant=4bdcd7d3ac524b25a3ef6b68c0284faf,Earring=abebacec24be42e9be72c9a5caf64770"
 
 	property number RevealStart = 0.3
 
@@ -9,17 +11,7 @@ script AccGachaUILogic extends Logic
 
 	property number BusyTimeout = 6
 
-	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
-
-	property number SfxOpenVol = 0.55
-
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
-
-	property number SfxCardVol = 0.35
-
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
-
-	property number SfxPickVol = 0.6
+	-- 소리는 _UISoundLogic 키(gacha_start · reveal_*)로 낸다(UI-Kit-Guide "UI 소리 기준").
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -45,6 +37,7 @@ script AccGachaUILogic extends Logic
 		self:Bind(self:E("/Result/BtnOne"), function() self:Draw(1) end)
 		self:Bind(self:E("/Result/BtnTen"), function() self:Draw(10) end)
 		self:Bind(self:E("/Info/BtnRates"), function() self:ShowRates() end)
+		self:Bind(self:E("/Result/SkipHit"), function() self:Skip() end)
 		log("[VRF] AccGachaUILogic begin panel=" .. tostring(isvalid(self:E(""))))
 	end
 
@@ -105,22 +98,14 @@ script AccGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method string IconRUID(any d)
-		-- 귀고리는 아바타 아이템이라 thumbnail:// 접두어.
-		if d == nil or d.icon == nil or d.icon == "" then return "" end
-		if d.avatar then return "thumbnail://" .. d.icon end
-		return d.icon
-	end
-
-	@ExecSpace("ClientOnly")
 	method void SetIcon(Entity e, any d, number alpha)
+		-- 장신구 아이콘(공용 _IconLogic, 피벗 가운데). 귀고리는 아바타 아이템이라 썸네일로.
 		if not isvalid(e) then return end
-		local r = self:IconRUID(d)
-		if r == "" then
+		if d == nil or d.icon == nil or d.icon == "" then
 			e:SetEnable(false)
 			return
 		end
-		e.SpriteGUIRendererComponent.ImageRUID = DataRef(r)
+		if d.avatar then _IconLogic:SetThumb(e, d.icon) else _IconLogic:Set(e, d.icon) end
 		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, alpha)
 		e:SetEnable(true)
 	end
@@ -145,7 +130,13 @@ script AccGachaUILogic extends Logic
 			e:SetEnable(false)
 			return
 		end
-		e.SpriteGUIRendererComponent.Color = self:GradeColor(grade)
+		local thick = _CharGachaUILogic:GxThick(math.min(5, grade))
+		if thick ~= "" then
+			_IconLogic:Set(e, thick)
+			e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		else
+			e.SpriteGUIRendererComponent.Color = self:GradeColor(grade)
+		end
 		e:SetEnable(true)
 	end
 
@@ -167,7 +158,18 @@ script AccGachaUILogic extends Logic
 		local v = math.floor(d.value * mul * 10 + 0.5) / 10
 		local lines = { (string.gsub(d.label or "", "{v}", tostring(v))) }
 		if it ~= nil then
-			for _, s in ipairs(it.subs or {}) do table.insert(lines, "· " .. s[1] .. " +" .. tostring(s[2])) end
+			-- 부가 옵션: 내부 키(EliteDmg 등) 대신 AccessorySubTable 한국어 문구 (밤샘 3차: 툴팁에 영어 키가 보이던 문제)
+			if self._T.subLabels == nil then
+				self._T.subLabels = {}
+				local st = _DataService:GetTable("AccessorySubTable")
+				if st ~= nil then
+					for r = 1, st:GetRowCount() do self._T.subLabels[st:GetCell(r, "Effect")] = st:GetCell(r, "Label") end
+				end
+			end
+			for _, s in ipairs(it.subs or {}) do
+				local label = self._T.subLabels[s[1]] or s[1]
+				table.insert(lines, "<color=#9BF07A>+ " .. (string.gsub(label, "{v}", tostring(s[2]))) .. "</color>")
+			end
 		end
 		return table.concat(lines, "\n")
 	end
@@ -179,9 +181,11 @@ script AccGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnShow(boolean on)
+		-- 탭이 열리고 닫힐 때. 닫히면 연출만 멈추고 스킵 영역을 끈다(서버 지급은 이미 확정).
 		self._T.show = on
 		if not on then
 			self._T.queue = {}
+			_CharGachaUILogic:GxSkipShow(self:E("/Result"), false)
 			return
 		end
 		local gear = self:Gear()
@@ -208,7 +212,6 @@ script AccGachaUILogic extends Logic
 		-- 천장
 		local pityMax = math.max(1, math.floor(gear:Cfg("AccPityMax", 10)))
 		local pity = gear.AccPity
-		self:SetText("/Info/PityText", tostring(pity) .. " / " .. tostring(pityMax))
 		local fill = self:E("/Info/Pity/Fill")
 		if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(1, 480 * math.min(1, pity / pityMax)), fill.UITransformComponent.RectSize.y) end
 		-- 장착 3칸
@@ -224,7 +227,14 @@ script AccGachaUILogic extends Logic
 				self:SetGrade(self:E(base .. "/Grade"), it.grade)
 			else
 				local icon = self:E(base .. "/Icon")
-				if isvalid(icon) then icon:SetEnable(false) end
+				local lab = string.match(self.SlotLabelRUIDs, s .. "=(%w+)")
+				if isvalid(icon) then
+					if lab ~= nil then
+						_IconLogic:Set(icon, lab)
+						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+						icon:SetEnable(true)
+					else icon:SetEnable(false) end
+				end
 				self:SetGrade(self:E(base .. "/Grade"), 0)
 			end
 			local sel = self:E(base .. "/Sel")
@@ -251,12 +261,11 @@ script AccGachaUILogic extends Logic
 		-- 버튼
 		local c1 = math.floor(gear:Cfg("AccPull1Cost", 100))
 		local c10 = math.floor(gear:Cfg("AccPull10Cost", 900))
-		self:SetButtonText("/Result/BtnOne", "1회 뽑기 · " .. tostring(c1))
-		self:SetButtonText("/Result/BtnTen", "10회 뽑기 · " .. tostring(c10))
+		_CharGachaUILogic:GxCost(self:E("/Result/BtnOne"), "1회", _CharGachaUILogic.DiaRUID, c1)
+		_CharGachaUILogic:GxCost(self:E("/Result/BtnTen"), "10회", _CharGachaUILogic.DiaRUID, c10)
 		local busy = self:Busy() or not gear.GearLoaded
 		_UIButtonLogic:SetDisabled(self:E("/Result/BtnOne"), busy or roster.Diamonds < c1)
 		_UIButtonLogic:SetDisabled(self:E("/Result/BtnTen"), busy or roster.Diamonds < c10)
-		self:SetText("/Result/Msg", self._T.msg or "")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -282,19 +291,17 @@ script AccGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ClearCells()
+		-- 0 대기: 결과 칸 10개를 원본 카드 뒷면으로.
 		self._T.items = {}
-		for i = 1, 10 do
-			local c = self:E("/Result/Cell" .. tostring(i))
-			if isvalid(c) then
-				local q = c:GetChildByName("Q")
-				if isvalid(q) then q:SetEnable(true) end
-				local icon = c:GetChildByName("Icon")
-				if isvalid(icon) then icon:SetEnable(false) end
-				self:SetGrade(c:GetChildByName("Grade"), 0)
-				local tag = c:GetChildByName("Tag")
-				if isvalid(tag) then tag.TextGUIRendererComponent.Text = "" end
-			end
-		end
+		for i = 1, 10 do _CharGachaUILogic:GxBack(self:E("/Result/Cell" .. tostring(i))) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Cells()
+		-- 결과 칸 목록 (시작 연출용).
+		local list = {}
+		for i = 1, 10 do table.insert(list, self:E("/Result/Cell" .. tostring(i))) end
+		return list
 	end
 
 	@ExecSpace("ClientOnly")
@@ -302,12 +309,12 @@ script AccGachaUILogic extends Logic
 		local gear = self:Gear()
 		if gear == nil or self:Busy() then return end
 		self._T.busy = self.BusyTimeout
-		self._T.msg = ""
 		self:ClearCells()
 		local btn = "/Result/BtnOne"
 		if n == 10 then btn = "/Result/BtnTen" end
-		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
-		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		self._T.btn = self:E(btn)
+		-- 1 시작
+		_CharGachaUILogic:GxStart(self._T.btn, "gacha_start", self:Cells())
 		gear:RequestAccGacha(n)
 		self:Refresh()
 		log("[VRF] acc gacha ui draw n=" .. tostring(n))
@@ -320,8 +327,8 @@ script AccGachaUILogic extends Logic
 		local code = gear.GearMsg or ""
 		if code ~= "ok" then
 			local t = "뽑을 수 없습니다"
-			if code == "err_dia" then t = "다이아가 부족합니다" elseif code == "err_lobby" then t = "로비에서만 뽑을 수 있습니다" end
-			self._T.msg = "<color=#D94545>" .. t .. "</color>"
+			if code == "err_dia" then t = "다이아 부족" elseif code == "err_lobby" then t = "로비에서만 가능" end
+			_CharGachaUILogic:GxFail(self._T.btn, self:E("/Result"), t)
 			self:Refresh()
 			return
 		end
@@ -331,6 +338,7 @@ script AccGachaUILogic extends Logic
 		self._T.queue = {}
 		local i = 0
 		local refund = 0
+		local best = 1
 		for tok in string.gmatch(f[3] or "", "[^,]+") do
 			local p = {}
 			for x in string.gmatch(tok, "[^%.]+") do table.insert(p, x) end
@@ -339,45 +347,67 @@ script AccGachaUILogic extends Logic
 				i = i + 1
 				local mark = p[3] or "N"
 				if string.sub(mark, 1, 1) == "D" then refund = refund + (tonumber(string.sub(mark, 2)) or 0) end
-				self._T.items[i] = { d = d, grade = tonumber(p[2]) or 1, mark = mark }
-				table.insert(self._T.queue, { t = self.RevealStart + (i - 1) * self.RevealInterval, i = i })
+				local g = math.floor(tonumber(p[2]) or 1)
+				self._T.items[i] = { d = d, grade = g, mark = mark }
+				if g > best then best = g end
 			end
 		end
-		if refund > 0 then self._T.msg = "중복 장신구 → 다이아 " .. tostring(refund) end
+		-- 2 전조(유니크 이상) → 3 공개 대기열. 레전더리면 마지막 칸 앞에서 0.25초 쉰다.
+		local extra = _CharGachaUILogic:GxOmen(self._T.btn, math.min(5, best))
+		for k = 1, i do
+			local tt = self.RevealStart + extra + (k - 1) * self.RevealInterval
+			if best >= 5 and k == i and i > 1 then tt = tt + 0.25 end
+			table.insert(self._T.queue, { t = tt, i = k })
+		end
+		self._T.summary = ""
+		if refund > 0 then self._T.summary = "다이아 +" .. tostring(refund) end
 		self._T.qTime = 0
-		log("[VRF] acc gacha ui result n=" .. tostring(i) .. " refund=" .. tostring(refund))
+		_CharGachaUILogic:GxSkipShow(self:E("/Result"), i > 0)
+		log("[VRF] gacha reveal tab=acc n=" .. tostring(i) .. " best=" .. tostring(math.min(5, best)) .. " refund=" .. tostring(refund))
 		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
-	method void Reveal(integer i)
+	method string Reveal(integer i, boolean quiet)
+		-- 3 공개: 아이콘 → 등급 배경·테두리·이펙트·소리(공통 GxReveal) → 꼬리표(NEW 배지 / 등급 상승 별 / 다이아 환급). 공개 소리 키를 돌려준다.
 		local rec = self._T.items[i]
 		local c = self:E("/Result/Cell" .. tostring(i))
-		if rec == nil or not isvalid(c) then return end
-		local q = c:GetChildByName("Q")
-		if isvalid(q) then q:SetEnable(false) end
+		if rec == nil or not isvalid(c) then return "" end
 		self:SetIcon(c:GetChildByName("Icon"), rec.d, 1)
-		self:SetGrade(c:GetChildByName("Grade"), rec.grade)
-		local tag = "NEW"
-		local col = "#347F24"
+		local key = _CharGachaUILogic:GxReveal(c, math.min(5, rec.grade), quiet)
 		local k = string.sub(rec.mark, 1, 1)
 		if k == "U" then
-			tag = "▲"
-			col = "#1F5FA8"
+			_CharGachaUILogic:GxBadge(c, "up", "", "")
 		elseif k == "D" then
-			tag = "+" .. string.sub(rec.mark, 2)
-			col = "#5C6675"
-		end
-		self:SetText("/Result/Cell" .. tostring(i) .. "/Tag", "<color=" .. col .. ">" .. tag .. "</color>")
-		_MainPanelLogic:UiRiseIn(c, 0, 24, 0.25)
-		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
-		if rec.grade >= 3 then
-			local keys = { [3] = "fx_reveal_epic", [4] = "fx_reveal_unique", [5] = "fx_reveal_legendary" }
-			_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), keys[math.min(5, rec.grade)])
-			_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
+			_CharGachaUILogic:GxBadge(c, "refund", "+" .. string.sub(rec.mark, 2), _CharGachaUILogic.DiaRUID)
 		else
-			_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+			_CharGachaUILogic:GxBadge(c, "new", "", "")
 		end
+		return key
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Skip()
+		-- 스킵(결과 영역 클릭·ESC): 남은 칸을 이펙트 없이 바로 공개하고, 남은 칸 중 가장 높은 공개 소리 한 번.
+		if not self._T.show or #self._T.queue == 0 then return end
+		local keys = {}
+		for _, q in ipairs(self._T.queue) do table.insert(keys, self:Reveal(q.i, true)) end
+		log("[VRF] gacha skip tab=acc rest=" .. tostring(#self._T.queue))
+		self._T.queue = {}
+		_UISoundLogic:PlayBest(keys)
+		self:FinishReveal()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FinishReveal()
+		-- 4 결과: 스킵 영역 끄기, 중복 환급 요약 토스트, 버튼 다시 켜기.
+		_CharGachaUILogic:GxSkipShow(self:E("/Result"), false)
+		if self._T.summary ~= nil and self._T.summary ~= "" then
+			_CharGachaUILogic:GxToast(self:E("/Result"), self._T.summary, false)
+			_UISoundLogic:Play("meso_get")
+		end
+		self._T.summary = ""
+		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -401,7 +431,7 @@ script AccGachaUILogic extends Logic
 		for _, g in ipairs(gear:AccGradeList()) do
 			if g.chance > 0 then table.insert(lines, "<color=#" .. g.color .. ">" .. g.name .. "</color>  " .. tostring(math.floor(g.chance * 1000 / math.max(1, sum) + 0.5) / 10) .. "%") end
 		end
-		table.insert(lines, tostring(math.floor(gear:Cfg("AccPityMax", 10))) .. "회째 유니크 이상 확정")
+		table.insert(lines, "천장 " .. tostring(gear.AccPity) .. " / " .. tostring(math.floor(gear:Cfg("AccPityMax", 10))) .. " · 마지막 회 유니크 이상 확정")
 		_TooltipLogic:ShowText(self:E("/Info/BtnRates"), "장신구 뽑기 확률", table.concat(lines, "\n"))
 	end
 
@@ -425,10 +455,10 @@ script AccGachaUILogic extends Logic
 			self._T.qTime = (self._T.qTime or 0) + delta
 			local rest = {}
 			for _, q in ipairs(self._T.queue) do
-				if self._T.qTime >= q.t then self:Reveal(q.i) else table.insert(rest, q) end
+				if self._T.qTime >= q.t then self:Reveal(q.i, false) else table.insert(rest, q) end
 			end
 			self._T.queue = rest
-			if #rest == 0 then self:Refresh() end
+			if #rest == 0 then self:FinishReveal() end
 		end
 		local roster = self:Roster()
 		local sig = gear.AccData .. "|" .. gear.AccEquip .. "|" .. tostring(gear.AccPity)

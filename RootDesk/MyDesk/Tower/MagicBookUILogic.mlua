@@ -12,15 +12,11 @@ script MagicBookUILogic extends Logic
 	property number RiseDist = 40
 	property number RiseDur = 0.35
 	property number RiseStep = 0.09
-	-- 선택 카드 화면 공통 효과음 (UI-Kit-Guide §11, TarotLogic 과 같은 RUID)
-	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
-	property string SfxHover = "159bf70a74634bfc8e91a29e527a4be5"
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
-	property number SfxOpenVol = 0.55
-	property number SfxCardVol = 0.35
-	property number SfxHoverVol = 0.4
-	property number SfxPickVol = 0.6
+	-- 효과음 = _UISoundLogic 소리 키(2026-12-06, UI-Kit-Guide "UI 소리 기준"). mob 분류 RUID 를 쓰지 않는다.
+	property string SfxOpen = "popup_open"
+	property string SfxCard = "card_appear"
+	property string SfxHover = "hover"
+	property string SfxPick = "reward_get"
 	-- 원형 직업 초상 (원본 초상을 원형으로 자른 그림, output/ui/job_bust_portraits/round). 없는 직업은 직업 표 IconRUID
 	property string RoundPortraits = "Hero=850959016e04439b8636d8de9595b9a0,Bishop=96edb0a048a94ea1bf7740dfb6e2f9fb,Bowmaster=0c1a73e7385b46a2a69606b6027a1f33,NightLord=6140285b90584dc7b7eadece7b3b4a90,Viper=75f87e018f51433889654c17135ccd34"
 	-- 고를 돌파가 없는 직업 카드 색
@@ -57,6 +53,11 @@ script MagicBookUILogic extends Logic
 			end
 		end
 		self._T.shown = nil
+		-- 시작할 때는 연출 없이 바로 숨긴다
+		for _, n in ipairs({ "Dim", "Win" }) do
+			local e = self:Find(n)
+			if isvalid(e) then e:SetEnable(false) end
+		end
 		self:Show(false)
 		log("[VRF] MagicBookUILogic begin jobs=" .. tostring(t ~= nil and t:GetRowCount() or 0))
 	end
@@ -97,10 +98,10 @@ script MagicBookUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void PlaySfx(string ruid, number vol, string tag)
-		-- 선택 카드 화면 효과음 + 확인 로그.
-		if ruid == "" then return end
-		_SoundService:PlaySound(ruid, vol)
+	method void PlaySfx(string key, string tag)
+		-- 선택 카드 화면 효과음(소리 키) + 확인 로그.
+		if key == "" then return end
+		_UISoundLogic:Play(key)
 		log("[VRF] book sfx " .. tag)
 	end
 
@@ -109,9 +110,17 @@ script MagicBookUILogic extends Logic
 		-- 화면 켜기/끄기.
 		if self._T.shown == on then return end
 		self._T.shown = on
-		for _, n in ipairs({ "Dim", "Win" }) do
-			local e = self:Find(n)
-			if isvalid(e) then e:SetEnable(on) end
+		local dim = self:Find("Dim")
+		local win = self:Find("Win")
+		if on then
+			if isvalid(dim) then dim:SetEnable(true) end
+			if isvalid(win) then win:SetEnable(true) end
+		else
+			-- 닫힘 연출: 창은 위로 사라지고, 끝나면(다시 열리지 않았을 때) 어둡게 판도 끈다
+			_MainPanelLogic:PopupClose(win, function()
+				if not self._T.shown and isvalid(dim) then dim:SetEnable(false) end
+			end)
+			if not isvalid(win) and isvalid(dim) then dim:SetEnable(false) end
 		end
 		if not on then
 			self._T.key = nil
@@ -163,7 +172,7 @@ script MagicBookUILogic extends Logic
 					local portrait = isvalid(clip) and clip:GetChildByName("Portrait") or nil
 					local icon = string.match("," .. self.RoundPortraits .. ",", "," .. m.job .. "=([%w]+),") or def.icon
 					if isvalid(portrait) and icon ~= "" then
-						portrait.SpriteGUIRendererComponent.ImageRUID = DataRef(icon)
+						_IconLogic:Set(portrait, icon)
 						portrait.SpriteGUIRendererComponent.Color = ok and Color(1, 1, 1, 1) or self.DisabledTint
 					end
 					-- 카드 틀 색 = 직업군 (돌파 카드와 같은 표, TarotLogic.CardFrameForJob)
@@ -183,7 +192,7 @@ script MagicBookUILogic extends Logic
 		_MainPanelLogic:PopupOpen(self:Find("Win"))
 		_MainPanelLogic:UiRiseIn(self:Find("Win/Title"), 0, self.RiseDist, self.RiseDur)
 		_MainPanelLogic:UiRiseIn(self:Find("Win/Stone"), 0.06, self.RiseDist, self.RiseDur)
-		self:PlaySfx(self.SfxOpen, self.SfxOpenVol, "open")
+		self:PlaySfx(self.SfxOpen, "open")
 		self._T.sfxQueue = {}
 		for k, card in ipairs(shown) do
 			local d = 0.2 + (k - 1) * self.RiseStep
@@ -201,7 +210,7 @@ script MagicBookUILogic extends Logic
 		if on and not card.ButtonComponent.Enable then on = false end
 		local was = self._T.hover[slot] == true
 		self._T.hover[slot] = on
-		if on and not was then self:PlaySfx(self.SfxHover, self.SfxHoverVol, "hover") end
+		if on and not was then self:PlaySfx(self.SfxHover, "hover") end
 		local sel = card:GetChildByName("Sel")
 		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, on) end
 	end
@@ -213,7 +222,7 @@ script MagicBookUILogic extends Logic
 		if mgr == nil or mgr.RunState ~= "BOOK" then return end
 		local m = (self._T.mems or {})[slot]
 		if m == nil or m.remain <= 0 then return end
-		self:PlaySfx(self.SfxPick, self.SfxPickVol, "pick")
+		self:PlaySfx(self.SfxPick, "pick")
 		mgr:RequestBookJob(slot)
 		log("[VRF] book job clicked " .. tostring(slot) .. " " .. m.job)
 	end
@@ -226,7 +235,7 @@ script MagicBookUILogic extends Logic
 			for i = #q, 1, -1 do
 				q[i].t = q[i].t - delta
 				if q[i].t <= 0 then
-					self:PlaySfx(self.SfxCard, self.SfxCardVol, q[i].tag)
+					self:PlaySfx(self.SfxCard, q[i].tag)
 					table.remove(q, i)
 				end
 			end

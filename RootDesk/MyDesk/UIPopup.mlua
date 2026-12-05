@@ -1,6 +1,10 @@
 @Logic
 script UIPopup extends Logic
 
+	-- 공용 확인 팝업(PopupGroup). 2026-12-06 정리: 크기 0.5→1 트윈(스케일 변화 금지)을 공통 연출로 바꿨다.
+	-- 열림 = _MainPanelLogic:PopupOpen(창), 닫힘 = PopupClose(창) 후 그룹을 끈다. 확인·취소 클릭음 추가.
+	-- 2026-12-06 기준 프로젝트 안에 _UIPopup 호출처는 없다(쓸 때 Open(message, onOk, onCancel)).
+
 	property TextGUIRendererComponent message = "3606e39d-32de-427e-8d23-b38af810a3b4"
 
 	property ButtonComponent btnOk = "94a274e4-4111-40f1-924d-c95a3a1f14d5"
@@ -15,108 +19,94 @@ script UIPopup extends Logic
 
 	property any onCancel = nil
 
-	property number duration = 0.15
-
-	property number from = 0.5
-
-	property number to = 1
-
 	property boolean isOpen = false
 
-	property boolean isTweenPlaying = false
-
-	property number tweenEventId = 0
+	property boolean isClosing = false
 
 	property any okHandler = nil
 
 	property any cancelHandler = nil
 
+	@ExecSpace("ClientOnly")
 	method void Open(string message, any onOk, any onCancel)
-		if self.isOpen == true then
+		-- 팝업 열기: 문구·콜백을 받고 버튼을 연결한 뒤 공통 열림 연출.
+		if self.isOpen == true and self.isClosing == false then
 			return
 		end
+		self:Unbind()
 		self.isOpen = true
+		self.isClosing = false
 		self.popupGroup.Enable = true
+		self.popup:SetEnable(true)
 		self.message.Text = message
 		self.onOk = onOk
 		self.onCancel = onCancel
-		
-		
-		self.okHandler = self.btnOk.Entity:ConnectEvent(ButtonClickEvent,self.OnClickOk)
-		self.cancelHandler = self.btnCancel.Entity:ConnectEvent(ButtonClickEvent,self.OnClickCancel)
-		self:StartTween(true)
+		self.okHandler = self.btnOk.Entity:ConnectEvent(ButtonClickEvent, self.OnClickOk)
+		self.cancelHandler = self.btnCancel.Entity:ConnectEvent(ButtonClickEvent, self.OnClickCancel)
+		_MainPanelLogic:PopupOpen(self.popup)
+		_UISoundLogic:Play("popup_open")
+		log("[VRF] UIPopup open")
 	end
 
+	@ExecSpace("ClientOnly")
 	method void OnClickOk()
-		if self.isTweenPlaying == true then
+		-- 확인: 클릭음 → 콜백 → 닫기.
+		if self.isClosing == true then
 			return
 		end
-		if self.onOk ~= nil then
-			self.onOk()
-			self.onOk = nil
+		_UISoundLogic:PlayClick()
+		local fn = self.onOk
+		self.onOk = nil
+		self.onCancel = nil
+		if fn ~= nil then
+			fn()
 		end
 		self:Close()
 	end
 
+	@ExecSpace("ClientOnly")
 	method void OnClickCancel()
-		if self.isTweenPlaying == true then
+		-- 취소: 클릭음 → 콜백 → 닫기.
+		if self.isClosing == true then
 			return
 		end
-		if self.onCancel ~= nil then
-			self.onCancel()
-			self.onCancel = nil
+		_UISoundLogic:PlayClick()
+		local fn = self.onCancel
+		self.onOk = nil
+		self.onCancel = nil
+		if fn ~= nil then
+			fn()
 		end
 		self:Close()
 	end
 
-	method void Close()
-		self.btnOk.Entity:DisconnectEvent(ButtonClickEvent,self.okHandler)
-		self.btnCancel.Entity:DisconnectEvent(ButtonClickEvent,self.cancelHandler)
-		self:StartTween(false)
+	@ExecSpace("ClientOnly")
+	method void Unbind()
+		-- 버튼 연결 해제.
+		if self.okHandler ~= nil and isvalid(self.btnOk) then self.btnOk.Entity:DisconnectEvent(ButtonClickEvent, self.okHandler) end
+		if self.cancelHandler ~= nil and isvalid(self.btnCancel) then self.btnCancel.Entity:DisconnectEvent(ButtonClickEvent, self.cancelHandler) end
+		self.okHandler = nil
+		self.cancelHandler = nil
 	end
 
-	method void StartTween(boolean open)
-		
-		local transform = self.popup.UITransformComponent
-		local canvasGroup = self.popupGroup.CanvasGroupComponent 
-		if open == true then
-			canvasGroup.GroupAlpha = 0
-			transform.UIScale = Vector3(self.from,self.from,1)
-		else
-			transform.UIScale = Vector3(self.to,self.to,1)
-		end
-		self.isTweenPlaying = true
-		local time = 0
-		
-		
-		local preTime = _UtilLogic.ElapsedSeconds
-		
-		local tween = function()
-			local delta = _UtilLogic.ElapsedSeconds - preTime
-			time = time + delta
-			local timeValue = time	
-			preTime = _UtilLogic.ElapsedSeconds
-		
-			if time >= self.duration then
-				timeValue = self.duration
-				if open == false then
-					self.popupGroup.Enable = false
-					self.isOpen = false
-				end
-				self.isTweenPlaying = false
-				_TimerService:ClearTimer(self.tweenEventId)
-		
-			end
-			if open == false then
-				timeValue = self.duration - timeValue
-			end
-			local tweenValue = _TweenLogic:Ease(self.from, self.to, 
-				self.duration, EaseType.SineEaseIn, timeValue)
-			transform.UIScale = Vector3(tweenValue,tweenValue,1)
-			canvasGroup.GroupAlpha = timeValue / self.duration
-		end
-		self.tweenEventId = _TimerService:SetTimerRepeat(tween,1/60)
-		
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 닫기: 버튼을 끊고 공통 닫힘 연출(위로 16px + 알파) 뒤 그룹을 끈다.
+		self:Unbind()
+		self.isClosing = true
+		_MainPanelLogic:PopupClose(self.popup, function()
+			if self.isClosing ~= true then return end
+			self.isClosing = false
+			self.isOpen = false
+			if isvalid(self.popupGroup) then self.popupGroup.Enable = false end
+			log("[VRF] UIPopup closed")
+		end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 종료 시 버튼 연결 해제.
+		self:Unbind()
 	end
 
 end

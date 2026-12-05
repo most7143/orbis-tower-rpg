@@ -2,6 +2,7 @@
 script AccountUILogic extends Logic
     property string TitleTagModel = "accounttitletag"
     property integer CosmeticSlots = 24
+    property integer SummaryLineChars = 96  -- 레벨별 효과 요약 한 줄 글자 수(항목 단위 줄바꿈)
     property string Base = "/ui/AccountUI/Root"
     -- 3-B(2026-11-27): 왼쪽 메뉴 = 키트 탭(tab_*, 선택 파랑), 닫기 = 키트 close_*, 적용 = 공용 초록 버튼.
     -- 2026-12-02 왼쪽 메뉴 = 원본 이벤트 목록 버튼(UIEventList UIList/tabs, output/ui/account_menu/)
@@ -51,6 +52,18 @@ script AccountUILogic extends Logic
     end
 
     @ExecSpace("ClientOnly")
+    method void PortraitIcon(Entity e, string ruid)
+        -- 초상 아이콘: 공용 아이콘 함수(피벗 중앙 보정)로 넣고 흰색 틴트. Image()는 버튼 상태 그림 전용.
+        if not isvalid(e) or ruid == "" then return end
+        _IconLogic:Set(e, ruid)
+        e.SpriteGUIRendererComponent.Color = Color(1,1,1,1)
+        if not self._T.portraitLogged then
+            self._T.portraitLogged = true
+            log("[VRF] AccountUILogic portrait via IconLogic " .. e.Name)
+        end
+    end
+
+    @ExecSpace("ClientOnly")
     method void Image(Entity e, string ruid)
         -- 무문자 스프라이트를 명시적으로 흰색 틴트로 표시한다.
         if not isvalid(e) or ruid == "" then return end
@@ -79,7 +92,8 @@ script AccountUILogic extends Logic
         self:Listen(e, UITouchUpEvent, function() rec.pressed=false self:PaintButton(rec) end)
         self:Listen(e, ButtonClickEvent, function()
             if rec.disabled or not rec.e.EnabledInHierarchy then return end
-            _UISoundLogic:PlayClick()
+            -- 왼쪽 메뉴 탭 = 키 tab, 그 밖의 버튼 = 클릭음 (UI 소리 기준 2026-12-06)
+            if string.find(rec.e.Path,"/MenuArea/",1,true)~=nil then _UISoundLogic:Play("tab") else _UISoundLogic:PlayClick() end
             fn()
         end)
         self:PaintButton(rec)
@@ -221,7 +235,8 @@ script AccountUILogic extends Logic
         local s=math.min(1,maxW/item.w)
         if maxW>=300 then s=math.min(1.4,maxW/item.w) end
         local sp=tag.SpriteGUIRendererComponent
-        if sp.ImageRUID.DataId~=item.icon then sp.ImageRUID=DataRef(item.icon) end
+        -- 그림은 공용 아이콘 함수로(피벗 가운데·PreserveSprite None 보정 포함)
+        _IconLogic:Set(tag,item.icon)
         sp.Type=ImageType.Sliced
         sp.Color=unlocked and Color(1,1,1,1) or Color(0.5,0.5,0.52,1)
         tag.UITransformComponent.RectSize=Vector2(item.w*s,item.h*s)
@@ -250,7 +265,18 @@ script AccountUILogic extends Logic
         end
         local parts={}
         for _,n in ipairs(order) do table.insert(parts,n.." "..sign[n]..tostring(sum[n])..unit[n]) end
-        return table.concat(parts,"   ·   ")
+        -- 엔진 자동 줄바꿈이 "메소 획득 / +10%"처럼 한 항목을 두 줄로 가르므로, 항목 사이에서만 직접 줄을 나눈다(2026-12-06 밤샘).
+        -- 줄바꿈 없는 공백(U+00A0)은 이 폰트에서 효과가 없었다.
+        local sep="   ·   "
+        local out="" local lineLen=0
+        for i,part in ipairs(parts) do
+            local len=utf8.len(part) or #part
+            if i>1 then
+                if lineLen+7+len>self.SummaryLineChars then out=out.."\n" lineLen=0 else out=out..sep lineLen=lineLen+7 end
+            end
+            out=out..part lineLen=lineLen+len
+        end
+        return out
     end
 
     @ExecSpace("ClientOnly")
@@ -293,9 +319,10 @@ script AccountUILogic extends Logic
         local r = _EntityService:GetEntityByPath(self.Base)
         r:SetEnable(true)
         self:E("Window"):SetEnable(true)
-        -- 공통 팝업 열림 연출(크기 0.92→1 + 알파, _MainPanelLogic:PopupOpen). 예전 아래→위 미끄럼은 쓰지 않는다.
+        -- 공통 팝업 열림 연출(아래 24px에서 0.2초 올라오며 알파 0→1, _MainPanelLogic:PopupOpen). 제자리 = (0,-15)(기존 실행 위치 유지).
         self:E("Window").UITransformComponent.anchoredPosition=Vector2(0,-15)
         _MainPanelLogic:PopupOpen(self:E("Window"))
+        _UISoundLogic:Play("popup_open")
         self._T.reveal=nil
         self:Tab(1)
         log("[VRF] account open")
@@ -305,8 +332,12 @@ script AccountUILogic extends Logic
     method void Close()
         -- 미적용 미리보기를 버리고 장착 상태로 돌아간다.
         self._T.open=false self._T.wheelTarget=nil self._T.preview=nil self._T.pending=false
-        local r = _EntityService:GetEntityByPath(self.Base)
-        if isvalid(r) then r:SetEnable(false) end
+        -- 공통 팝업 닫힘 연출(위로 16px + 알파 1→0) 뒤 루트를 끈다. 닫히는 중 다시 열면 열림이 이긴다.
+        _MainPanelLogic:PopupClose(self:E("Window"),function()
+            if self._T.open then return end
+            local r = _EntityService:GetEntityByPath(self.Base)
+            if isvalid(r) then r:SetEnable(false) end
+        end)
         self:Refresh()
     end
 
@@ -365,13 +396,13 @@ script AccountUILogic extends Logic
         local name=_UserService.LocalPlayer.PlayerComponent.Nickname
         if name=="" then name="모험가" end
         if isvalid(self._T.chip) then
-            self:Image(self._T.chip:GetChildByName("Portrait"),self:Portrait(e.AccountProfile))
+            self:PortraitIcon(self._T.chip:GetChildByName("Portrait"),self:Portrait(e.AccountProfile))
             self:SquareFrame(self._T.chip:GetChildByName("Frame"),e.AccountFrame)
             self._T.chip:GetChildByName("Name").TextGUIRendererComponent.Text=name
             self._T.chip:GetChildByName("Level").TextGUIRendererComponent.Text=tostring(e.AccountLevel)
         end
         local left="Window/LeftPanel/ProfileArea/"
-        self:Image(self:E(left.."Portrait"),self:Portrait(e.AccountProfile))
+        self:PortraitIcon(self:E(left.."Portrait"),self:Portrait(e.AccountProfile))
         self:SquareFrame(self:E(left.."Frame"),e.AccountFrame)
         self:Text(left.."Name",name)
         self:Text(left.."Level",e.AccountLoaded and tostring(e.AccountLevel) or "-")
@@ -400,7 +431,7 @@ script AccountUILogic extends Logic
                     -- 프레임 탭도 현재 초상을 원본 테두리 안에 보여 준다(테두리 색만 항목마다 다름)
                     icon:SetEnable(kind~="title") border:SetEnable(kind~="title") tag:SetEnable(kind=="title" and item.id~="none")
                     if kind~="title" then
-                        self:Image(icon,self:Portrait(kind=="profile" and item.id or e.AccountProfile))
+                        self:PortraitIcon(icon,self:Portrait(kind=="profile" and item.id or e.AccountProfile))
                         self:SquareFrame(border,kind=="frame" and item.id or e.AccountFrame)
                     end
                     if kind=="title" and item.id~="none" then self:TitleTag(tag,item,170,unlocked) end
@@ -414,10 +445,14 @@ script AccountUILogic extends Logic
                         lock:SetEnable(not unlocked)
                         lock.UITransformComponent.anchoredPosition=kind=="title" and Vector2(0,70) or Vector2(0,38)
                         lock.UITransformComponent.RectSize=kind=="title" and Vector2(26,30) or Vector2(40,46)
+                        -- 칭호 칸은 밝은 바탕 위라 흰 자물쇠가 안 보임 → 진한 회색(초상 칸은 어두운 초상 위라 흰색 유지, 2026-12-06 밤샘)
+                        if lock.SpriteGUIRendererComponent ~= nil then lock.SpriteGUIRendererComponent.Color=kind=="title" and Color(0.45,0.48,0.54,1) or Color(1,1,1,1) end
                     end
                     if isvalid(lockLv) then
                         lockLv:SetEnable(not unlocked) lockLv.TextGUIRendererComponent.Text="Lv."..tostring(item.level)
                         lockLv.UITransformComponent.anchoredPosition=kind=="title" and Vector2(0,-22) or Vector2(0,-2)
+                        lockLv.TextGUIRendererComponent.FontColor=kind=="title" and Color(0.42,0.46,0.52,1) or Color(1,1,1,1)
+                        lockLv.TextGUIRendererComponent.OutlineColor=kind=="title" and Color(1,1,1,0) or Color(0.078,0.102,0.157,1)
                     end
                     if isvalid(equipped) then equipped:SetEnable(item.id==owned) end
                 end
@@ -429,7 +464,7 @@ script AccountUILogic extends Logic
             avatar:SetEnable(kind~="title") border:SetEnable(kind~="title") tag:SetEnable(kind=="title" and selected~=nil and selected.id~="none")
             if selected~=nil then
                 if kind~="title" then
-                    self:Image(avatar,self:Portrait(kind=="profile" and selected.id or e.AccountProfile))
+                    self:PortraitIcon(avatar,self:Portrait(kind=="profile" and selected.id or e.AccountProfile))
                     self:SquareFrame(border,kind=="frame" and selected.id or e.AccountFrame)
                 elseif selected.id~="none" then self:TitleTag(tag,selected,300,true) end
                 self:Text(base.."Preview/State",selected.id==owned and "장착 중" or "미리보기")

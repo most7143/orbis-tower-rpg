@@ -12,6 +12,7 @@ script CharacterUILogic extends Logic
 	property number BusyTimeout = 3
 	property number MsgDuration = 2.5
 	property integer DrawCostOne = 10
+	property string BookIconRUID = "61cd7f59662e4a388c1bdca6b34a08f9"
 	property integer DrawCostTen = 100
 	property Color TextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SubColor = Color(0.36, 0.40, 0.46, 1)
@@ -382,7 +383,7 @@ script CharacterUILogic extends Logic
 		local e = self:E(rel)
 		if not isvalid(e) then return end
 		local ruid = self._T.tierIcons[math.max(1, math.min(5, tier))] or ""
-		if e.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+		_IconLogic:Set(e, ruid)
 		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 		if e.Enable ~= shown then e:SetEnable(shown) end
 	end
@@ -512,7 +513,7 @@ script CharacterUILogic extends Logic
 					self:SetTierBadge(cardRel .. "/TierBadge", tier, c.unlocked)
 					local icon = self:E(cardRel .. "/Icon")
 					if isvalid(icon) then
-						icon.SpriteGUIRendererComponent.ImageRUID = DataRef(j.icon)
+						_IconLogic:Set(icon, j.icon)
 						-- 직업 초상: 칸 안에서 비율 유지·가운데 (늘어나거나 잘리지 않게)
 						icon.SpriteGUIRendererComponent.PreserveSprite = PreserveSpriteType.AspectOnly
 						if c.unlocked then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else icon.SpriteGUIRendererComponent.Color = Color(0.70, 0.70, 0.70, 1) end
@@ -589,7 +590,7 @@ script CharacterUILogic extends Logic
 		if isvalid(av) then self:ShowSlotAvatar(roster, av, 9, job, pt) end
 		local tierIcon = self:E("Detail/TierIcon")
 		local tierRuid = self._T.tierIcons[math.max(1, math.min(#self._T.tierIcons, pt))] or ""
-		if isvalid(tierIcon) and tierIcon.SpriteGUIRendererComponent.ImageRUID.DataId ~= tierRuid then tierIcon.SpriteGUIRendererComponent.ImageRUID = DataRef(tierRuid) end
+		if isvalid(tierIcon) then _IconLogic:Set(tierIcon, tierRuid) end
 		local atMax = tier >= maxTier and level >= roster:MaxLevel()
 		if atMax then
 			self:SetText("Detail/LevelText", "Lv." .. tostring(level), nil)
@@ -661,8 +662,9 @@ script CharacterUILogic extends Logic
 			local deckOk = self:Deck() ~= nil
 			self:SetShown("Detail/BtnPromote", deckOk)
 			self:SetShown("Detail/BtnPromoteCommon", deckOk)
-			self:SetText("Detail/BtnPromote", "뽑기 ×1  (" .. tostring(self.DrawCostOne) .. ")", nil)
-			self:SetText("Detail/BtnPromoteCommon", "뽑기 ×10  (" .. tostring(self.DrawCostTen) .. ")", nil)
+			-- 뽑기 화면과 같은 표기: 버튼 글자 = 횟수, 비용 = 스킬북 아이콘 + 숫자(Labels/Cost)
+			_CharGachaUILogic:GxCost(self:E("Detail/BtnPromote"), "1회", self.BookIconRUID, self.DrawCostOne)
+			_CharGachaUILogic:GxCost(self:E("Detail/BtnPromoteCommon"), "10회", self.BookIconRUID, self.DrawCostTen)
 			self:SetButton("Detail/BtnPromote", deckOk and books >= self.DrawCostOne and not busy)
 			self:SetButton("Detail/BtnPromoteCommon", deckOk and books >= self.DrawCostTen and not busy)
 		end
@@ -769,6 +771,8 @@ script CharacterUILogic extends Logic
 				local text = js:GetCell(i, "Desc") or ""
 				local vals = { c = num("Chance"), p = num("Pct"), h = num("ProcHits"), cd = num("Cooldown"), bt = num("BuffTime"), v1 = num("V1"), v2 = num("V2"), dp = num("DotPct"), dt = num("DotTime") }
 				for key, v in pairs(vals) do text = (string.gsub(text, "{" .. key .. "}", tostring(math.floor(v)))) end
+				-- 표의 "마나 N 소비," 고정 문구는 실제 비용(직업 배율·돌파 반영)과 달라 떼어 낸다. 비용은 종류 줄에 따로 표시 (2026-12-06 밤샘)
+				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				local id = js:GetCell(i, "SkillId")
 				if id ~= nil and id ~= "" and self._T.skills[id] == nil then
 					-- 전투 개편: 스킬 속성(Element)·공격 타입(DmgType) — 빈칸이면 직업 기본값 (툴팁 종류 줄에 표시)
@@ -1011,8 +1015,7 @@ script CharacterUILogic extends Logic
 				local icon = self:E(rel .. "/Icon")
 				if isvalid(icon) then
 					local spr = icon.SpriteGUIRendererComponent
-					if spr.PreserveSprite ~= PreserveSpriteType.None then spr.PreserveSprite = PreserveSpriteType.None end
-					if spr.ImageRUID.DataId ~= (data.icon or "") then spr.ImageRUID = DataRef(data.icon or "") end
+					_IconLogic:Set(icon, data.icon or "")
 					if own > 0 then spr.Color = Color(1, 1, 1, 1) else spr.Color = Color(0.30, 0.30, 0.34, 0.85) end
 				end
 				local open = deck:BreakOpen(job, sk.id)
@@ -1149,8 +1152,7 @@ script CharacterUILogic extends Logic
 			local icon = self:E(rel .. "/Icon")
 			if isvalid(icon) then
 				local spr = icon.SpriteGUIRendererComponent
-				if spr.PreserveSprite ~= PreserveSpriteType.None then spr.PreserveSprite = PreserveSpriteType.None end
-				spr.ImageRUID = DataRef(info.icon or "")
+				_IconLogic:Set(icon, info.icon or "")
 				if info.unlocked then spr.Color = Color(1, 1, 1, 1) else spr.Color = Color(0.40, 0.40, 0.44, 1) end
 				if icon.Enable ~= ((info.icon or "") ~= "") then icon:SetEnable((info.icon or "") ~= "") end
 			end
@@ -1199,8 +1201,7 @@ script CharacterUILogic extends Logic
 		end
 		local icon = self:E(base .. "Icon")
 		if isvalid(icon) then
-			icon.SpriteGUIRendererComponent.PreserveSprite = PreserveSpriteType.None
-			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(info.icon or "")
+			_IconLogic:Set(icon, info.icon or "")
 			if info.unlocked then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else icon.SpriteGUIRendererComponent.Color = Color(0.40, 0.40, 0.44, 1) end
 		end
 		self:SetText(base .. "Name", info.name or "", nil)
@@ -1230,7 +1231,8 @@ script CharacterUILogic extends Logic
 				local elem = (sk.elem or "") ~= "" and sk.elem or (jobRow ~= nil and jobRow.element or "")
 				local names = { P = "물리", M = "마법" }
 				if atk ~= "" then table.insert(parts, names[atk] or atk) end
-				if elem ~= "" and elem ~= "None" then table.insert(parts, elem) end
+				-- 속성 Id(Holy·Fire …)는 ElementTable 이름으로 바꿔 보여 준다 (표에 없으면 한글 값 그대로)
+				if elem ~= "" and elem ~= "None" then table.insert(parts, _BattleHUDLogic:ElemName(elem)) end
 			end
 		end
 		if info.deck and not info.unlocked and (info.needLevel or 0) > 0 and info.unlockTier > 0 then table.insert(parts, "Lv." .. tostring(info.needLevel) .. " 칸")
@@ -1549,7 +1551,7 @@ script CharacterUILogic extends Logic
 		elseif code == "err_unlocked" then
 			msg = "이미 해금된 직업입니다"
 		elseif code == "err_cap" then
-			msg = "관문 레벨입니다. 전직하면 계속 성장합니다"
+			msg = "관문 레벨 · 전직 필요"
 		elseif code == "err_max" then
 			msg = "최고 레벨"
 		elseif code == "err_books" then

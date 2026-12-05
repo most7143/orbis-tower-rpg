@@ -23,17 +23,7 @@ script SkillGachaUILogic extends Logic
 
 	property string ColorLegend = "E8A317"
 
-	property string SfxOpen = "b657509581d94fb7bb8d94bbf92e1485"
-
-	property number SfxOpenVol = 0.55
-
-	property string SfxCard = "79237981a231482f870075aa1df3edbb"
-
-	property number SfxCardVol = 0.35
-
-	property string SfxPick = "3a93222977ee48308860974aaf4f4e01"
-
-	property number SfxPickVol = 0.6
+	-- 소리는 _UISoundLogic 키(gacha_start_scroll · reveal_*)로 낸다(UI-Kit-Guide "UI 소리 기준").
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -63,6 +53,7 @@ script SkillGachaUILogic extends Logic
 		self:Bind(self:E("/Result/BtnOne"), function() self:Draw(1) end)
 		self:Bind(self:E("/Result/BtnTen"), function() self:Draw(10) end)
 		self:Bind(self:E("/Info/BtnRates"), function() self:ShowRates() end)
+		self:Bind(self:E("/Result/SkipHit"), function() self:Skip() end)
 		log("[VRF] SkillGachaUILogic begin panel=" .. tostring(isvalid(self:E(""))) .. " jobs=" .. tostring(#self._T.jobs) .. " cost=" .. tostring(self._T.costOne) .. "/" .. tostring(self._T.costTen))
 	end
 
@@ -115,6 +106,8 @@ script SkillGachaUILogic extends Logic
 				local text = js:GetCell(i, "Desc") or ""
 				local vals = { c = num("Chance"), p = num("Pct"), h = num("ProcHits"), cd = num("Cooldown"), bt = num("BuffTime"), v1 = num("V1"), v2 = num("V2"), dp = num("DotPct"), dt = num("DotTime") }
 				for key, v in pairs(vals) do text = (string.gsub(text, "{" .. key .. "}", tostring(math.floor(v)))) end
+				-- 표의 "마나 N 소비," 고정 문구는 실제 비용(직업 배율·돌파 반영)과 달라 떼어 낸다. 비용은 종류 줄에 따로 표시 (2026-12-06 밤샘)
+				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				local id = js:GetCell(i, "SkillId")
 				if id ~= nil and id ~= "" and self._T.skills[id] == nil then
 					self._T.skills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text }
@@ -192,7 +185,7 @@ script SkillGachaUILogic extends Logic
 			e:SetEnable(false)
 			return
 		end
-		e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+		_IconLogic:Set(e, ruid)
 		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, alpha)
 		e:SetEnable(true)
 	end
@@ -222,14 +215,28 @@ script SkillGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method integer Tier(integer grade)
+		-- 스킬 등급(1 희귀 · 2 영웅 · 3 전설) → 공통 연출 단계(2 레어 · 3 에픽 · 5 레전더리).
+		if grade >= 3 then return 5 end
+		if grade == 2 then return 3 end
+		return 2
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetGrade(Entity e, integer grade)
-		-- 등급 테두리 (grade 0 이면 끈다).
+		-- 등급 테두리 = 원본 잠재 테두리(gradethick, grade 0 이면 끈다).
 		if not isvalid(e) then return end
 		if grade <= 0 then
 			e:SetEnable(false)
 			return
 		end
-		e.SpriteGUIRendererComponent.Color = Color.FromHexCode("#" .. self:Hex(grade))
+		local thick = _CharGachaUILogic:GxThick(self:Tier(grade))
+		if thick ~= "" then
+			_IconLogic:Set(e, thick)
+			e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		else
+			e.SpriteGUIRendererComponent.Color = Color.FromHexCode("#" .. self:Hex(grade))
+		end
 		e:SetEnable(true)
 	end
 
@@ -257,6 +264,7 @@ script SkillGachaUILogic extends Logic
 		if not on then
 			self._T.queue = {}
 			self._T.busy = 0
+			_CharGachaUILogic:GxSkipShow(self:E("/Result"), false)
 			return
 		end
 		local deck = self:Comp("script.PlayerSkillDeck")
@@ -345,14 +353,17 @@ script SkillGachaUILogic extends Logic
 		end
 		-- 버튼: 무료가 남았으면 1회 버튼은 무료 + 알림 점
 		local free = deck.FreeReady
-		if free then self:SetButtonText("/Result/BtnOne", "무료 1회") else self:SetButtonText("/Result/BtnOne", "1회 · " .. tostring(self._T.costOne)) end
-		self:SetButtonText("/Result/BtnTen", "10회 · " .. tostring(self._T.costTen))
+		if free then
+			_CharGachaUILogic:GxCost(self:E("/Result/BtnOne"), "무료 1회", self.AllIconRUID, -1)
+		else
+			_CharGachaUILogic:GxCost(self:E("/Result/BtnOne"), "1회", self.AllIconRUID, self._T.costOne)
+		end
+		_CharGachaUILogic:GxCost(self:E("/Result/BtnTen"), "10회", self.AllIconRUID, self._T.costTen)
 		local dot = self:E("/Result/BtnOne/Dot")
 		if isvalid(dot) and dot.Enable ~= free then dot:SetEnable(free) end
 		local busy = self:Busy() or not deck.DeckLoaded or not eng.SkillLoaded
 		_UIButtonLogic:SetDisabled(self:E("/Result/BtnOne"), busy or (not free and books < self._T.costOne))
 		_UIButtonLogic:SetDisabled(self:E("/Result/BtnTen"), busy or books < self._T.costTen)
-		self:SetText("/Result/Msg", self._T.msg or "")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -412,23 +423,17 @@ script SkillGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ClearCells()
-		-- 결과 칸 10개를 뒤집힌 카드(?)로 되돌린다.
+		-- 0 대기: 결과 칸 10개를 원본 카드 뒷면으로.
 		self._T.items = {}
-		for i = 1, 10 do
-			local c = self:E("/Result/Cell" .. tostring(i))
-			if isvalid(c) then
-				local q = c:GetChildByName("Q")
-				if isvalid(q) then
-					q:SetEnable(true)
-					q.UITransformComponent.anchoredPosition = Vector2(0, 0)
-				end
-				local icon = c:GetChildByName("Icon")
-				if isvalid(icon) then icon:SetEnable(false) end
-				self:SetGrade(c:GetChildByName("Grade"), 0)
-				local tag = c:GetChildByName("Tag")
-				if isvalid(tag) then tag.TextGUIRendererComponent.Text = "" end
-			end
-		end
+		for i = 1, 10 do _CharGachaUILogic:GxBack(self:E("/Result/Cell" .. tostring(i))) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Cells()
+		-- 결과 칸 목록 (시작 연출용).
+		local list = {}
+		for i = 1, 10 do table.insert(list, self:E("/Result/Cell" .. tostring(i))) end
+		return list
 	end
 
 	@ExecSpace("ClientOnly")
@@ -437,12 +442,12 @@ script SkillGachaUILogic extends Logic
 		local deck = self:Comp("script.PlayerSkillDeck")
 		if deck == nil or self:Busy() then return end
 		self._T.busy = self.BusyTimeout
-		self._T.msg = ""
 		self:ClearCells()
 		local btn = "/Result/BtnOne"
 		if n == 10 then btn = "/Result/BtnTen" end
-		_MainPanelLogic:UiFx(self:E(btn .. "/FxExec"), "fx_execute")
-		_SoundService:PlaySound(self.SfxOpen, self.SfxOpenVol)
+		self._T.btn = self:E(btn)
+		-- 1 시작
+		_CharGachaUILogic:GxStart(self._T.btn, "gacha_start_scroll", self:Cells())
 		deck:RequestGachaDraw(n, self._T.filter)
 		self:Refresh()
 		log("[VRF] skill gacha ui draw n=" .. tostring(n) .. " filter=" .. self._T.filter .. " free=" .. tostring(deck.FreeReady))
@@ -453,23 +458,31 @@ script SkillGachaUILogic extends Logic
 		-- 서버 실패 코드 → 짧은 문구.
 		self._T.busy = 0
 		local t = "뽑을 수 없습니다"
-		if code == "books" then t = "스킬북이 부족합니다"
-		elseif code == "denied" then t = "로비에서만 뽑을 수 있습니다"
-		elseif code == "empty" then t = "뽑을 스킬이 없습니다" end
-		self._T.msg = "<color=#D94545>" .. t .. "</color>"
+		if code == "books" then t = "스킬북 부족"
+		elseif code == "denied" then t = "로비에서만 가능"
+		elseif code == "empty" then t = "뽑을 스킬 없음" end
+		_CharGachaUILogic:GxFail(self._T.btn, self:E("/Result"), t)
 		log("[VRF] skill gacha ui fail " .. code)
 		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
 	method void HandleResult(Component deck)
-		-- "직업:Id:상태,…" (상태 n 신규 · b숫자 돌파 · r 스킬북 환급). 등급이 높을수록 뒤집기 전 떨림이 길다.
+		-- "직업:Id:상태,…" (상태 n 신규 · b숫자 돌파 · r 스킬북 환급). 등급이 높을수록 뒤집기 전 뒷면 떨림이 길다.
 		self._T.busy = 0
 		self._T.items = {}
 		self._T.queue = {}
 		local i = 0
 		local refund = 0
-		local t = self.RevealStart
+		local best = 2
+		for entry in string.gmatch(deck.DrawResult or "", "[^,]+") do
+			local id2 = string.match(entry, "^[^:]+:([^:]+):")
+			local sk2 = nil
+			if id2 ~= nil then sk2 = deck:SkillInfo(id2) end
+			if sk2 ~= nil then best = math.max(best, self:Tier(self:GradeOf(sk2.type))) end
+		end
+		-- 2 전조(전설이 있으면 버튼 빛) → 3 공개 대기열
+		local t = self.RevealStart + _CharGachaUILogic:GxOmen(self._T.btn, best)
 		for entry in string.gmatch(deck.DrawResult or "", "[^,]+") do
 			local job, id, st = string.match(entry, "^([^:]+):([^:]+):([^:]+)")
 			local sk = nil
@@ -485,53 +498,65 @@ script SkillGachaUILogic extends Logic
 				t = t + self.RevealInterval
 			end
 		end
-		if refund > 0 then self._T.msg = "스킬북 환급 +" .. tostring(refund) end
+		self._T.summary = ""
+		if refund > 0 then self._T.summary = "스킬북 +" .. tostring(refund) end
 		self._T.qTime = 0
+		_CharGachaUILogic:GxSkipShow(self:E("/Result"), i > 0)
+		log("[VRF] gacha reveal tab=skill n=" .. tostring(i) .. " best=" .. tostring(best))
 		log("[VRF] skill gacha ui result n=" .. tostring(i) .. " refund=" .. tostring(refund) .. " pity=" .. tostring(deck.DrawPity) .. " total=" .. tostring(math.floor(t * 100) / 100))
 		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
-	method void Reveal(integer i)
-		-- 카드 한 장 뒤집기: 아이콘·등급 테두리·꼬리표(NEW / 돌파 / 환급) + 등급 연출.
+	method string Reveal(integer i, boolean quiet)
+		-- 3 공개: 아이콘 → 등급 배경·테두리·이펙트·소리(공통 GxReveal) → 꼬리표(NEW 배지 / 돌파 별+숫자 / 스킬북 환급). 공개 소리 키를 돌려준다.
 		local rec = self._T.items[i]
 		local c = self:E("/Result/Cell" .. tostring(i))
-		if rec == nil or not isvalid(c) then return end
-		local q = c:GetChildByName("Q")
-		if isvalid(q) then
-			q.UITransformComponent.anchoredPosition = Vector2(0, 0)
-			q:SetEnable(false)
-		end
+		if rec == nil or not isvalid(c) then return "" end
+		local back = c:GetChildByName("Back")
+		if isvalid(back) then back.UITransformComponent.anchoredPosition = Vector2(0, 0) end
 		local info = self._T.skills[rec.id]
 		local ruid = ""
 		if info ~= nil then ruid = info.icon end
 		self:SetIcon(c:GetChildByName("Icon"), ruid, 1)
-		self:SetGrade(c:GetChildByName("Grade"), rec.grade)
-		local tag = "NEW"
-		local col = "#347F24"
+		local key = _CharGachaUILogic:GxReveal(c, self:Tier(rec.grade), quiet)
 		local k = string.sub(rec.st or "n", 1, 1)
 		if k == "b" then
-			tag = "▲" .. tostring((tonumber(string.sub(rec.st, 2)) or 0))
-			col = "#1F5FA8"
+			_CharGachaUILogic:GxBadge(c, "up", tostring((tonumber(string.sub(rec.st, 2)) or 0)), "")
 		elseif k == "r" then
 			local deck = self:Comp("script.PlayerSkillDeck")
 			local n = 2
 			if deck ~= nil then n = deck.RefundBooks end
-			tag = "+" .. tostring(n)
-			col = "#5C6675"
-		end
-		self:SetText("/Result/Cell" .. tostring(i) .. "/Tag", "<color=" .. col .. ">" .. tag .. "</color>")
-		_MainPanelLogic:UiRiseIn(c, 0, 24, 0.25)
-		_SoundService:PlaySound(self.SfxCard, self.SfxCardVol)
-		if rec.grade >= 3 then
-			_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), "fx_reveal_legendary")
-			_SoundService:PlaySound(self.SfxPick, self.SfxPickVol)
-		elseif rec.grade == 2 then
-			_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), "fx_reveal_epic")
+			_CharGachaUILogic:GxBadge(c, "refund", "+" .. tostring(n), self.AllIconRUID)
 		else
-			_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+			_CharGachaUILogic:GxBadge(c, "new", "", "")
 		end
 		log("[VRF] skill gacha reveal i=" .. tostring(i) .. " " .. rec.id .. " g=" .. tostring(rec.grade) .. " st=" .. tostring(rec.st))
+		return key
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Skip()
+		-- 스킵(결과 영역 클릭·ESC): 남은 칸을 이펙트 없이 바로 공개하고, 남은 칸 중 가장 높은 공개 소리 한 번.
+		if not self._T.show or #self._T.queue == 0 then return end
+		local keys = {}
+		for _, q in ipairs(self._T.queue) do table.insert(keys, self:Reveal(q.i, true)) end
+		log("[VRF] gacha skip tab=skill rest=" .. tostring(#self._T.queue))
+		self._T.queue = {}
+		_UISoundLogic:PlayBest(keys)
+		self:FinishReveal()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FinishReveal()
+		-- 4 결과: 스킵 영역 끄기, 스킬북 환급 요약 토스트, 버튼 다시 켜기.
+		_CharGachaUILogic:GxSkipShow(self:E("/Result"), false)
+		if self._T.summary ~= nil and self._T.summary ~= "" then
+			_CharGachaUILogic:GxToast(self:E("/Result"), self._T.summary, false)
+			_UISoundLogic:Play("reward_get")
+		end
+		self._T.summary = ""
+		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -600,17 +625,17 @@ script SkillGachaUILogic extends Logic
 			local rest = {}
 			for _, q in ipairs(self._T.queue) do
 				if self._T.qTime >= q.t then
-					self:Reveal(q.i)
+					self:Reveal(q.i, false)
 				else
 					table.insert(rest, q)
 					if q.shake > 0 and self._T.qTime >= q.t - q.shake then
-						local qe = self:E("/Result/Cell" .. tostring(q.i) .. "/Q")
-						if isvalid(qe) then qe.UITransformComponent.anchoredPosition = Vector2(math.sin(self._T.qTime * 60) * 6, 0) end
+						local be = self:E("/Result/Cell" .. tostring(q.i) .. "/Back")
+						if isvalid(be) then be.UITransformComponent.anchoredPosition = Vector2(math.sin(self._T.qTime * 60) * 6, 0) end
 					end
 				end
 			end
 			self._T.queue = rest
-			if #rest == 0 then self:Refresh() end
+			if #rest == 0 then self:FinishReveal() end
 		end
 		local sig = deck.DeckData .. "|" .. tostring(deck.DrawPity) .. "|" .. tostring(deck.FreeReady) .. "|" .. tostring(eng.SkillBooks) .. "|" .. tostring(eng.SkillLoaded)
 		if sig ~= self._T.sig then

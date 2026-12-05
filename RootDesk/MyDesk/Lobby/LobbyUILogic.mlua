@@ -98,6 +98,8 @@ script LobbyUILogic extends Logic
 		local label = e:GetChildByName("Label")
 		local rec = { button = button, icon = icon, label = label, hover = false, pressed = false, disabled = false }
 		if isvalid(icon) then
+			-- 피벗·렌더러 보정을 먼저 해 두고 원래 위치를 기억한다 (눌림 연출이 이 위치 기준)
+			_IconLogic:Center(icon)
 			rec.iconPos = icon.UITransformComponent.anchoredPosition
 			rec.iconRuid = icon.SpriteGUIRendererComponent.ImageRUID.DataId
 		end
@@ -144,7 +146,7 @@ script LobbyUILogic extends Logic
 					if n == rec.iconRuid then ruid = dis end
 				end
 			end
-			rec.icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			_IconLogic:Set(rec.icon, ruid)
 		end
 	end
 
@@ -317,31 +319,13 @@ script LobbyUILogic extends Logic
 				end
 			end
 		end
-		-- 버튼: 작게 시작해 살짝 튀며 커짐 (입장 0.35초, 나머지 0.25초부터)
-		for name, delay in pairs({ Enter = 0.35, Close = 0.25, Prev = 0.3, Next = 0.3 }) do
+		-- 버튼·목록 행: 크기 변화 금지(사용자 확정 2026-12-06) — 예전 0.6/0.85→1 튐을 없애고 크기 1로 고정만 한다.
+		-- (이 옛 층 선택 창은 OpenStageSelect 가 지역 선택(RegionSelectLogic)으로 바로 넘어가 평소에는 열리지 않는다.)
+		for _, name in ipairs({ "Enter", "Close", "Prev", "Next" }) do
 			local e = self:StageEnt(name)
-			if isvalid(e) then
-				local u = clamp01((t - delay) / 0.3)
-				local sc = 0.6 + 0.4 * self:EaseOutBack(u)
-				if u <= 0 then sc = 0.6 end
-				e.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-			end
+			if isvalid(e) and e.UITransformComponent.UIScale.x ~= 1 then e.UITransformComponent.UIScale = Vector3(1, 1, 1) end
 		end
-		-- 목록 행: 선택된 층 근처 행이 위에서부터 0.04초 간격으로 커지며 나타남 (0.15초부터)
-		if isvalid(self.floorList) then
-			local n = self._T.stage or 1
-			local idx = 0
-			for i = math.max(1, n - 3), math.min(self:MaxStage(), n + 8) do
-				local row = self.floorList:GetChildByName("Floor" .. tostring(i))
-				if isvalid(row) then
-					local u = clamp01((t - 0.15 - idx * 0.04) / 0.28)
-					local sc = 0.85 + 0.15 * self:EaseOutBack(u)
-					if u <= 0 then sc = 0.85 end
-					row.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-				end
-				idx = idx + 1
-			end
-		end
+		if t <= 0 then log("[VRF] old stage select open anim scale fixed=1") end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -350,13 +334,7 @@ script LobbyUILogic extends Logic
 		local k = math.max(0, 1 - t / 0.18)
 		if isvalid(self.stageListFrame) then self.stageListFrame.CanvasGroupComponent.GroupAlpha = k end
 		if isvalid(self.stageDetail) then self.stageDetail.CanvasGroupComponent.GroupAlpha = k end
-		for _, name in ipairs({ "Title", "Ornaments", "Enter", "Close", "Prev", "Next" }) do
-			local e = self:StageEnt(name)
-			if isvalid(e) then
-				local sc = 0.92 + 0.08 * k
-				e.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-			end
-		end
+		-- 예전 0.92 축소는 크기 변화 금지 규칙으로 삭제(알파만).
 	end
 
 	@ExecSpace("ClientOnly")
@@ -378,12 +356,9 @@ script LobbyUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void SelectFloor(integer index)
 		-- 목록 클릭은 상세 정보만 바꾸며 입장 재화를 소모하지 않는다.
-		local prev = self._T.stage
 		self._T.stage = math.max(1, math.min(self:MaxStage(), index))
 		self:RefreshStage()
 		self:AnimateStageDetail()
-		-- 고른 행이 살짝 커졌다 돌아오는 연출
-		if prev ~= self._T.stage then self._T.pulse = { i = self._T.stage, t = 0 } end
 		log("[VRF] floor selected=" .. tostring(self._T.stage) .. " enter=" .. tostring(self.btnStageEnter.Enable))
 	end
 
@@ -450,13 +425,14 @@ script LobbyUILogic extends Logic
 						self:LoadFloorIcons()
 						local ruid = self._T.floorIcons[i] or ""
 						-- 잠긴 층은 움직이지 않는 썸네일로 어둡게, 열린 층은 대기 모션 그대로
-						if i > unlocked and ruid ~= "" then ruid = "thumbnail://" .. ruid end
+						local thumb = i > unlocked and ruid ~= ""
+						local key = thumb and ("thumbnail://" .. ruid) or ruid
 						local sp = icon.SpriteGUIRendererComponent
 						-- 그림은 한 번만 넣는다 (다시 넣으면 대기 모션이 처음부터 재생됨)
 						if self._T.iconSet == nil then self._T.iconSet = {} end
-						if self._T.iconSet[i] ~= ruid then
-							self._T.iconSet[i] = ruid
-							sp.ImageRUID = ruid
+						if self._T.iconSet[i] ~= key then
+							self._T.iconSet[i] = key
+							if thumb then _IconLogic:SetThumb(icon, ruid) else _IconLogic:Set(icon, ruid) end
 						end
 						sp.Color = i > unlocked and Color(0.35, 0.35, 0.4, 1) or Color(1, 1, 1, 1)
 					end
@@ -515,12 +491,13 @@ script LobbyUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowNotice(string msg)
-		-- 잠깐 안내 문구를 띄운다.
+		-- 잠깐 안내 문구: 공통 토스트(아래 24px에서 올라와 머문 뒤 위로 사라짐, 알림음 toast). 알파 페이드용 CanvasGroup 이 없으면 붙인다.
 		if not isvalid(self.noticeText) then return end
-		self.noticeText.Text = msg
-		self.noticeText.Entity:SetEnable(true)
-		self.NoticeTimer = self.NoticeDuration
-		log("[VRF] notice: " .. msg)
+		local ne = self.noticeText.Entity
+		if not isvalid(ne.CanvasGroupComponent) then ne:AddComponent(CanvasGroupComponent) end
+		self.NoticeTimer = 0
+		_MainPanelLogic:UiToast(ne, msg, self.NoticeDuration, false)
+		log("[VRF] notice: " .. msg .. " toast rise sfx=toast")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -546,8 +523,16 @@ script LobbyUILogic extends Logic
 				timer = string.format("%02d:%02d", math.floor(left / 60), left % 60)
 			end
 		end
+		-- 보유량이 바뀌면(충전·구매·보상) 숫자 굴림 + 짧은 알파 깜빡임. 처음 불러올 때는 바로 표시.
+		if ready then
+			local prevE = self._T.energyVal
+			self._T.energyVal = eng.Energy
+			if prevE ~= nil and prevE ~= eng.Energy and isvalid(self.energyCountText) then
+				self:RollNumber(self.energyCountText, "energy", prevE, eng.Energy, "/" .. tostring(eng.EnergyMax))
+			end
+		end
 		if isvalid(self.energyCountText) then
-			self.energyCountText.Text = count
+			if self._T.rolls == nil or self._T.rolls.energy == nil then self.energyCountText.Text = count end
 			-- 위쪽 가운데 재화 줄: 에너지 칸은 메소·다이아 칸과 같은 232×64로 고정하고, 충전 시간은 칸 아래 작은 글자로 표시한다.
 		end
 		if isvalid(self.energyEntriesText) then self.energyEntriesText.Entity:SetEnable(false) end
@@ -577,9 +562,68 @@ script LobbyUILogic extends Logic
 		local sig = gold .. "|" .. dia
 		if self._T.walletSig == sig then return end
 		self._T.walletSig = sig
-		if isvalid(self.goldMesoText) then self.goldMesoText.Text = gold end
-		if isvalid(self.diamondText) then self.diamondText.Text = dia end
+		-- 불러온 뒤 값이 바뀌면 숫자 굴림 + 짧은 알파 깜빡임, 처음 불러올 때·불러오기 전은 바로 표시
+		local newGold = nil
+		local newDia = nil
+		if gear ~= nil and gear.GearLoaded then newGold = gear.GoldMeso end
+		if roster ~= nil and roster.RosterLoaded then newDia = roster.Diamonds end
+		local prevGold = self._T.goldVal
+		local prevDia = self._T.diaVal
+		self._T.goldVal = newGold
+		self._T.diaVal = newDia
+		if isvalid(self.goldMesoText) then
+			if prevGold ~= nil and newGold ~= nil and prevGold ~= newGold then self:RollNumber(self.goldMesoText, "gold", prevGold, newGold, "")
+			else self.goldMesoText.Text = gold end
+		end
+		if isvalid(self.diamondText) then
+			if prevDia ~= nil and newDia ~= nil and prevDia ~= newDia then self:RollNumber(self.diamondText, "dia", prevDia, newDia, "")
+			else self.diamondText.Text = dia end
+		end
 		log("[VRF] lobby wallet gold=" .. gold .. " dia=" .. dia)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RollNumber(TextGUIRendererComponent t, string key, integer from, integer to, string suffix)
+		-- 위쪽 재화 숫자 굴림 시작: 0.5초 동안 from → to(감속, 쉼표 표기) + 글자 알파 1→0.55→1 한 번(크기 변화 없음). 같은 키가 굴러가는 중이면 지금 값에서 이어 굴린다.
+		if not isvalid(t) then return end
+		if self._T.rolls == nil then self._T.rolls = {} end
+		if self._T.rollColor == nil then self._T.rollColor = {} end
+		local start = from
+		local old = self._T.rolls[key]
+		if old ~= nil then
+			local p = math.min(1, old.t / old.dur)
+			start = math.floor(old.from + (old.to - old.from) * (1 - (1 - p) ^ 2) + 0.5)
+		else
+			self._T.rollColor[key] = t.FontColor
+		end
+		self._T.rolls[key] = { c = t, from = start, to = to, t = 0, dur = 0.5, suffix = suffix or "" }
+		log("[VRF] lobby currency roll key=" .. key .. " from=" .. tostring(start) .. " to=" .. tostring(to) .. " dur=0.5 alpha-dip")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateRolls(number delta)
+		-- 재화 숫자 굴림·알파 깜빡임 진행. 끝나면 정확한 값과 원래 글자색으로 되돌린다.
+		if self._T.rolls == nil then return end
+		for key, rec in pairs(self._T.rolls) do
+			local base = self._T.rollColor[key]
+			if not isvalid(rec.c) then
+				self._T.rolls[key] = nil
+			else
+				rec.t = rec.t + delta
+				local p = math.min(1, rec.t / rec.dur)
+				local v = rec.from + (rec.to - rec.from) * (1 - (1 - p) ^ 2)
+				local s = self:Comma(math.floor(v + 0.5)) .. rec.suffix
+				if rec.c.Text ~= s then rec.c.Text = s end
+				local dip = math.min(1, rec.t / 0.35)
+				local a = 1 - 0.45 * math.sin(dip * math.pi)
+				if base ~= nil then rec.c.FontColor = Color(base.r, base.g, base.b, base.a * a) end
+				if p >= 1 and dip >= 1 then
+					self._T.rolls[key] = nil
+					rec.c.Text = self:Comma(rec.to) .. rec.suffix
+					if base ~= nil then rec.c.FontColor = base end
+				end
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -670,23 +714,7 @@ script LobbyUILogic extends Logic
 					end
 				end
 			end
-			-- 고른 행 크기 펄스 (0.25초: 1 → 1.04 → 1)
-			if self._T.pulse ~= nil and isvalid(self.floorList) then
-				local p = self._T.pulse
-				p.t = p.t + delta
-				local row = self.floorList:GetChildByName("Floor" .. tostring(p.i))
-				local u = math.min(1, p.t / 0.25)
-				local sc = 1 + 0.04 * math.sin(u * math.pi)
-				if isvalid(row) then row.UITransformComponent.UIScale = Vector3(sc, sc, 1) end
-				if u >= 1 then self._T.pulse = nil end
-			end
-			-- 입장 버튼 숨쉬기 (누를 수 있을 때만, 열기 연출이 끝난 뒤)
-			if self._T.openT == nil and self._T.closeT == nil and isvalid(self.btnStageEnter) then
-				self._T.breath = (self._T.breath or 0) + delta
-				local sc = 1
-				if self.btnStageEnter.Enable then sc = 1 + 0.025 * math.sin(self._T.breath * 3.2) end
-				self.btnStageEnter.Entity.UITransformComponent.UIScale = Vector3(sc, sc, 1)
-			end
+			-- 예전 고른 행 크기 펄스(1→1.04→1)·입장 버튼 숨쉬기(1±0.025)는 크기 변화 금지 규칙으로 삭제(선택은 행 색 전환으로 표시).
 			if self._T.wheelTarget ~= nil then
 				local scroll = self.floorList.ScrollLayoutGroupComponent
 				local current = scroll:GetScrollNormalizedPosition().y
@@ -726,6 +754,7 @@ script LobbyUILogic extends Logic
 		if isvalid(self.lobbyRoot) and self.lobbyRoot.Enable ~= inLobby then
 			self.lobbyRoot:SetEnable(inLobby)
 		end
+		self:UpdateRolls(delta)
 		if self.NoticeTimer > 0 then
 			self.NoticeTimer = self.NoticeTimer - delta
 			if self.NoticeTimer <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end

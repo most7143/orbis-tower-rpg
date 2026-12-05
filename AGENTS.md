@@ -255,7 +255,8 @@ If none of the above resolves the issue, tell the user:
 
 ## 사용자 확정: 공통 UI 디자인 기준 (2026-11-17 갱신)
 
-- **신규 UI 제작 및 기존 UI 개편 전에는 [Docs/UI-Design-System.md](Docs/UI-Design-System.md)를 반드시 읽고 따른다.** 실제 성장창 5종이 현재 구현 기준이다.
+- **신규 UI 제작 및 기존 UI 개편 전에는 [Docs/UI-Design-System.md](Docs/UI-Design-System.md)를 반드시 읽고 따른다.**
+- **반복 지적 체크리스트(UI-Design-System §14)를 작업 전에 읽고 끝나면 항목별로 확인한다.** 특히 연출은 등장·사라짐 둘 다, 스케일 펄스(커졌다 작아졌다)·원형 번짐 금지(사용자 확정 2026-12-06). 실제 성장창 5종이 현재 구현 기준이다.
 - 공통 골조는 **검정·차콜 외곽 + 흰색·밝은 회색 내부 영역**이다. 반투명은 배경 면에 적용하고 글자·아이콘의 가독성을 유지한다.
 - **파랑은 탭·선택·탐색**, **초록·연두는 강화 등 성장 실행과 유리한 능력치 변화**에 사용한다.
 - 이 기준은 과거의 금색 프레임·보라색 패널 중심 테마보다 우선한다. 이전 메인화면·직업선택 시안은 배치와 콘텐츠 참고용이며, 이전 색상 테마를 새 UI의 기본값으로 가져오지 않는다.
@@ -263,6 +264,7 @@ If none of the above resolves the issue, tell the user:
 - 탭은 본문과 붙여서 연결하고, 패널 내부의 텍스트·버튼·아이콘이 배경 밖으로 튀어나오지 않게 정렬한다. 작은 버튼에서도 슬라이스 테두리가 깨지지 않아야 한다.
 - **빈 장비 칸과 미리보기는 옛 장비창(UIWindow2 Equip backgrnd3)의 영어 표기 칸(CAP·CLOTHES·GLOVES·MANTLE·WEAPON)을 원본 32px의 2배(64px)로** 쓴다. 검은 실루엣은 쓰지 않는다(사용자 확정 2026-12-03). RUID는 `SlotUILogic.SlotLabelRUIDs`.
 - **모든 UI 아이콘(스킬·아이템·배지 등)은 피벗 (0.5, 0.5) 중앙 정렬**로 두고 위치는 아이콘 중심 기준으로 잡는다. 새로 넣을 때도 같다(사용자 확정 2026-12-05). 점검·일괄 수정: `.builder-work/run_shop/card_fix/center_pivots.cjs --write`.
+- **아이콘 그림은 반드시 공용 함수 `_IconLogic:Set(entity, ruid)`(`RootDesk/MyDesk/UI/IconLogic.mlua`)로 넣는다**(피벗·PreserveSprite·렌더러 위치를 함께 보정, 사용자 확정 2026-12-05). `ImageRUID` 직접 대입 금지.
 - **스킬 아이콘은 UI 칸 중앙**에 표시한다. 현재 스킬은 PreserveSpriteType.None, 피벗 (0.5, 0.5), 렌더러 오프셋 (0, 0)이 기준이다. 미보유도 식별 가능한 밝기를 유지한다.
 - 공통 리소스와 RUID는 output/ui/growth_neutral/manifest.json을 참고한다. 어두운 slot_* 계열을 밝은 장비·스킬 칸의 기본값으로 되돌리지 않는다.
 - 사용자가 배치 변경을 요청하지 않았다면 테마 교체만을 이유로 배치·기능·성장 수치·저장 데이터를 임의 변경하지 않는다.

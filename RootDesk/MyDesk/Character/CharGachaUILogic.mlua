@@ -16,9 +16,23 @@ script CharGachaUILogic extends Logic
 	-- 결과 칸 등급 테두리(키트 grade_rare/epic/unique/legendary). 뽑기 등급 2~5 → 레어~레전더리, 1(경험의 서 1권)은 테두리 없음
 	property string GradeRingRUIDs = "0aacf0c90bbd46b4834d47782713f48b,01282a12c74443fba53c9d30aeee6154,e04b1be31b934305bf220a3074e3ecf4,d344afeb7a5746d99bb144c2bedec5b3"
 	property Color PointColor = Color(0.15, 0.45, 0.75, 1)
+	-- ── 뽑기 탭 공통 단계 연출(Gx*) 리소스 (2026-12-06, output/ui/gacha_orig/manifest.json) ──
+	-- 원본 UIGachapon royalStyle 카드 배경: 레어·에픽 = common, 유니크 = advanced, 레전더리(+초월) = special. 뒷면 = common 알파 BackAlpha.
+	property string CardBgCommon = "f9f62a6aff684ad483f5f43d75eac0ac"
+	property string CardBgAdvanced = "0acc542a868e4d29a966d9c44a626e3a"
+	property string CardBgSpecial = "c717d3f0b8654c70b53c901cfe13bbe8"
+	property number BackAlpha = 0.55
+	-- 등급 테두리: 키트 gradethick_rare/epic/unique/legendary (원본 IdleStoryUI potentialBorder)
+	property string GradeThickRUIDs = "0651eaceea5942f0956265b7fe562383,2eecb0de78614114b965666c4a8f1859,d000eb9c8d3048a8881869779ff3fc74,42a54156f5c94d94b846dca7b6c3b120"
+	property string BadgeNewRUID = "a1f2bbe9aec44b7eae0e297dab1ccd27"
+	property string BadgeUpRUID = "e3ee1e458fa84c54b1d8efb534e3fb9e"
+	property string DiaRUID = "81462aeb825b4660991cef05651271cf"
 
 	@HideFromInspector
 	property table clickHandlers = {}
+
+	@HideFromInspector
+	property any escHandler = nil
 
 	-- ───────────────────────── 생명주기 ─────────────────────────
 
@@ -54,6 +68,12 @@ script CharGachaUILogic extends Logic
 		self:Bind(self:E("Modal/Exchange/Close"), function() self:CloseModal() end)
 		local root = _EntityService:GetEntityByPath(self.RootPath)
 		if isvalid(root) then root:SetEnable(false) end
+		self._T.glows = {}
+		self._T.reds = {}
+		-- ESC = 공개 중인 뽑기 스킵 (02 기획 §6-0)
+		self.escHandler = _InputService:ConnectEvent(KeyDownEvent, function(e)
+			if self._T.open and e.key == KeyboardKey.Escape then self:SkipAll() end
+		end)
 		log("[VRF] CharGachaUILogic begin jobs=" .. tostring(#self._T.jobs))
 	end
 
@@ -64,11 +84,22 @@ script CharGachaUILogic extends Logic
 			if isvalid(rec.entity) then rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler) end
 		end
 		self.clickHandlers = {}
+		if self.escHandler ~= nil then _InputService:DisconnectEvent(KeyDownEvent, self.escHandler) end
+		self.escHandler = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SkipAll()
+		-- ESC: 지금 보이는 탭의 공개 연출을 남은 칸 즉시 공개로 끝낸다(각 탭 로직이 공개 중일 때만 반응).
+		_AccGachaUILogic:Skip()
+		_SkillGachaUILogic:Skip()
+		_PetRelicGachaUILogic:Skip()
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
 		-- 열려 있을 때만: 로비 이탈 시 닫기, 결과 처리, 공개 연출, 대기 시간 초과, 값 변화 반영, 문구 숨김.
+		self:GxTick(delta)
 		if not self._T.open then return end
 		self._T.clock = self._T.clock + delta
 		local player = _UserService.LocalPlayer
@@ -275,7 +306,7 @@ script CharGachaUILogic extends Logic
 		for id in string.gmatch(self.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
 		local rid = rings[grade - 1]
 		if isvalid(ring) then
-			if rid ~= nil then ring.SpriteGUIRendererComponent.ImageRUID = DataRef(rid) end
+			if rid ~= nil then _IconLogic:Set(ring, rid) end
 			if ring.Enable ~= (rid ~= nil) then ring:SetEnable(rid ~= nil) end
 		end
 		local key = "fx_get"
@@ -288,7 +319,7 @@ script CharGachaUILogic extends Logic
 		-- 아이콘 이미지 (직업 초상: 칸 안에서 비율 유지·가운데).
 		local e = self:E(rel)
 		if isvalid(e) and isvalid(e.SpriteGUIRendererComponent) then
-			e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			_IconLogic:Set(e, ruid)
 			e.SpriteGUIRendererComponent.PreserveSprite = PreserveSpriteType.AspectOnly
 		end
 	end
@@ -559,6 +590,284 @@ script CharGachaUILogic extends Logic
 		self:Refresh()
 	end
 
+	-- ───────────────────────── 뽑기 탭 공통 단계 연출 (Gx*, 2026-12-06) ─────────────────────────
+	-- 장신구·스킬·펫·유물 탭이 같이 쓴다. 0 대기(뒷면) → 1 시작(실행 빛·시작음·뒷면 칸 올라옴) → 2 전조(유니크 이상이면 버튼 빛 등급색 맥동)
+	-- → 3 공개(등급 배경·테두리·이펙트·소리, 칸이 아래에서 올라오며 나타남) → 4 결과(요약 토스트). 스킵 = 결과 영역 클릭·ESC, 실패 = 버튼 흔들림 + 토스트.
+	-- 금지(사용자 확정 2026-12-06): 스케일 변화·원형 번짐(fx_burst). 강조는 테두리 색·알파 맥동만 쓴다.
+	-- tier: 1 노말 · 2 레어 · 3 에픽 · 4 유니크 · 5 레전더리(+초월).
+
+	@ExecSpace("ClientOnly")
+	method Color GxColor(integer tier)
+		-- 등급색 (메이플 잠재 색: 레어 하늘 · 에픽 보라 · 유니크 금 · 레전더리 초록).
+		if tier >= 5 then return Color(0.47, 0.86, 0.27, 1) end
+		if tier == 4 then return Color(1.0, 0.80, 0.22, 1) end
+		if tier == 3 then return Color(0.66, 0.38, 0.92, 1) end
+		if tier == 2 then return Color(0.30, 0.66, 1.0, 1) end
+		return Color(0.80, 0.80, 0.80, 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GxThick(integer tier)
+		-- 등급 테두리 RUID (tier 2~5, 그 밖은 "").
+		local i = 0
+		for id in string.gmatch(self.GradeThickRUIDs, "[^,]+") do
+			i = i + 1
+			if i == tier - 1 then return id end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GxSoundKey(integer tier)
+		-- 공개 소리 키 (UI 소리 기준 표).
+		if tier >= 5 then return "reveal_legend" end
+		if tier == 4 then return "reveal_unique" end
+		if tier >= 2 then return "reveal_rare" end
+		return "card_appear"
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxGlow(Entity e, integer tier, number dur)
+		-- 등급색 알파 맥동(0.35↔1, 0.72초 사인, 스케일 없음). dur 이 0 이하면 끌 때까지 계속.
+		if not isvalid(e) then return end
+		if self._T.glows == nil then self._T.glows = {} end
+		local c = self:GxColor(tier)
+		self._T.glows[e.Id] = { e = e, c = c, t = 0, d = dur }
+		local spr = e.SpriteGUIRendererComponent
+		if isvalid(spr) then spr.Color = c end
+		if not e.Enable then e:SetEnable(true) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxGlowStop(Entity e)
+		-- 맥동을 멈추고 끈다.
+		if not isvalid(e) then return end
+		if self._T.glows ~= nil then self._T.glows[e.Id] = nil end
+		if e.Enable then e:SetEnable(false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxTick(number delta)
+		-- 맥동·빨간 비용 글자 복구 진행 (화면이 닫혀 있어도 기록은 정리한다).
+		for id, g in pairs(self._T.glows or {}) do
+			if not isvalid(g.e) then
+				self._T.glows[id] = nil
+			else
+				g.t = g.t + delta
+				if g.d > 0 and g.t >= g.d then
+					self._T.glows[id] = nil
+					g.e:SetEnable(false)
+				elseif g.e.EnabledInHierarchy then
+					local a = 0.675 + 0.325 * math.cos(g.t * 2 * math.pi / 0.72)
+					g.e.SpriteGUIRendererComponent.Color = Color(g.c.r, g.c.g, g.c.b, a)
+				end
+			end
+		end
+		for id, r in pairs(self._T.reds or {}) do
+			r.t = r.t - delta
+			if r.t <= 0 or not isvalid(r.e) then
+				if isvalid(r.e) then r.e.FontColor = r.c end
+				self._T.reds[id] = nil
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxBack(Entity cell)
+		-- 0 대기: 결과 칸을 뒷면(원본 royal 카드 배경, 알파 BackAlpha)으로 되돌린다. "?" 글자는 쓰지 않는다.
+		if not isvalid(cell) then return end
+		for _, n in ipairs({ "Q", "Icon", "GBg", "Grade", "Ring", "Badge", "Name" }) do
+			local ch = cell:GetChildByName(n)
+			if isvalid(ch) and ch.Enable then ch:SetEnable(false) end
+		end
+		self:GxGlowStop(cell:GetChildByName("Sel"))
+		local tag = cell:GetChildByName("Tag")
+		if isvalid(tag) and isvalid(tag.TextGUIRendererComponent) then tag.TextGUIRendererComponent.Text = "" end
+		local back = cell:GetChildByName("Back")
+		if isvalid(back) then
+			back.UITransformComponent.anchoredPosition = Vector2(0, back.UITransformComponent.anchoredPosition.y)
+			back.SpriteGUIRendererComponent.Color = Color(1, 1, 1, self.BackAlpha)
+			if not back.Enable then back:SetEnable(true) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxStart(Entity btn, string sfxKey, table cells)
+		-- 1 시작: 누른 버튼 실행 빛(fx_execute) + 시작음 + 뒷면 칸이 0.04초 간격으로 아래 16px에서 올라옴.
+		if isvalid(btn) then
+			_MainPanelLogic:UiFx(btn:GetChildByName("FxExec"), "fx_execute")
+			self:GxGlowStop(btn:GetChildByName("Omen"))
+		end
+		_UISoundLogic:Play(sfxKey)
+		for i, c in ipairs(cells or {}) do
+			if isvalid(c) then _MainPanelLogic:UiRiseIn(c, (i - 1) * 0.04, 16, 0.2) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method number GxOmen(Entity btn, integer best)
+		-- 2 전조: 이번 묶음 최고 등급이 유니크 이상이면 버튼 둘레 빛(Omen)을 등급색으로 0.5초 맥동. 공개를 그만큼 늦출 시간(초)을 돌려준다.
+		if best < 4 or not isvalid(btn) then return 0 end
+		local o = btn:GetChildByName("Omen")
+		if isvalid(o) then self:GxGlow(o, best, 0.5) end
+		log("[VRF] gacha omen best=" .. tostring(best))
+		return 0.5
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GxReveal(Entity cell, integer tier, boolean quiet)
+		-- 3 공개: 뒷면 끄기 → 등급 배경(GBg) + 등급 테두리(Grade/Ring) + 아래 12px에서 올라오며 나타남.
+		-- quiet 가 아니면 에픽 이상 fx_reveal_*, 그 아래 fx_get, 등급 소리. 레전더리는 둘레 빛(Sel)을 계속 맥동. 아이콘은 부르는 쪽이 _IconLogic 으로 먼저 넣는다.
+		if not isvalid(cell) then return "" end
+		local t = math.max(1, math.min(5, tier))
+		for _, n in ipairs({ "Back", "Q" }) do
+			local ch = cell:GetChildByName(n)
+			if isvalid(ch) and ch.Enable then ch:SetEnable(false) end
+		end
+		local gbg = cell:GetChildByName("GBg")
+		if isvalid(gbg) then
+			local r = ""
+			if t >= 5 then r = self.CardBgSpecial elseif t == 4 then r = self.CardBgAdvanced elseif t >= 2 then r = self.CardBgCommon end
+			if r ~= "" then
+				_IconLogic:Set(gbg, r)
+				gbg.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+				if not gbg.Enable then gbg:SetEnable(true) end
+			elseif gbg.Enable then
+				gbg:SetEnable(false)
+			end
+		end
+		local thick = self:GxThick(t)
+		for _, n in ipairs({ "Grade", "Ring" }) do
+			local g = cell:GetChildByName(n)
+			if isvalid(g) then
+				if thick ~= "" then
+					_IconLogic:Set(g, thick)
+					g.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+					if not g.Enable then g:SetEnable(true) end
+				elseif g.Enable then
+					g:SetEnable(false)
+				end
+			end
+		end
+		_MainPanelLogic:UiRiseIn(cell, 0, 12, 0.18)
+		local sel = cell:GetChildByName("Sel")
+		if isvalid(sel) then
+			if t >= 5 then self:GxGlow(sel, t, 0) else self:GxGlowStop(sel) end
+		end
+		local key = self:GxSoundKey(t)
+		if not quiet then
+			if t >= 3 then
+				local keys = { [3] = "fx_reveal_epic", [4] = "fx_reveal_unique", [5] = "fx_reveal_legendary" }
+				_MainPanelLogic:UiFx(cell:GetChildByName("FxReveal"), keys[t])
+			else
+				_MainPanelLogic:UiFx(cell:GetChildByName("FxGet"), "fx_get")
+			end
+			_UISoundLogic:Play(key)
+		end
+		return key
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxBadge(Entity cell, string kind, string num, string iconRuid)
+		-- 꼬리표(글자 최소): new = NEW 배지, up = 별 + 숫자, refund = 재화 아이콘(iconRuid) + 숫자, "" = 없음.
+		if not isvalid(cell) then return end
+		local b = cell:GetChildByName("Badge")
+		local tag = cell:GetChildByName("Tag")
+		local txt = ""
+		if isvalid(b) then
+			if kind == "" then
+				if b.Enable then b:SetEnable(false) end
+			else
+				local r = self.BadgeNewRUID
+				local size = Vector2(58, 32)
+				if kind == "up" then
+					r = self.BadgeUpRUID
+					size = Vector2(35, 32)
+				elseif kind == "refund" then
+					r = iconRuid
+					size = Vector2(32, 32)
+				end
+				b.UITransformComponent.RectSize = size
+				_IconLogic:Set(b, r)
+				b.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+				if not b.Enable then b:SetEnable(true) end
+			end
+		end
+		if kind ~= "new" and kind ~= "" then txt = num or "" end
+		if isvalid(tag) and isvalid(tag.TextGUIRendererComponent) then
+			local tc = tag.TextGUIRendererComponent
+			tc.Text = txt
+			-- 아이템 그림 위에서도 읽히게: 흰 글자 + 어두운 외곽선 (밤샘 3차: 작은 초록 글자가 묻히던 문제)
+			if txt ~= "" then
+				tc.FontColor = Color(1, 1, 1, 1)
+				tc.OutlineColor = Color(0.08, 0.16, 0.08, 1)
+				tc.OutlineWidth = 0.3
+				if tc.FontSize < 22 then tc.FontSize = 22 end
+				log("[VRF] gacha badge tag kind=" .. kind .. " text=" .. txt .. " white+outline")
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxToast(Entity result, string text, boolean bad)
+		-- 결과 영역 아래 토스트(잠깐 떴다 위로 사라짐). 소리는 UiToast 가 낸다(bad = fail).
+		if not isvalid(result) or text == nil or text == "" then return end
+		local t = result:GetChildByName("Toast")
+		if isvalid(t) then _MainPanelLogic:UiToast(t, text, 1.6, bad) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxFail(Entity btn, Entity result, string text)
+		-- 실패: 버튼 좌우 흔들림 + 비용 숫자 빨강 0.5초 + 토스트(fail 소리).
+		if isvalid(btn) then
+			_MainPanelLogic:UiNudge(btn)
+			local num = _EntityService:GetEntityByPath(btn.Path .. "/Labels/Cost/Num")
+			if isvalid(num) and isvalid(num.TextGUIRendererComponent) then
+				local tc = num.TextGUIRendererComponent
+				if self._T.reds == nil then self._T.reds = {} end
+				local rec = self._T.reds[num.Id]
+				if rec == nil then
+					self._T.reds[num.Id] = { e = tc, c = tc.FontColor, t = 0.5 }
+				else
+					rec.t = 0.5
+				end
+				tc.FontColor = Color(1, 0.36, 0.36, 1)
+			end
+		end
+		self:GxToast(result, text, true)
+		log("[VRF] gacha fail nudge text=" .. tostring(text))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxSkipShow(Entity result, boolean on)
+		-- 공개 중에만 결과 영역 전체 투명 스킵 버튼(SkipHit)을 켠다. 버튼·글자는 추가하지 않는다.
+		if not isvalid(result) then return end
+		local s = result:GetChildByName("SkipHit")
+		if isvalid(s) and s.Enable ~= on then s:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GxCost(Entity btn, string label, string iconRuid, integer n)
+		-- 공용 버튼 글자 = 횟수만, 비용 = Labels/Cost 의 재화 아이콘 + 숫자. n < 0 이면 비용을 숨긴다(무료 등).
+		if not isvalid(btn) then return end
+		if isvalid(btn.TextGUIRendererComponent) then btn.TextGUIRendererComponent.Text = label end
+		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+			local t = _EntityService:GetEntityByPath(btn.Path .. q)
+			if isvalid(t) and isvalid(t.TextGUIRendererComponent) and t.TextGUIRendererComponent.Text ~= label then t.TextGUIRendererComponent.Text = label end
+		end
+		local cost = _EntityService:GetEntityByPath(btn.Path .. "/Labels/Cost")
+		if not isvalid(cost) then return end
+		if cost.Enable ~= (n >= 0) then cost:SetEnable(n >= 0) end
+		if n < 0 then return end
+		local icon = cost:GetChildByName("Icon")
+		if isvalid(icon) and iconRuid ~= nil and iconRuid ~= "" then _IconLogic:Set(icon, iconRuid) end
+		local num = cost:GetChildByName("Num")
+		if isvalid(num) and isvalid(num.TextGUIRendererComponent) then
+			local s = self:Comma(n)
+			if num.TextGUIRendererComponent.Text ~= s then num.TextGUIRendererComponent.Text = s end
+		end
+	end
+
 	-- ───────────────────────── 확률 창 ─────────────────────────
 
 	@ExecSpace("ClientOnly")
@@ -606,10 +915,27 @@ script CharGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void CloseModal()
-		-- 확률·교환 창 닫기 (Dim 클릭은 입력만 막는다).
-		self:SetShown("Modal/Rate", false)
-		self:SetShown("Modal/Exchange", false)
-		self:SetShown("Modal", false)
+		-- 확률·교환 창 닫기: 열려 있는 창은 위로 사라지는 닫힘 연출(PopupClose) 뒤 모달 전체를 끈다.
+		local box = nil
+		for _, rel in ipairs({ "Modal/Rate", "Modal/Exchange" }) do
+			local e = self:E(rel)
+			if isvalid(e) and e.EnabledInHierarchy then box = e end
+		end
+		if box == nil then
+			self:SetShown("Modal/Rate", false)
+			self:SetShown("Modal/Exchange", false)
+			self:SetShown("Modal", false)
+			return
+		end
+		_MainPanelLogic:PopupClose(box, function()
+			-- 닫히는 사이 다른 창이 열렸으면(그 창이 켜져 있으면) 모달은 그대로 둔다
+			local other = false
+			for _, rel in ipairs({ "Modal/Rate", "Modal/Exchange" }) do
+				local e = self:E(rel)
+				if isvalid(e) and e.Enable then other = true end
+			end
+			if not other then self:SetShown("Modal", false) end
+		end)
 	end
 
 	-- ───────────────────────── 교환 창 ─────────────────────────

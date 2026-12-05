@@ -378,8 +378,9 @@ script EngraveUILogic extends Logic
 		local detail = tal.TalentResult or ""
 		if code == "ok" then
 			if string.sub(detail, 1, 6) ~= "reset:" then
-				-- 레벨업 성공 연출: 오른쪽 아이콘 칸 위 fx_success
+				-- 레벨업 성공 연출: 오른쪽 아이콘 칸 위 fx_success + 성공음
 				_MainPanelLogic:UiFx(self:Get("Right/IconFrame/FxOk"), "fx_success")
+				_UISoundLogic:Play("success")
 			end
 			if string.sub(detail, 1, 6) == "reset:" then
 				local back = string.match(detail, ":(%d+)$") or "0"
@@ -395,6 +396,7 @@ script EngraveUILogic extends Logic
 		end
 		local text = tal:TalentMsgText(code)
 		if text == "" then text = "요청을 처리하지 못했습니다" end
+		_UISoundLogic:Play("fail")
 		self:ShowMsg(text, false)
 	end
 
@@ -453,7 +455,12 @@ script EngraveUILogic extends Logic
 		local tal = self:GetTalent()
 		local n = self._T.nodeById[self._T.selected or ""]
 		if tal == nil or n == nil or self._T.busy then return end
-		if not self:CanLevelUp(tal, n) then return end
+		if not self:CanLevelUp(tal, n) then
+			-- 찍을 수 없는 칸을 다시 누름: 실패음 + 상세 아이콘 칸 흔들림(이유는 오른쪽 안내 줄)
+			_UISoundLogic:Play("fail")
+			_MainPanelLogic:UiNudge(self:Get("Right/IconFrame"))
+			return
+		end
 		self:BeginRequest(tal)
 		_MainPanelLogic:UiFx(self:Get("Right/IconFrame/FxExec"), "fx_execute")
 		tal:RequestTalentUp(n.id)
@@ -526,12 +533,12 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SetImage(Entity e, string ruid, Color color)
-		-- 바뀐 경우에만 이미지를 바꾼다.
+		-- 바뀐 경우에만 이미지를 바꾼다. 칸·상세 아이콘이므로 공용 아이콘 함수(_IconLogic:Set, 피벗 가운데 보정)를 쓴다.
 		if not isvalid(e) then return end
 		local key = e.Id
 		if self._T.shown[key] ~= ruid then
 			self._T.shown[key] = ruid
-			e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			_IconLogic:Set(e, ruid)
 		end
 		e.SpriteGUIRendererComponent.Color = color
 	end
@@ -726,7 +733,11 @@ script EngraveUILogic extends Logic
 		elseif not open then
 			hint = "아직 잠긴 칸입니다"
 		elseif left <= 0 then
-			hint = "남은 포인트가 없습니다 (계정 레벨업으로 획득)"
+			hint = "포인트 부족"
+			if not self._T.noPointLogged then
+				self._T.noPointLogged = true
+				log("[VRF] EngraveUILogic hint short=포인트 부족")
+			end
 		end
 		self:SetText(msg, hint)
 		local mc = self.TextBad

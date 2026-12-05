@@ -106,6 +106,11 @@ script MainPanelLogic extends Logic
 		self:SetupFxEndEvents()
 		self:ApplyHudSkins()
 		self:Bind(self.closeBtn, function() self:SetPanelOpen(false) end)
+		if isvalid(self.closeBtn) then
+			-- 닫기 X: 누르는 영역 Hit 88 자식, 위·오른쪽 여백 16/16 (묶음 C)
+			local rt = self.closeBtn.Entity.UITransformComponent
+			log("[VRF] MainPanel close hit=" .. tostring(isvalid(self.closeBtn.Entity:GetChildByName("Hit"))) .. " pos=" .. tostring(rt.anchoredPosition.x) .. "," .. tostring(rt.anchoredPosition.y))
+		end
 		self:Bind(self.giveUpBtn, function() self:ShowConfirm(true) end)
 		self:Bind(self.confirmNo, function() self:ShowConfirm(false) end)
 		self:Bind(self.confirmYes, function() self:ConfirmGiveUp() end)
@@ -180,7 +185,7 @@ script MainPanelLogic extends Logic
 			if isvalid(icon) then
 				local show = ruid ~= ""
 				if icon.Enable ~= show then icon:SetEnable(show) end
-				if show and icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+				if show and icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then _IconLogic:Set(icon, ruid) end
 			end
 			local ratio = 0
 			if info ~= nil and info.max > 0 then ratio = math.max(0, math.min(1, info.left / info.max)) end
@@ -284,7 +289,7 @@ script MainPanelLogic extends Logic
 			self._T.rows[slot] = row
 			if isvalid(row.btn) then
 				local s = slot
-				local h = row.btn:ConnectEvent(ButtonClickEvent, function() self:RequestEnhance(s) end)
+				local h = row.btn:ConnectEvent(ButtonClickEvent, function() _UISoundLogic:PlayClick() self:RequestEnhance(s) end)
 				table.insert(self.clickHandlers, { entity = row.btn, eventHandler = h })
 			end
 		end
@@ -350,7 +355,7 @@ script MainPanelLogic extends Logic
 				if isvalid(row.root) then row.root:SetEnable(sk ~= nil) end
 				if sk ~= nil and isvalid(row.icon) then
 					row.icon:SetEnable(sk.icon ~= "")
-					if sk.icon ~= "" then row.icon.SpriteGUIRendererComponent.ImageRUID = DataRef(sk.icon) end
+					if sk.icon ~= "" then _IconLogic:Set(row.icon, sk.icon) end
 				end
 			end
 			if sk ~= nil then
@@ -513,7 +518,7 @@ script MainPanelLogic extends Logic
 				local iconKey = tostring(tier) .. ":" .. info.ruid
 				if isvalid(row.icon) and self._T.shownTier[slot] ~= iconKey then
 					self._T.shownTier[slot] = iconKey
-					row.icon.SpriteGUIRendererComponent.ImageRUID = "thumbnail://" .. info.ruid
+					_IconLogic:SetThumb(row.icon, info.ruid)
 				end
 				if isvalid(row.name) then
 					row.name.TextGUIRendererComponent.Text = "[" .. self._T.slotName[slot] .. "] " .. info.name .. "  +" .. tostring(enh)
@@ -630,15 +635,34 @@ script MainPanelLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowConfirm(boolean show)
-		-- 중단 확인 창 열기/닫기. 열 때 공통 팝업 열림 연출(크기 0.92→1 + 알파).
-		if isvalid(self.confirmRoot) and self.confirmRoot.Enable ~= show then
-			self.confirmRoot:SetEnable(show)
-			if show then self:PopupOpen(self.confirmRoot:GetChildByName("Box")) end
+		-- 중단 확인 창 열기/닫기. 열 때 공통 열림 연출(아래에서 올라오며 페이드) + popup_open 소리, 닫을 때 위로 사라진 뒤 끈다.
+		if not isvalid(self.confirmRoot) then return end
+		local box = self.confirmRoot:GetChildByName("Box")
+		if show then
+			if not self.confirmRoot.Enable or self._T.confirmClosing then
+				self._T.confirmClosing = false
+				self.confirmRoot:SetEnable(true)
+				if isvalid(box) then box:SetEnable(true) self:PopupOpen(box) end
+				_UISoundLogic:Play("popup_open")
+			end
+		elseif self.confirmRoot.Enable and not self._T.confirmClosing then
+			if isvalid(box) and box.Enable then
+				local root = self.confirmRoot
+				self._T.confirmClosing = true
+				self:PopupClose(box, function()
+					if not self._T.confirmClosing then return end
+					self._T.confirmClosing = false
+					if isvalid(box) then box:SetEnable(true) end
+					if isvalid(root) then root:SetEnable(false) end
+				end)
+			else
+				self.confirmRoot:SetEnable(false)
+			end
 		end
 	end
 
 	-- ───────────────────────── 공통 UI 연출 (키트 가이드 §4) ─────────────────────────
-	-- 다른 화면 로직도 _MainPanelLogic:PopupOpen / UiFx / UiNotify / UiFlash / UiPulse 로 호출한다.
+	-- 다른 화면 로직도 _MainPanelLogic:PopupOpen / PopupClose / UiRiseIn / UiRiseOut / UiToast / UiPress / UiNudge / UiCountTo / UiFx / UiNotify / UiFlash / UiPulse 로 호출한다.
 	-- 타이머 없이 OnUpdate(UiFxUpdate)에서 프레임을 넘긴다. 프레임 RUID 는 output/ui/kit/manifest.json effects 와 같다.
 
 	@ExecSpace("ClientOnly")
@@ -665,18 +689,21 @@ script MainPanelLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void PopupOpen(Entity box)
-		-- 일반 팝업 열림: 0.15초 동안 크기 0.92→1, CanvasGroup 이 있으면 알파 0→1. 이펙트 그림은 쓰지 않는다.
+		-- 일반 팝업 열림: 0.2초 동안 아래 24px에서 올라오며 CanvasGroup 알파 0→1. 크기 변화는 쓰지 않는다(사용자 확정 2026-12-06: 커졌다 작아졌다 금지).
+		-- 닫히는 중(PopupClose)이면 닫힘 기록을 지우고 열림이 이긴다(제자리 base 이어받음).
 		if not isvalid(box) then return end
 		if self._T.pops == nil then self._T.pops = {} end
-		self._T.pops[box.Id] = { e = box, t = 0 }
-		self:ApplyPop(box, 0)
+		local base = self:UiTakeBase(box)
+		box.UITransformComponent.UIScale = Vector3(1, 1, 1)
+		self._T.pops[box.Id] = { e = box, t = 0, base = Vector2(base.x, base.y) }
+		self:ApplyPop(self._T.pops[box.Id], 0)
 	end
 
 	@ExecSpace("ClientOnly")
-	method void ApplyPop(Entity e, number k)
-		-- 열림 진행도 k(0~1, 감속) 적용.
-		local s = 0.92 + 0.08 * k
-		e.UITransformComponent.UIScale = Vector3(s, s, 1)
+	method void ApplyPop(table rec, number k)
+		-- 열림 진행도 k(0~1, 감속) 적용: 위치는 base 아래 24px → base, 알파 0→1.
+		local e = rec.e
+		e.UITransformComponent.anchoredPosition = Vector2(rec.base.x, rec.base.y - 24 * (1 - k))
 		local cg = e.CanvasGroupComponent
 		if isvalid(cg) then cg.GroupAlpha = k end
 	end
@@ -741,9 +768,7 @@ script MainPanelLogic extends Logic
 		-- 제자리 = 부를 때의 anchoredPosition(이미 올라오는 중이면 그 목표). CanvasGroup 이 없으면 위치만 움직인다.
 		if not isvalid(e) then return end
 		if self._T.rises == nil then self._T.rises = {} end
-		local old = self._T.rises[e.Id]
-		local base = e.UITransformComponent.anchoredPosition
-		if old ~= nil then base = old.base end
+		local base = self:UiTakeBase(e)
 		self._T.rises[e.Id] = { e = e, base = base, t = -math.max(0, delay), dist = dist, dur = math.max(0.05, dur) }
 		self:ApplyRise(self._T.rises[e.Id], 0)
 	end
@@ -764,6 +789,257 @@ script MainPanelLogic extends Logic
 		if isvalid(cg) then cg.GroupAlpha = k end
 	end
 
+	-- ───── 사라짐·토스트·눌림·흔들림·숫자 굴림 (02 기획 §3·§4, 2026-12-06) ─────
+	-- 스케일 변화·원형 번짐은 쓰지 않는다. 같은 엔티티에 새 연출이 오면 새 연출이 이긴다(UiTakeBase 로 이전 기록의 제자리를 이어받음).
+
+	@ExecSpace("ClientOnly")
+	method Vector2 UiTakeBase(Entity e)
+		-- e 에 걸린 위치 연출 기록(pops·rises·outs·moves)을 모두 지우고 제자리 base 를 돌려준다(기록이 없으면 지금 위치).
+		-- 지운 기록이 알파·입력을 건드렸으면 알파 1·입력 가능으로 되돌린다(새 연출이 곧바로 자기 값을 다시 넣는다).
+		local base = e.UITransformComponent.anchoredPosition
+		-- 알파 연출은 CanvasGroup 이 있어야 보인다. 없는 창(예: 지역 선택·전투 보상 상자)은 여기서 붙인다 (2026-12-06 밤샘)
+		if not isvalid(e.CanvasGroupComponent) then
+			e:AddComponent(CanvasGroupComponent)
+			log("[VRF] ui fx add CanvasGroup " .. e.Name)
+		end
+		local touched = false
+		for _, name in ipairs({ "pops", "rises", "outs", "moves" }) do
+			local tbl = self._T[name]
+			if tbl ~= nil and tbl[e.Id] ~= nil then
+				local rec = tbl[e.Id]
+				if rec.base ~= nil then base = rec.base end
+				if name ~= "moves" then touched = true end
+				tbl[e.Id] = nil
+			end
+		end
+		if touched then
+			local cg = e.CanvasGroupComponent
+			if isvalid(cg) then
+				cg.GroupAlpha = 1
+				cg.Interactable = true
+			end
+		end
+		return Vector2(base.x, base.y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiFxLog(string fn, Entity e)
+		-- 연출 함수 첫 호출 검증 로그(같은 함수·같은 엔티티는 한 번만).
+		if self._T.fxLogged == nil then self._T.fxLogged = {} end
+		local key = fn .. ":" .. e.Id
+		if self._T.fxLogged[key] then return end
+		self._T.fxLogged[key] = true
+		local sc = e.UITransformComponent.UIScale
+		log("[VRF] fx " .. fn .. " " .. e.Name .. " scale=" .. string.format("%.2f,%.2f", sc.x, sc.y))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupClose(Entity box, any onDone)
+		-- 팝업 닫힘: 0.15초 동안 위로 16px 올라가며 알파 1→0, 시작 즉시 입력 막음. 끝나면 box 를 끄고 위치·알파·입력을 되돌린 뒤 onDone() 호출.
+		-- 닫히는 중에 PopupOpen 이 오면 열림이 이기고 onDone 은 부르지 않는다. 이미 꺼져 있으면 바로 onDone.
+		if not isvalid(box) then return end
+		if not box.Enable then
+			if onDone ~= nil then onDone() end
+			return
+		end
+		self:UiRiseOut(box, 0, 16, 0.15, true, onDone)
+		self:UiFxLog("PopupClose", box)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiRiseOut(Entity e, number delay, number dist, number dur, boolean disableAtEnd, any onDone)
+		-- 위로 사라지기: delay 초 뒤 dur 초 동안 위로 dist px 올라가며(가속 p²) CanvasGroup 알파 1→0. 시작 즉시 입력 막음.
+		-- 끝나면 위치를 제자리로, 알파 1·입력 가능으로 되돌린다(disableAtEnd 면 그 전에 끈다). 그 뒤 onDone() 호출.
+		-- 예: 카드 구매 (0, 28, 0.22, false, fn) / 리롤 퇴장 (0, 12, 0.10, false, fn).
+		if not isvalid(e) then return end
+		if self._T.outs == nil then self._T.outs = {} end
+		local base = self:UiTakeBase(e)
+		local cg = e.CanvasGroupComponent
+		if isvalid(cg) then cg.Interactable = false end
+		self._T.outs[e.Id] = { e = e, base = base, t = -math.max(0, delay), dist = dist, dur = math.max(0.05, dur), off = disableAtEnd == true, cb = onDone }
+		self:UiFxLog("UiRiseOut", e)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiToast(Entity e, string text, number hold, boolean bad)
+		-- 토스트: e 를 켜고 안의 글자에 text, 아래 24px에서 0.2초 올라옴 → hold 초 머묾(0 이하면 1.4) → 위로 16px 0.25초 사라짐 후 끈다.
+		-- 이미 떠 있으면 글자만 바꾸고 머묾을 다시 센다. 입력은 받지 않는다. 소리: bad 면 fail, 아니면 toast.
+		if not isvalid(e) then return end
+		if self._T.toasts == nil then self._T.toasts = {} end
+		local txt = nil
+		local child = e:GetChildByName("Text")
+		if isvalid(child) and isvalid(child.TextGUIRendererComponent) then txt = child.TextGUIRendererComponent
+		elseif isvalid(e.TextGUIRendererComponent) then txt = e.TextGUIRendererComponent
+		else
+			---@type TextGUIRendererComponent
+			local found = e:GetFirstChildComponentByTypeName("TextGUIRendererComponent", true)
+			if isvalid(found) then txt = found end
+		end
+		if txt ~= nil then txt.Text = text end
+		local h = hold
+		if h == nil or h <= 0 then h = 1.4 end
+		local rec = self._T.toasts[e.Id]
+		if rec ~= nil and rec.phase ~= "out" then
+			rec.hold = h
+			if rec.phase == "hold" then rec.t = 0 end
+		else
+			local base = nil
+			if rec ~= nil then base = rec.base else base = self:UiTakeBase(e) end
+			if not e.Enable then e:SetEnable(true) end
+			local cg = e.CanvasGroupComponent
+			if isvalid(cg) then
+				cg.Interactable = false
+				cg.BlocksRaycasts = false
+			end
+			rec = { e = e, base = base, phase = "in", t = 0, hold = h }
+			self._T.toasts[e.Id] = rec
+			self:ApplyToast(rec, 0, 0)
+		end
+		if bad then _UISoundLogic:Play("fail") else _UISoundLogic:Play("toast") end
+		self:UiFxLog("UiToast", e)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyToast(table rec, number dy, number a)
+		-- 토스트 위치(제자리 + dy px)와 알파 반영.
+		rec.e.UITransformComponent.anchoredPosition = Vector2(rec.base.x, rec.base.y + dy)
+		local cg = rec.e.CanvasGroupComponent
+		if isvalid(cg) then cg.GroupAlpha = a end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiPress(Entity e)
+		-- 그림 없는 칸·카드·아이콘 버튼 눌림: 0.06초 아래 2px → 0.08초 제자리. 스케일·알파 변화 없음.
+		if not isvalid(e) then return end
+		if self._T.moves == nil then self._T.moves = {} end
+		local base = self:UiTakeBase(e)
+		self._T.moves[e.Id] = { e = e, base = base, t = 0, kind = "press", dur = 0.14 }
+		self:UiFxLog("UiPress", e)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiNudge(Entity e)
+		-- 실패 흔들림: 0.24초 동안 좌우 +6 → −4 → +2 → 0 px. 스케일·알파 변화 없음(소리는 부르는 쪽에서 fail).
+		if not isvalid(e) then return end
+		if self._T.moves == nil then self._T.moves = {} end
+		local base = self:UiTakeBase(e)
+		self._T.moves[e.Id] = { e = e, base = base, t = 0, kind = "nudge", dur = 0.24 }
+		self:UiFxLog("UiNudge", e)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiCountTo(TextGUIRendererComponent t, number from, number to, number dur, string prefix)
+		-- 숫자 굴림: dur 초 동안 from → to (감속, 정수 반올림), 글자 = prefix .. 숫자. 끝값은 반드시 to. dur 0 이하거나 같으면 바로 to.
+		if not isvalid(t) then return end
+		if self._T.counts == nil then self._T.counts = {} end
+		local pre = prefix or ""
+		if dur == nil or dur <= 0 or from == to then
+			self._T.counts[t.Entity.Id] = nil
+			t.Text = pre .. tostring(math.floor(to + 0.5))
+		else
+			self._T.counts[t.Entity.Id] = { c = t, from = from, to = to, t = 0, dur = dur, pre = pre }
+			t.Text = pre .. tostring(math.floor(from + 0.5))
+		end
+		self:UiFxLog("UiCountTo", t.Entity)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UiFxUpdate2(number delta)
+		-- 사라짐·토스트·눌림·흔들림·숫자 굴림 진행(UiFxUpdate 끝에서 부른다). 엔티티가 무효가 되면 기록만 지운다.
+		local doneCbs = {}
+		for id, rec in pairs(self._T.outs or {}) do
+			if not isvalid(rec.e) then
+				self._T.outs[id] = nil
+				if rec.cb ~= nil then table.insert(doneCbs, rec.cb) end
+			else
+				rec.t = rec.t + delta
+				local p = math.max(0, math.min(1, rec.t / rec.dur))
+				local rt = rec.e.UITransformComponent
+				local cg = rec.e.CanvasGroupComponent
+				if p < 1 then
+					rt.anchoredPosition = Vector2(rec.base.x, rec.base.y + rec.dist * p * p)
+					if isvalid(cg) then cg.GroupAlpha = 1 - p end
+				else
+					self._T.outs[id] = nil
+					if rec.off then rec.e:SetEnable(false) end
+					rt.anchoredPosition = rec.base
+					if isvalid(cg) then
+						cg.GroupAlpha = 1
+						cg.Interactable = true
+					end
+					if rec.cb ~= nil then table.insert(doneCbs, rec.cb) end
+				end
+			end
+		end
+		for id, rec in pairs(self._T.toasts or {}) do
+			if not isvalid(rec.e) then
+				self._T.toasts[id] = nil
+			else
+				rec.t = rec.t + delta
+				if rec.phase == "in" then
+					local p = math.min(1, rec.t / 0.2)
+					local k = 1 - (1 - p) ^ 2
+					self:ApplyToast(rec, -24 * (1 - k), k)
+					if p >= 1 then
+						rec.phase = "hold"
+						rec.t = 0
+					end
+				elseif rec.phase == "hold" then
+					if rec.t >= rec.hold then
+						rec.phase = "out"
+						rec.t = 0
+					end
+				else
+					local p = math.min(1, rec.t / 0.25)
+					self:ApplyToast(rec, 16 * p * p, 1 - p)
+					if p >= 1 then
+						self._T.toasts[id] = nil
+						rec.e:SetEnable(false)
+						self:ApplyToast(rec, 0, 1)
+					end
+				end
+			end
+		end
+		for id, rec in pairs(self._T.moves or {}) do
+			if not isvalid(rec.e) then
+				self._T.moves[id] = nil
+			else
+				rec.t = rec.t + delta
+				local dx = 0
+				local dy = 0
+				if rec.kind == "press" then
+					if rec.t < 0.06 then dy = -2 * (rec.t / 0.06) else dy = -2 * math.max(0, 1 - (rec.t - 0.06) / 0.08) end
+				else
+					-- 0.06초 구간마다 0 → +6 → −4 → +2 → 0 선형
+					local keys = { 0, 6, -4, 2, 0 }
+					local seg = math.min(4, math.floor(rec.t / 0.06) + 1)
+					local f = math.min(1, (rec.t - (seg - 1) * 0.06) / 0.06)
+					dx = keys[seg] + (keys[seg + 1] - keys[seg]) * f
+				end
+				if rec.t >= rec.dur then
+					self._T.moves[id] = nil
+					rec.e.UITransformComponent.anchoredPosition = rec.base
+				else
+					rec.e.UITransformComponent.anchoredPosition = Vector2(rec.base.x + dx, rec.base.y + dy)
+				end
+			end
+		end
+		for id, rec in pairs(self._T.counts or {}) do
+			if not isvalid(rec.c) then
+				self._T.counts[id] = nil
+			else
+				rec.t = rec.t + delta
+				local p = math.min(1, rec.t / rec.dur)
+				local v = rec.to
+				if p < 1 then v = rec.from + (rec.to - rec.from) * (1 - (1 - p) ^ 2) else self._T.counts[id] = nil end
+				local s = rec.pre .. tostring(math.floor(v + 0.5))
+				if rec.c.Text ~= s then rec.c.Text = s end
+			end
+		end
+		-- 콜백은 표 순회가 끝난 뒤 부른다(콜백 안에서 새 연출을 걸어도 안전).
+		for _, cb in ipairs(doneCbs) do cb() end
+	end
+
 	@ExecSpace("ClientOnly")
 	method void UiFxUpdate(number delta)
 		-- 공통 UI 연출 프레임 진행(팝업 열림·올라오며 나타나기·1회 이펙트·알림 펄스·선택 강조).
@@ -782,8 +1058,8 @@ script MainPanelLogic extends Logic
 				self._T.pops[id] = nil
 			else
 				rec.t = rec.t + delta
-				local p = math.min(1, rec.t / 0.15)
-				self:ApplyPop(rec.e, 1 - (1 - p) ^ 3)
+				local p = math.min(1, rec.t / 0.2)
+				self:ApplyPop(rec, 1 - (1 - p) ^ 3)
 				if p >= 1 then self._T.pops[id] = nil end
 			end
 		end
@@ -840,6 +1116,7 @@ script MainPanelLogic extends Logic
 				rec.e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
 			end
 		end
+		self:UiFxUpdate2(delta)
 	end
 
 	@ExecSpace("ClientOnly")

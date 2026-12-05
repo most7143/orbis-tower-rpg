@@ -34,7 +34,7 @@ script EnergyShopUILogic extends Logic
 		self._T.open = false
 		self._T.lastSeq = nil
 		self._T.waiting = false
-		self._T.noticeT = 0
+		self._T.closing = false
 		if isvalid(self.root) then self.root:SetEnable(false) end
 		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
 		self:Bind(self.btnBuy, function() self:OnBuy() end)
@@ -104,21 +104,32 @@ script EnergyShopUILogic extends Logic
 		if not isvalid(player) or not isvalid(player.CurrentMap) or player.CurrentMap.Name ~= self.LobbyMapName then return end
 		if not isvalid(self.root) then return end
 		self._T.open = true
+		self._T.closing = false
 		self._T.waiting = false
 		local r = self:Roster()
 		self._T.lastSeq = r ~= nil and r.EnergyBuySeq or nil
 		self.root:SetEnable(true)
 		_MainPanelLogic:PopupOpen(self.box)
+		_UISoundLogic:Play("popup_open")
 		self:Refresh()
 		log("[VRF] energy shop open")
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Close()
-		-- 창을 닫는다.
+		-- 창을 닫는다: 창 틀이 위로 16px 올라가며 사라진 뒤(PopupClose) 루트를 끈다. IsOpen 은 바로 false.
 		self._T.open = false
 		_TooltipLogic:Hide()
-		if isvalid(self.root) then self.root:SetEnable(false) end
+		if not isvalid(self.root) or not self.root.Enable or self._T.closing then return end
+		self._T.closing = true
+		_MainPanelLogic:PopupClose(self.box, function()
+			if isvalid(self.box) then self.box:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if not self._T.open and isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end)
+		log("[VRF] energy shop close")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -132,7 +143,7 @@ script EnergyShopUILogic extends Logic
 		local enough = ready and r.Diamonds >= price
 		local full = ready and eng.Energy >= eng.EnergyMax
 		if isvalid(self.gainText) then self.gainText.Text = "+" .. tostring(amount) end
-		if isvalid(self.priceText) then
+		if isvalid(self.priceText) and (self._T.redT or 0) <= 0 then
 			self.priceText.Text = tostring(price)
 			self.priceText.FontColor = (ready and not enough) and self.PriceShortColor or self.PriceColor
 		end
@@ -164,9 +175,19 @@ script EnergyShopUILogic extends Logic
 		self._T.waiting = false
 		if code == "ok" then
 			_MainPanelLogic:UiFx(self.fxGet, "fx_get")
-			log("[VRF] energy shop buy ok fx_get")
+			-- 구매 완료음: 원본 UI.img/BuyShopItem(buy 키)
+			_UISoundLogic:Play("buy")
+			-- 지급량 글자(+N)가 아래 20px에서 올라오며 다시 나타남(알파 0→1, 크기 변화 없음)
+			if isvalid(self.gainText) then
+				local ge = self.gainText.Entity
+				ge.UITransformComponent.UIScale = Vector3(1, 1, 1)
+				if not isvalid(ge.CanvasGroupComponent) then ge:AddComponent(CanvasGroupComponent) end
+				_MainPanelLogic:UiRiseIn(ge, 0, 20, 0.22)
+			end
+			log("[VRF] energy shop buy ok fx_get gain rise dist=20 sfx=buy")
 		elseif code == "err_dia" then
-			self:Notice("다이아가 부족합니다")
+			self:Notice("다이아 부족")
+			self:FlashPrice()
 		elseif code == "err_full" then
 			self:Notice("에너지가 가득 찼습니다")
 		else
@@ -177,12 +198,19 @@ script EnergyShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Notice(string msg)
-		-- 창 안 짧은 안내.
+		-- 실패 안내: 토스트(올라와 잠시 머문 뒤 위로 사라짐, 실패음) + 구매 버튼 좌우 흔들림.
 		if not isvalid(self.noticeText) then return end
-		self.noticeText.Text = msg
-		self.noticeText.Entity:SetEnable(true)
-		self._T.noticeT = self.NoticeDuration
+		_MainPanelLogic:UiToast(self.noticeText.Entity, msg, self.NoticeDuration, true)
+		if isvalid(self.btnBuy) then _MainPanelLogic:UiNudge(self.btnBuy.Entity) end
 		log("[VRF] energy shop notice: " .. msg)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlashPrice()
+		-- 다이아 부족: 가격 칸을 좌우로 흔들고 가격 글자를 0.5초 빨강으로.
+		if isvalid(self.priceCell) then _MainPanelLogic:UiNudge(self.priceCell) end
+		if isvalid(self.priceText) then self.priceText.FontColor = self.PriceShortColor end
+		self._T.redT = 0.5
 	end
 
 	@ExecSpace("ClientOnly")
@@ -219,9 +247,9 @@ script EnergyShopUILogic extends Logic
 			self._T.tick = 0.2
 			self:Refresh()
 		end
-		if (self._T.noticeT or 0) > 0 then
-			self._T.noticeT = self._T.noticeT - delta
-			if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		if (self._T.redT or 0) > 0 then
+			self._T.redT = self._T.redT - delta
+			if self._T.redT <= 0 then self:Refresh() end
 		end
 	end
 

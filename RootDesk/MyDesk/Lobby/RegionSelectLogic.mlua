@@ -64,7 +64,11 @@ script RegionSelectLogic extends Logic
 		-- 버튼·행·구역 넘김 입력 연결. 처음엔 숨긴다.
 		self.handlers = {}
 		self._T.rowState = {}
-		self:OnClick("closeX", function() self:Close() end)
+		-- 닫기 X: 공용 닫힘 연출(위로 16px + 페이드 0.15초) 뒤 끈다 (등장·사라짐 둘 다, 2026-12-06 밤샘)
+		self:OnClick("closeX", function()
+			local root = _EntityService:GetEntityByPath(self.Base)
+			if isvalid(root) then _MainPanelLogic:PopupClose(root, nil) else self:Close() end
+		end)
 		self:OnClick("currentRegion", function() self:Select(self:Unlocked(), true) end)
 		self:OnClick("sectionPrev", function() self:SetSection((self._T.sec or 1) - 1) end)
 		self:OnClick("sectionNext", function() self:SetSection((self._T.sec or 1) + 1) end)
@@ -123,7 +127,7 @@ script RegionSelectLogic extends Logic
 				local title = info[1]
 				local body = info[2]
 				local show = function() _TooltipLogic:ShowText(e, title, body) end
-				self:On(e, ButtonClickEvent, show)
+				self:On(e, ButtonClickEvent, function() _UISoundLogic:PlayClick() show() end)
 				_TooltipLogic:Register(e, show)
 			end
 		end
@@ -282,6 +286,7 @@ script RegionSelectLogic extends Logic
 		if _BossSelectLogic ~= nil then _BossSelectLogic:OnRegionOpen(self.PendingBossTab) end
 		self.PendingBossTab = false
 		self._T.openT = 0
+		self._T.enterRiseLogged = false
 		self:ApplyOpen(0)
 		log("[VRF] region select open floor=" .. tostring(self._T.sel) .. " section=" .. tostring(self._T.sec) .. " unlocked=" .. tostring(self:Unlocked()) .. " count=" .. tostring(self:Count()))
 	end
@@ -406,7 +411,10 @@ script RegionSelectLogic extends Logic
 		if r == nil then return end
 		if not e.Enable then e:SetEnable(true) end
 		local sp = e.SpriteGUIRendererComponent
-		if sp.ImageRUID.DataId ~= r then sp.ImageRUID = DataRef(r) end
+		if sp.ImageRUID.DataId ~= r then
+			_IconLogic:Set(e, r)
+			log("[VRF] region stage chest icon idx=" .. tostring(idx) .. " pivot=" .. tostring(e.UITransformComponent.Pivot.x) .. "," .. tostring(e.UITransformComponent.Pivot.y))
+		end
 		local sz = sizes[idx]
 		if sz ~= nil and (e.UITransformComponent.RectSize.x ~= sz.x or e.UITransformComponent.RectSize.y ~= sz.y) then e.UITransformComponent.RectSize = sz end
 		local c = Color(1, 1, 1, 1)
@@ -416,7 +424,7 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SetImage(string sub, string ruid)
-		-- 그림 바꾸기 (빈 값이면 숨김).
+		-- 상태 아이콘 바꾸기 (빈 값이면 숨김). 공용 _IconLogic 으로 넣어 피벗·렌더러도 맞춘다.
 		local e = self:E(sub)
 		if not isvalid(e) then return end
 		if ruid == "" then
@@ -424,8 +432,10 @@ script RegionSelectLogic extends Logic
 			return
 		end
 		if not e.Enable then e:SetEnable(true) end
+		_IconLogic:Set(e, ruid)
+		-- 자물쇠 원본 그림이 밝은 하늘색이라 밝은 칸 바탕에서 안 보임 → 진한 회색으로 칠한다(체크 등 나머지는 원래 색, 2026-12-06 밤샘)
 		local sp = e.SpriteGUIRendererComponent
-		if sp.ImageRUID.DataId ~= ruid then sp.ImageRUID = DataRef(ruid) end
+		if sp ~= nil then sp.Color = (ruid == self.IconLock) and Color(0.28, 0.31, 0.36, 1) or Color(1, 1, 1, 1) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -503,7 +513,7 @@ script RegionSelectLogic extends Logic
 				slot:SetEnable(m ~= nil)
 				if m ~= nil then
 					local icon = slot:GetChildByName("Icon")
-					icon.SpriteGUIRendererComponent.ImageRUID = m.stand ~= "" and ("thumbnail://" .. m.stand) or ""
+					if m.stand ~= "" then _IconLogic:SetThumb(icon, m.stand) else _IconLogic:Set(icon, "") end
 					icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, m.stand ~= "" and 1 or 0)
 					-- 전투 개편: 약점 속성(최대 2개)을 이름 앞 속성색 점으로 (긴 이름은 뒤쪽이 잘려도 점은 항상 보임, 반감·무효는 표시 안 함)
 					-- 이름은 칸 아래에 쓰면 옆 칸과 겹쳐서 숨기고, 누르거나 올리면 툴팁으로 보여 준다 (2026-12-03)
@@ -756,12 +766,8 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ApplyOpen(number t)
-		-- 등장 연출: 목록은 왼쪽에서, 상세는 오른쪽에서 밀려 들어오고, 아래 패널은 올라오며, 입장 버튼은 튀어나온다.
+		-- 등장 연출: 목록은 왼쪽에서, 상세는 오른쪽에서 밀려 들어오고, 아래 패널과 입장 버튼은 아래에서 올라온다(크기 변화 없음).
 		local function ease(x) x = math.max(0, math.min(1, x)) return 1 - (1 - x) ^ 3 end
-		local function back(x)
-			x = math.max(0, math.min(1, x))
-			return 1 + 2.70158 * (x - 1) ^ 3 + 1.70158 * (x - 1) ^ 2
-		end
 		if self._T.basePos == nil then
 			self._T.basePos = {}
 			for _, k in ipairs({ "listPanel", "detailPanel", "sectionRewards", "ListView", "scrollTrack", "regionPlaque", "sectionPrev", "sectionNext", "regionFilter", "currentRegion", "panoramaFrame", "monsterLabel", "monsterList", "missionLabel", "missionTable", "rewardDivider", "clearRewardsTitle", "possibleRewardsTitle", "goldMeso", "feather", "scroll", "extraFeather", "sectionTitle", "sectionCountPill", "sectionHint", "sectionGauge", "sectionChestButton0", "sectionChestButton1", "sectionChestButton2", "energyPill", "closeX" }) do
@@ -790,11 +796,19 @@ script RegionSelectLogic extends Logic
 			local p = self._T.basePos[k]
 			if isvalid(e) and p ~= nil then e.UITransformComponent.anchoredPosition = Vector2(p.x, p.y - 60 * (1 - kb)) end
 		end
+		-- 입장 버튼: 크기는 1 고정, 아래 60px 에서 감속하며 올라온다(위치만 — 버튼 CanvasGroup 알파는 공용 버튼 상태(비활성 0.35)가 쓰므로 건드리지 않음).
 		local enter = self:E("enter")
 		if isvalid(enter) then
-			local u = (t - 0.25) / 0.35
-			local sc = u <= 0 and 0.6 or (0.6 + 0.4 * back(u))
-			enter.UITransformComponent.UIScale = Vector3(sc, sc, 1)
+			local rt = enter.UITransformComponent
+			if rt.UIScale.x ~= 1 or rt.UIScale.y ~= 1 then rt.UIScale = Vector3(1, 1, 1) end
+			if self._T.enterBase == nil then self._T.enterBase = rt.anchoredPosition end
+			local p = self._T.enterBase
+			local ke = ease((t - 0.25) / 0.35)
+			rt.anchoredPosition = Vector2(p.x, p.y - 60 * (1 - ke))
+			if ke >= 1 and not self._T.enterRiseLogged then
+				self._T.enterRiseLogged = true
+				log("[VRF] region enter rise done y=" .. string.format("%.1f", rt.anchoredPosition.y) .. " scale=" .. tostring(rt.UIScale.x))
+			end
 		end
 	end
 

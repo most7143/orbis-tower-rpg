@@ -35,7 +35,7 @@ script AttendanceUILogic extends Logic
 		self._T.autoDone = false
 		self._T.lastSeq = nil
 		self._T.waiting = false
-		self._T.noticeT = 0
+		self._T.closing = false
 		self._T.lobbyT = 0
 		self:LoadTable()
 		if isvalid(self.root) then self.root:SetEnable(false) end
@@ -189,23 +189,31 @@ script AttendanceUILogic extends Logic
 		if comp == nil or not comp.AttendLoaded or not isvalid(self.root) then return end
 		self._T.waiting = false
 		self._T.sig = nil
-		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self._T.closing = false
 		self.root:SetEnable(true)
 		_MainPanelLogic:PopupOpen(self.frame)
+		_UISoundLogic:Play("popup_open")
 		self:Refresh(true)
 		log("[VRF] attend popup open count=" .. tostring(comp.AttendCount) .. " can=" .. tostring(comp.AttendCanClaim))
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Close()
-		-- 창 닫기 (서버 처리는 그대로).
-		if not self:IsOpen() then return end
+		-- 창 닫기 (서버 처리는 그대로). 창 틀이 위로 사라지는 연출(PopupClose) 뒤 루트를 끈다. 닫히는 중에 다시 열면 열림이 이긴다.
+		if not self:IsOpen() or self._T.closing then return end
+		self._T.closing = true
 		_TooltipLogic:Hide()
 		for d = 1, self.CycleDays do
 			local cell = self:Cell(d)
 			if isvalid(cell) then _MainPanelLogic:UiPulse(cell:GetChildByName("Sel"), false) end
 		end
-		self.root:SetEnable(false)
+		_MainPanelLogic:PopupClose(self.frame, function()
+			if isvalid(self.frame) then self.frame:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end)
 		log("[VRF] attend popup close")
 	end
 
@@ -230,7 +238,7 @@ script AttendanceUILogic extends Logic
 				local rw = self._T.rewards[d]
 				local icon = cell:GetChildByName("Icon")
 				if isvalid(icon) then
-					icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self:IconOf(rw.type))
+					_IconLogic:Set(icon, self:IconOf(rw.type))
 					icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 				end
 				local cnt = cell:GetChildByName("Count")
@@ -285,27 +293,51 @@ script AttendanceUILogic extends Logic
 			local day = math.floor(tonumber(string.match(pa.AttendResult, "^(%d+)")) or 0)
 			local cell = self:Cell(day)
 			if isvalid(cell) then _MainPanelLogic:UiFx(cell:GetChildByName("FxGet"), "fx_get") end
+			-- 수령 소리: 메소·다이아 = 동전, 에너지 = 획득
+			local rw = self._T.rewards[day]
+			if rw ~= nil and rw.type ~= "energy" then _UISoundLogic:Play("meso_get") else _UISoundLogic:Play("reward_get") end
+			self._T.riseDay = day
 		else
 			local texts = {
 				done = "오늘은 이미 받았습니다",
 				notready = "불러오는 중입니다",
 				lobby = "로비에서만 받을 수 있습니다",
 				energy_full = "입장 에너지가 가득 찼습니다",
-				save_fail = "저장에 실패했습니다. 잠시 후 다시 시도해 주세요",
+				save_fail = "저장에 실패했습니다",
 			}
 			if msg ~= "busy" then self:Notice(texts[msg] or "받기에 실패했습니다") end
 		end
 		self._T.sig = nil
 		self:Refresh(true)
+		-- 받은 칸의 받음 표시(Check)가 켜진 뒤 아래 20px에서 올라오며 나타나게(알파 0→1, 크기 변화 없음)
+		local rd = self._T.riseDay
+		self._T.riseDay = nil
+		if rd ~= nil then
+			local rcell = self:Cell(rd)
+			local check = nil
+			if isvalid(rcell) then check = rcell:GetChildByName("Check") end
+			if isvalid(check) and check.Enable then
+				self:PrepRise(check)
+				_MainPanelLogic:UiRiseIn(check, 0.1, 20, 0.25)
+				log("[VRF] attendance claim check rise day=" .. tostring(rd) .. " dist=20")
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PrepRise(Entity e)
+		-- UiRiseIn 준비: 크기 1 고정, 알파 페이드용 CanvasGroup 이 없으면 붙인다(ResultPopupLogic.PrepRise 와 같은 방식).
+		if not isvalid(e) then return end
+		e.UITransformComponent.UIScale = Vector3(1, 1, 1)
+		if not isvalid(e.CanvasGroupComponent) then e:AddComponent(CanvasGroupComponent) end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Notice(string text)
-		-- 창 안 짧은 안내.
+		-- 실패 안내: 토스트(아래에서 올라와 잠시 머문 뒤 위로 사라짐, 실패음) + 받기 버튼 좌우 흔들림.
 		if not isvalid(self.noticeText) then return end
-		self.noticeText.Text = text
-		self.noticeText.Entity:SetEnable(true)
-		self._T.noticeT = self.NoticeDuration
+		_MainPanelLogic:UiToast(self.noticeText.Entity, text, self.NoticeDuration, true)
+		if isvalid(self.btnClaim) then _MainPanelLogic:UiNudge(self.btnClaim.Entity) end
 		log("[VRF] attend notice " .. text)
 	end
 
@@ -355,10 +387,6 @@ script AttendanceUILogic extends Logic
 		if self:IsOpen() then
 			if not inLobby then self:Close() end
 			if self:IsOpen() then self:Refresh(false) end
-			if self._T.noticeT > 0 then
-				self._T.noticeT = self._T.noticeT - delta
-				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
-			end
 		end
 		if inLobby then
 			self._T.lobbyT = (self._T.lobbyT or 0) + delta

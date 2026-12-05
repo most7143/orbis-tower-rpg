@@ -45,7 +45,8 @@ script OfflineUILogic extends Logic
 	property number ButtonIconWidth = 128
 	property Vector2 ButtonIconPos = Vector2(0, 10)
 	property Vector2 ButtonDotOffset = Vector2(0.34, 0.12)
-	property number FullPulseScale = 0.08
+	-- 가득 찼을 때 강조: 크기 맥동 금지(2026-12-06) → 밝기 맥동(최저 밝기 = 1 - FullPulseDim)
+	property number FullPulseDim = 0.18
 	property number FullPulsePeriod = 1.1
 	-- 보상 등장 연출: 상자가 열리기 시작한 뒤 RevealStart초부터 RevealGap 간격으로 한 칸씩 상자에서 튀어나와 자리로 날아간다
 	property number RevealStart = 0.35
@@ -226,9 +227,15 @@ script OfflineUILogic extends Logic
 		self:ResetReveal()
 		self:SetChestIdle()
 		if isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+		self._T.closing = false
+		self._T.collecting = false
+		if isvalid(self.rewards) and isvalid(self.rewards.CanvasGroupComponent) then self.rewards.CanvasGroupComponent.GroupAlpha = 1 end
 		self.root:SetEnable(true)
-		-- 공통 팝업 열림 연출 (크기 0.92→1 + 알파)
-		_MainPanelLogic:PopupOpen(self.root:GetChildByName("Panel"))
+		-- 공통 팝업 열림 연출 (아래 24px에서 0.2초 올라오며 알파 0→1). PopupClose 가 끈 Panel 을 다시 켠다.
+		local panel = self.root:GetChildByName("Panel")
+		if isvalid(panel) and not panel.Enable then panel:SetEnable(true) end
+		_MainPanelLogic:PopupOpen(panel)
+		_UISoundLogic:Play("popup_open")
 		self:Refresh(true)
 		log("[VRF] offline popup open sec=" .. tostring(comp.OfflineSec) .. " preview=" .. comp.OfflinePreview)
 	end
@@ -262,14 +269,41 @@ script OfflineUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void Close()
 		-- 팝업 닫기 (연출 중이어도 화면만 닫고 서버 지급은 유지).
-		if not isvalid(self.root) or not self.root.Enable then return end
+		if not isvalid(self.root) or not self.root.Enable or self._T.closing then return end
 		_TooltipLogic:Hide()
 		local skipped = self._T.anim >= 0 and not self._T.done
-		self.root:SetEnable(false)
+		-- 공통 팝업 닫힘 연출(위로 16px + 알파 1→0, 입력 즉시 막음) 뒤 루트를 끈다. 닫히는 중 다시 열면 열림이 이긴다.
+		self._T.closing = true
+		_MainPanelLogic:PopupClose(self.root:GetChildByName("Panel"), function()
+			if not self._T.closing then return end
+			self._T.closing = false
+			if isvalid(self.root) then self.root:SetEnable(false) end
+		end)
 		self._T.anim = -1
 		self._T.waiting = false
 		self:ResetReveal()
 		log("[VRF] offline popup close skipped=" .. tostring(skipped))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Collect()
+		-- 보상 수령 확정 연출: 보상 칸 묶음이 위로 28px 올라가며 사라지고(UiRiseOut) reward_get 소리, 끝나면 팝업을 닫는다.
+		if self._T.collecting or self._T.closing then return end
+		local cells = self.rewards
+		if not isvalid(cells) then
+			self:Close()
+			return
+		end
+		self._T.collecting = true
+		if isvalid(self.btnClaim) then _UIButtonLogic:SetDisabled(self.btnClaim.Entity, true) end
+		_UISoundLogic:Play("reward_get")
+		_MainPanelLogic:UiRiseOut(cells, 0, 28, 0.22, false, function()
+			self._T.collecting = false
+			-- 제자리로 돌아온 칸 묶음이 닫힘 연출 중에 다시 보이지 않게 투명하게 둔다(다음 열기 때 1로 복구)
+			if isvalid(cells) and isvalid(cells.CanvasGroupComponent) then cells.CanvasGroupComponent.GroupAlpha = 0 end
+			self:Close()
+		end)
+		log("[VRF] offline collect rise-out")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -283,7 +317,7 @@ script OfflineUILogic extends Logic
 		-- 받기: 버튼을 막고 서버에 요청.
 		if self._T.done then
 			-- 연출이 끝난 뒤의 확인 버튼
-			self:Close()
+			self:Collect()
 			return
 		end
 		local comp = self:Comp()
@@ -329,9 +363,8 @@ script OfflineUILogic extends Logic
 	method void Notice(string text)
 		-- 팝업 안 짧은 안내.
 		if not isvalid(self.noticeText) then return end
-		self.noticeText.Text = text
-		self.noticeText.Entity:SetEnable(true)
-		self._T.noticeT = self.NoticeDuration
+		-- 공통 토스트(아래 24px에서 0.2초 등장 → 머묾 → 위로 사라짐, 소리 fail)
+		_MainPanelLogic:UiToast(self.noticeText.Entity, text, self.NoticeDuration, true)
 		log("[VRF] offline notice " .. text)
 	end
 
@@ -393,7 +426,7 @@ script OfflineUILogic extends Logic
 		if not self:IsOpen() then return end
 		if self._T.done then
 			_UISoundLogic:PlayClick()
-			self:Close()
+			self:Collect()
 			return
 		end
 		if not self._T.canClaim or self._T.waiting or self._T.anim >= 0 then return end
@@ -419,7 +452,7 @@ script OfflineUILogic extends Logic
 				if isvalid(icon) then rec.iconC = icon.SpriteGUIRendererComponent.Color end
 				if isvalid(cnt) then rec.cntC = cnt.TextGUIRendererComponent.FontColor end
 				table.insert(recs, rec)
-				self:PoseCell(rec, self.RevealFrom, 0.2, 0)
+				self:PoseCell(rec, self.RevealFrom, 1, 0)
 				if isvalid(cnt) then cnt.TextGUIRendererComponent.Text = "0" end
 			end
 		end
@@ -428,6 +461,7 @@ script OfflineUILogic extends Logic
 		local lastLand = self.RevealStart + math.max(0, #recs - 1) * self.RevealGap + self.FlyTime
 		self._T.revealEnd = lastLand
 		log("[VRF] offline reveal prepare n=" .. tostring(#recs) .. " lastLand=" .. tostring(lastLand))
+		log("[VRF] offline reveal posecell scale=1 fixed (pos+alpha only)")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -466,7 +500,7 @@ script OfflineUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void UpdateReveal(number t)
-		-- 칸마다 시작 시각을 늦춰 상자 위치에서 자리로 이동 + 커졌다가 제자리 크기로 안착 + 투명도, 수량은 0부터 올라간다.
+		-- 칸마다 시작 시각을 늦춰 상자 위치에서 자리로 이동 + 투명도, 수량은 0부터 올라간다. 크기 변화는 쓰지 않는다(2026-12-06).
 		for i, rec in ipairs(self._T.reveal or {}) do
 			if not rec.landed then
 				local t0 = self.RevealStart + (i - 1) * self.RevealGap
@@ -475,7 +509,9 @@ script OfflineUILogic extends Logic
 					rec.landed = true
 					self:PoseCell(rec, rec.target, 1, 1)
 					if isvalid(rec.cnt) then rec.cnt.TextGUIRendererComponent.Text = self:Comma(rec.value) end
-					if _UISoundLogic.ClickSoundRUID ~= "" then _SoundService:PlaySound(_UISoundLogic.ClickSoundRUID, self.LandVolume) end
+					-- 착지음: _UISoundLogic "click" 키. 여러 칸이 연달아 떨어지므로 기존 크기(LandVolume)를 유지하도록 표 볼륨 대비 배율로 낸다
+					_UISoundLogic:PlayScaled("click", self.LandVolume / math.max(0.01, _UISoundLogic:GetVolume("click")))
+					log("[VRF] offline land sound key=click via PlayScaled i=" .. tostring(i))
 					-- 보상 획득 이펙트 (키트 fx_get)
 					if isvalid(rec.cell) then _MainPanelLogic:UiFx(rec.cell:GetChildByName("FxGet"), "fx_get") end
 					log("[VRF] offline reveal land i=" .. tostring(i) .. " key=" .. rec.key .. " value=" .. tostring(rec.value) .. " t=" .. string.format("%.2f", t))
@@ -485,11 +521,8 @@ script OfflineUILogic extends Logic
 					local from = self.RevealFrom
 					local x = from.x + (rec.target.x - from.x) * e
 					local y = from.y + (rec.target.y - from.y) * e + math.sin(p * math.pi) * 40
-					-- 크기: 0.2 → 1.25 (70%) → 1.0
-					local sc = 1
-					if p < 0.7 then sc = 0.2 + 1.05 * (p / 0.7) else sc = 1.25 - 0.25 * ((p - 0.7) / 0.3) end
 					local a = math.min(1, p / 0.3)
-					self:PoseCell(rec, Vector2(x, y), sc, a)
+					self:PoseCell(rec, Vector2(x, y), 1, a)
 					if isvalid(rec.cnt) then rec.cnt.TextGUIRendererComponent.Text = self:Comma(math.floor(rec.value * e)) end
 				end
 			end
@@ -558,7 +591,7 @@ script OfflineUILogic extends Logic
 			local c = 1
 			if locked then c = 0.55 end
 			icon.SpriteGUIRendererComponent.Color = Color(c, c, c, 1)
-			if hot then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self.ChestFullRUID) else icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self.ChestStandRUID) end
+			if hot then _IconLogic:Set(icon, self.ChestFullRUID) else _IconLogic:Set(icon, self.ChestStandRUID) end
 			local w = self.ButtonIconWidth
 			icon.UITransformComponent.RectSize = Vector2(w, w * 0.6)
 			icon.UITransformComponent.anchoredPosition = self.ButtonIconPos + Vector2(self.ChestContentShift.x * w, self.ChestContentShift.y * w * 0.6)
@@ -665,16 +698,12 @@ script OfflineUILogic extends Logic
 			if not inLobby then self:Close() end
 			self:UpdateAnim(delta)
 			if self:IsOpen() then self:Refresh(false) end
-			if self._T.noticeT > 0 then
-				self._T.noticeT = self._T.noticeT - delta
-				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
-			end
 		end
 		if inLobby and self._T.btnHot and isvalid(self.btnOffline) then
 			local icon = self.btnOffline.Entity:GetChildByName("Icon")
 			if isvalid(icon) then
-				local k = 1 + self.FullPulseScale * (0.5 + 0.5 * math.sin(_UtilLogic.ElapsedSeconds * 6.283 / self.FullPulsePeriod))
-				icon.UITransformComponent.UIScale = Vector3(k, k, 1)
+				local k = 1 - self.FullPulseDim * (0.5 + 0.5 * math.sin(_UtilLogic.ElapsedSeconds * 6.283 / self.FullPulsePeriod))
+				icon.SpriteGUIRendererComponent.Color = Color(k, k, k, 1)
 			end
 		end
 		if inLobby then

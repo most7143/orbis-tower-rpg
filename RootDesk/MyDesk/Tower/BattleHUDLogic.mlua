@@ -48,6 +48,10 @@ script BattleHUDLogic extends Logic
 	property TextGUIRendererComponent symbolTitle = "c2d56c73-1116-48f0-b103-132d67dcb556"
 	property TextGUIRendererComponent symbolSub = "924204c8-86cd-44de-a85d-301d634a9d30"
 	property number SymbolBannerTime = 3.0
+	-- 설명 띠 나타남·사라짐 초, 미끄러지는 거리(px)
+	property number SymbolBannerInDur = 0.28
+	property number SymbolBannerOutDur = 0.35
+	property number SymbolBannerSlide = 24
 	property string TrialIconRUID = "81d5dd4353604d938fb0a8ae85e8fb4a"
 	property string EliteAlertIconRUID = "2e7e0a0666ac464da06f5344ac1fd443"
 	property number EliteAlertShake = 0.35
@@ -112,7 +116,11 @@ script BattleHUDLogic extends Logic
 				if isvalid(e) then
 					local ck = k
 					local ci = i
-					local h = e:ConnectEvent(ButtonClickEvent, function() self:ShowSlotTip(ck, ci) end)
+					-- 툴팁 고정 클릭도 소리를 낸다(전투 중이라 클릭음 0.6배)
+					local h = e:ConnectEvent(ButtonClickEvent, function()
+						_UISoundLogic:PlayScaled("click", 0.6)
+						self:ShowSlotTip(ck, ci)
+					end)
 					table.insert(self._T.slotTipHandlers, { entity = e, fn = h })
 					_TooltipLogic:Register(e, function() self:ShowSlotTip(ck, ci) end)
 				end
@@ -202,7 +210,8 @@ script BattleHUDLogic extends Logic
 			if isvalid(close) then
 				local h2 = close:ConnectEvent(ButtonClickEvent, function()
 					_UISoundLogic:PlayClick()
-					box:SetEnable(false)
+					_TooltipLogic:Hide()
+					_MainPanelLogic:PopupClose(box, nil)
 				end)
 				table.insert(self._T.rewardHandlers, { entity = close, fn = h2 })
 			end
@@ -214,7 +223,10 @@ script BattleHUDLogic extends Logic
 						local it = (self._T.rewardItems or {})[ci]
 						if it ~= nil then _TooltipLogic:ShowText(cell, it.name, "×" .. self:Comma(it.n)) end
 					end
-					local h3 = cell:ConnectEvent(ButtonClickEvent, tip)
+					local h3 = cell:ConnectEvent(ButtonClickEvent, function()
+						_UISoundLogic:PlayScaled("click", 0.6)
+						tip()
+					end)
 					table.insert(self._T.rewardHandlers, { entity = cell, fn = h3, tip = true })
 					_TooltipLogic:Register(cell, tip)
 				end
@@ -240,8 +252,9 @@ script BattleHUDLogic extends Logic
 		local box = self.rewardBox
 		if not isvalid(box) then return end
 		if box.Enable then
-			box:SetEnable(false)
+			-- 닫힘도 공용 연출(위로+페이드, 2026-12-06 밤샘: 등장·사라짐 둘 다)
 			_TooltipLogic:Hide()
+			_MainPanelLogic:PopupClose(box, nil)
 			return
 		end
 		box:SetEnable(true)
@@ -264,7 +277,7 @@ script BattleHUDLogic extends Logic
 				local cnt = cell:GetChildByName("Count")
 				if isvalid(icon) then
 					if it ~= nil then
-						icon.SpriteGUIRendererComponent.ImageRUID = DataRef(it.icon)
+						_IconLogic:Set(icon, it.icon)
 						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 					else
 						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
@@ -551,7 +564,7 @@ script BattleHUDLogic extends Logic
 		local icon = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress/BossIcon")
 		if isvalid(icon) then
 			local want = mgr.MonsterBoss and self.BossIconOnRUID or self.BossIconOffRUID
-			if icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= want then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(want) end
+			_IconLogic:Set(icon, want)
 		end
 		if self._T.lastStageLog ~= self._T.stageText then
 			self._T.lastStageLog = self._T.stageText
@@ -616,7 +629,7 @@ script BattleHUDLogic extends Logic
 		if not show then return end
 		local face = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Portrait/Face")
 		if isvalid(face) and face.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then
-			face.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+			_IconLogic:Set(face, ruid)
 			log("[VRF] boss portrait " .. label)
 		end
 	end
@@ -749,6 +762,8 @@ script BattleHUDLogic extends Logic
 				local text = js:GetCell(i, "Desc") or ""
 				local vals = { c = num("Chance"), p = num("Pct"), h = num("ProcHits"), cd = num("Cooldown"), bt = num("BuffTime"), v1 = num("V1"), v2 = num("V2"), dp = num("DotPct"), dt = num("DotTime") }
 				for key, v in pairs(vals) do text = (string.gsub(text, "{" .. key .. "}", tostring(math.floor(v)))) end
+				-- 표의 "마나 N 소비," 고정 문구는 실제 비용(직업 배율·돌파 반영)과 달라 떼어 낸다. 비용은 종류 줄에 따로 표시 (2026-12-06 밤샘)
+				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				local id = js:GetCell(i, "SkillId")
 				if id ~= nil and self._T.tipSkills[id] == nil then
 					self._T.tipSkills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text, cd = num("Cooldown") }
@@ -989,7 +1004,7 @@ script BattleHUDLogic extends Logic
 	method void ShowRuleBanner(string icon, string title, string sub)
 		-- 판 규칙 배너: 심볼 배너 틀을 빌려 아이콘·이름·한 줄 설명을 잠깐 보여 준다.
 		if not isvalid(self.symbolBanner) then return end
-		if isvalid(self.symbolIcon) and icon ~= "" then self.symbolIcon.ImageRUID = DataRef(icon) end
+		if isvalid(self.symbolIcon) and icon ~= "" then _IconLogic:Set(self.symbolIcon.Entity, icon) end
 		if isvalid(self.symbolTitle) then self.symbolTitle.Text = title end
 		if isvalid(self.symbolSub) then self.symbolSub.Text = sub end
 		self._T.symbolTimer = self.SymbolBannerTime
@@ -1007,8 +1022,12 @@ script BattleHUDLogic extends Logic
 		if not on then return end
 		local fill = bar:GetChildByName("Fill")
 		if isvalid(fill) then
+			-- 2026-12-05 사용자 요청: 위 스테이지 띠와 같은 폭·더 두껍게, 50% 아래 주황·25% 아래 빨강
 			local r = math.max(0, math.min(1, mgr.RestLeft / mgr.RestMax))
-			fill.UITransformComponent.RectSize = Vector2(math.max(1, 596 * r), 8)
+			fill.UITransformComponent.RectSize = Vector2(math.max(1, 904 * r), 14)
+			local col = Color(0.42, 0.78, 1, 1)
+			if r < 0.25 then col = Color(1, 0.3, 0.25, 1) elseif r < 0.5 then col = Color(1, 0.62, 0.2, 1) end
+			fill.SpriteGUIRendererComponent.Color = col
 		end
 	end
 
@@ -1018,7 +1037,7 @@ script BattleHUDLogic extends Logic
 		local badge = _EntityService:GetEntityByPath("/ui/BattleHUD/RuleBadge")
 		if not isvalid(badge) then return end
 		local raw = mgr.FloorRule or ""
-		local show = raw ~= "" and mgr.RunState ~= "RESULT"
+		local show = raw ~= "" and mgr.RunState ~= "RESULT" and mgr.RunState ~= "DEFEAT"
 		if badge.Enable ~= show then badge:SetEnable(show) end
 		-- 2026-12-05 사용자 요청: 중단 버튼(왼쪽 위 16, 폭 68·높이 74) 바로 아래 가운데
 		local bx = self.RuleBadgeX + _MainPanelLogic:EdgeShift()
@@ -1034,6 +1053,7 @@ script BattleHUDLogic extends Logic
 			_TooltipLogic:Register(badge, tip)
 			-- 누르면 효과를 툴팁으로 다시 보여 준다 (다시 누르면 닫힘)
 			badge:ConnectEvent(ButtonClickEvent, function()
+				_UISoundLogic:PlayScaled("click", 0.6)
 				if _TooltipLogic:IsShowing(badge) then _TooltipLogic:Hide() else tip() end
 			end)
 		end
@@ -1045,7 +1065,7 @@ script BattleHUDLogic extends Logic
 				for part in string.gmatch(raw .. "|", "([^|]*)|") do table.insert(f, part) end
 				self._T.ruleParts = { id = f[1] or "", icon = f[2] or "", name = f[3] or "", desc = f[4] or "" }
 				local icon = badge:GetChildByName("Icon")
-				if isvalid(icon) and (f[2] or "") ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(f[2]) end
+				if isvalid(icon) and (f[2] or "") ~= "" then _IconLogic:Set(icon, f[2]) end
 				self._T.rulePending = true
 				log("[VRF] hud floor rule " .. (f[1] or ""))
 			end
@@ -1099,7 +1119,7 @@ script BattleHUDLogic extends Logic
 			T.misResult = nil
 			T.misHide = 0
 			if isvalid(icon) then
-				if T.misParts.icon ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(T.misParts.icon) end
+				if T.misParts.icon ~= "" then _IconLogic:Set(icon, T.misParts.icon) end
 				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 			end
 			if isvalid(glow) then glow.SpriteGUIRendererComponent.Color = Color(1, 0.85, 0.3, 0.35) end
@@ -1203,7 +1223,7 @@ script BattleHUDLogic extends Logic
 			self._T.lastSymbolSeq = mgr.SymbolGetSeq
 			local tier = mgr.SymbolGetTier
 			local t = self._T.symTiers[tier]
-			if t ~= nil and isvalid(self.symbolIcon) then self.symbolIcon.ImageRUID = DataRef(t.icon) end
+			if t ~= nil and isvalid(self.symbolIcon) then _IconLogic:Set(self.symbolIcon.Entity, t.icon) end
 			if isvalid(self.symbolTitle) then
 				local mon = self._T.floorMonster[mgr.SymbolGetFloor] or ""
 				local prefix = t ~= nil and t.prefix or ""
@@ -1226,9 +1246,39 @@ script BattleHUDLogic extends Logic
 		if (self._T.symbolTimer or 0) > 0 then
 			self._T.symbolTimer = self._T.symbolTimer - delta
 			if self._T.symbolTimer <= 0 then self.symbolBanner:SetEnable(false) end
+			self:AnimSymbolBanner()
 		elseif self.symbolBanner.Enable then
 			self.symbolBanner:SetEnable(false)
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AnimSymbolBanner()
+		-- 2026-12-05 사용자 요청: 설명 띠가 나올 때는 위에서 살짝 내려오며 나타나고, 사라질 때는 위로 살짝 올라가며 흐려진다.
+		local b = self.symbolBanner
+		local rt = b.UITransformComponent
+		if self._T.symbolBase == nil then
+			local p = rt.anchoredPosition
+			self._T.symbolBase = Vector2(p.x, p.y)
+		end
+		local base = self._T.symbolBase
+		local shown = self.SymbolBannerTime - self._T.symbolTimer
+		local left = math.max(0, self._T.symbolTimer)
+		local a = 1
+		local dy = 0
+		if shown < self.SymbolBannerInDur then
+			local q = math.max(0, shown / self.SymbolBannerInDur)
+			local e = 1 - (1 - q) ^ 3
+			a = e
+			dy = self.SymbolBannerSlide * (1 - e)
+		elseif left < self.SymbolBannerOutDur then
+			local q = 1 - left / self.SymbolBannerOutDur
+			a = 1 - q * q
+			dy = self.SymbolBannerSlide * 0.6 * q * q
+		end
+		rt.anchoredPosition = Vector2(base.x, base.y + dy)
+		local cg = b.CanvasGroupComponent
+		if cg ~= nil then cg.GroupAlpha = a end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1462,6 +1512,13 @@ script BattleHUDLogic extends Logic
 			self:UpdateBossHud(nil, nil)
 			self:UpdateBossWarning(nil, 0)
 			self:UpdateMission(nil, 0)
+			-- 판 밖(로비)에서는 층의 기운 배지도 끈다 (밤샘 3차: 로비 프로필 사진 위에 남던 문제)
+			local ruleBadge = _EntityService:GetEntityByPath("/ui/BattleHUD/RuleBadge")
+			if isvalid(ruleBadge) and ruleBadge.Enable then
+				ruleBadge:SetEnable(false)
+				if _TooltipLogic:IsShowing(ruleBadge) then _TooltipLogic:Hide() end
+				log("[VRF] hud rule badge hidden outside run")
+			end
 			for _, qb in ipairs(self._T.qbars or {}) do
 				if isvalid(qb) and qb.Enable then qb:SetEnable(false) end
 			end
@@ -1724,7 +1781,7 @@ script BattleHUDLogic extends Logic
 			end
 			local ruid = self._T.jobFaces[cc.JobId] or ""
 			local fs = face.SpriteGUIRendererComponent
-			if fs.ImageRUID.DataId ~= ruid then fs.ImageRUID = DataRef(ruid) end
+			_IconLogic:Set(face, ruid)
 			local tint = down and Color(0.45, 0.45, 0.45, 1) or Color(1, 1, 1, 1)
 			if fs.Color ~= tint then fs.Color = tint end
 		end
@@ -1734,8 +1791,7 @@ script BattleHUDLogic extends Logic
 		local pasIcon = get("Passive/Icon")
 		if isvalid(pasIcon) then
 			local pr = self:PassiveDef(cc.JobId).icon
-			local ps = pasIcon.SpriteGUIRendererComponent
-			if pr ~= "" and ps.ImageRUID.DataId ~= pr then ps.ImageRUID = DataRef(pr) end
+			if pr ~= "" then _IconLogic:Set(pasIcon, pr) end
 		end
 		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
@@ -1803,9 +1859,7 @@ script BattleHUDLogic extends Logic
 				if icon.Enable ~= has then icon:SetEnable(has) end
 				if has then
 					local ruid = self._T.mateIcons[info.id] or ""
-					local spr = icon.SpriteGUIRendererComponent
-					if spr.PreserveSprite ~= PreserveSpriteType.None then spr.PreserveSprite = PreserveSpriteType.None end
-					if spr.ImageRUID.DataId ~= ruid then spr.ImageRUID = DataRef(ruid) end
+					_IconLogic:Set(icon, ruid)
 				end
 			end
 			local ratio = 0

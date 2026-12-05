@@ -7,8 +7,7 @@ script EquipFusionUILogic extends Logic
 	property Entity boxEntity = "cec8014c-bbae-461a-b365-bc7ab48145e4"
 	property string BodyPath = "/ui/EquipFusionUI/Root/Frame/Body"
 	property number BusyTimeout = 3
-	property string SfxFuse = "3a93222977ee48308860974aaf4f4e01"
-	property number SfxFuseVol = 0.5
+	-- 소리는 _UISoundLogic 키로 낸다(합성 성공 success, 등급 공개 reveal_*, 실패 fail). 예전 SfxFuse(mob 분류 RUID)는 뺐다.
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -21,6 +20,7 @@ script EquipFusionUILogic extends Logic
 		self._T.part = "Weapon"
 		self._T.tier = 1
 		self._T.busy = 0
+		self._T.closing = false
 		self._T.parts = { "Weapon", "Cap", "Coat", "Glove", "Cape" }
 		for i = 1, 5 do
 			local index = i
@@ -91,17 +91,28 @@ script EquipFusionUILogic extends Logic
 		self._T.busy = 0
 		self._T.msg = ""
 		self._T.open = true
+		self._T.closing = false
 		self.rootEntity:SetEnable(true)
 		_MainPanelLogic:PopupOpen(self.boxEntity)
+		_UISoundLogic:Play("popup_open")
 		self:Refresh()
 		log("[VRF] fusion ui open part=" .. self._T.part)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Close()
-		-- 닫기.
+		-- 닫기: 창 틀이 위로 16px 올라가며 사라진 뒤(PopupClose) 루트를 끈다. 닫히는 중에 다시 열면 열림이 이긴다.
 		self._T.open = false
-		if isvalid(self.rootEntity) then self.rootEntity:SetEnable(false) end
+		if not isvalid(self.rootEntity) or not self.rootEntity.Enable or self._T.closing then return end
+		self._T.closing = true
+		_MainPanelLogic:PopupClose(self.boxEntity, function()
+			if isvalid(self.boxEntity) then self.boxEntity:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if not self._T.open and isvalid(self.rootEntity) then self.rootEntity:SetEnable(false) end
+			end
+		end)
+		log("[VRF] fusion ui close")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -232,11 +243,27 @@ script EquipFusionUILogic extends Logic
 		if not isvalid(cell) then return end
 		_MainPanelLogic:UiFx(cell:GetChildByName("FxOk"), "fx_success")
 		local g = gear:GradeOfTier(tier)
+		local sfx = { "success" }
 		if g ~= gear:GradeOfTier(fromTier) and g >= 2 then
 			local keys = { "", "fx_reveal_epic", "fx_reveal_unique", "fx_reveal_legendary" }
 			_MainPanelLogic:UiFx(cell:GetChildByName("FxReveal"), keys[g])
+			local rk = { "", "reveal_rare", "reveal_unique", "reveal_legend" }
+			table.insert(sfx, rk[g])
 		end
-		_SoundService:PlaySound(self.SfxFuse, self.SfxFuseVol)
+		-- 같은 순간 소리는 가장 높은 것 하나만 (등급 공개 > 성공)
+		local key = _UISoundLogic:PlayBest(sfx)
+		log("[VRF] fusion ui reveal t" .. tostring(tier) .. " sfx=" .. tostring(key))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FailFeedback(string text)
+		-- 합성 실패: 메시지 줄과 합성 버튼을 좌우로 흔들고 실패음.
+		local msgE = self:E("/Msg")
+		if isvalid(msgE) then _MainPanelLogic:UiNudge(msgE) end
+		local btn = self:E("/BtnFuse")
+		if isvalid(btn) then _MainPanelLogic:UiNudge(btn) end
+		_UISoundLogic:Play("fail")
+		log("[VRF] fusion ui fail nudge " .. text)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -274,6 +301,7 @@ script EquipFusionUILogic extends Logic
 				else
 					local errs = { err_fuse = "재료가 부족합니다", err_max = "최고 단계입니다", err_lobby = "로비에서만 합성할 수 있습니다" }
 					self._T.msg = "<color=#D94545>" .. (errs[gear.GearMsg] or ("실패 " .. tostring(gear.GearMsg))) .. "</color>"
+					self:FailFeedback(tostring(gear.GearMsg))
 				end
 				log("[VRF] fusion ui result " .. tostring(gear.GearMsg) .. " " .. result)
 			end
