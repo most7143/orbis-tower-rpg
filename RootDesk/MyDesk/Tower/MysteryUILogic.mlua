@@ -30,7 +30,14 @@ script MysteryUILogic extends Logic
 			if mgr ~= nil and mgr.RunState == "MYSTERY" then
 				mgr:RequestMystery(accept)
 				-- 받는다: 획득 연출(창이 닫혀도 보이게 루트 노드)
-				if accept then _MainPanelLogic:UiFx(_EntityService:GetEntityByPath(self.RootPath .. "/FxGet"), "fx_get") end
+				if accept then
+					_MainPanelLogic:UiFx(_EntityService:GetEntityByPath(self.RootPath .. "/FxGet"), "fx_get")
+					-- 회복의 샘: 초록 회복 빛을 1.6초 보여 준다
+					if mgr.MysteryId == "fountain" then
+						local fx = _EntityService:GetEntityByPath(self.RootPath .. "/HealFx")
+						if isvalid(fx) then fx:SetEnable(true) self._T.healT = 1.6 end
+					end
+				end
 			end
 		end)
 		table.insert(self.handlers, { e = e, h = h })
@@ -68,18 +75,90 @@ script MysteryUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
-		-- 물음표 상태에서만 보이고, 사건이 바뀌면 글을 채운다 (첫 줄 = 제목).
+		-- 물음표 상태에서만 보이고, 사건이 바뀌면 그림·설명·효과 칸을 채운다.
+		if (self._T.healT or 0) > 0 then
+			self._T.healT = self._T.healT - delta
+			if self._T.healT <= 0 then
+				local fx = _EntityService:GetEntityByPath(self.RootPath .. "/HealFx")
+				if isvalid(fx) then fx:SetEnable(false) end
+			end
+		end
 		local mgr = self:GetManager()
 		local on = mgr ~= nil and mgr.RunState == "MYSTERY"
 		self:Show(on)
 		if not on or self._T.seq == mgr.MysterySeq then return end
 		self._T.seq = mgr.MysterySeq
 		local raw = string.gsub(mgr.MysteryText, "\\n", "\n")
-		local title, body = string.match(raw, "^([^\n]*)\n(.*)$")
-		local t = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Title")
-		local b = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Body/Text")
-		if isvalid(t) then t.TextGUIRendererComponent.Text = title or "물음표" end
-		if isvalid(b) then b.TextGUIRendererComponent.Text = body or raw end
+		self:Fill(mgr.MysteryId, raw)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table ArtOf(string id)
+		-- 사건별 무대 그림 (원본 메이플 리소스) RUID 와 표시 크기.
+		local arts = {
+			fountain = { "3cc01f488e16471586bc1adb6c63a53e", 220, 275 },
+			well = { "fd203780473b4af6b91b80188c401c54", 290, 248 },
+			chest = { "a35c8fabe25e462f8750acadb2ffbf02", 190, 200 },
+			mimic = { "39a99530f60d449da536e66f59376d6b", 230, 210 },
+			altar = { "ec8cadea70c548d7811996b27b501e54", 210, 228 },
+			pact = { "43577c7e5d3247668a0fb3ddb77df701", 250, 270 },
+			merchant = { "1242c82fe2ba47bdb547bef1eb3fd8cf", 176, 216 },
+			gamble = { "37563386e3084bfcb67afdc389c5fe51", 140, 220 }
+		}
+		return arts[id] or arts.chest
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Fill(string id, string raw)
+		-- 글 형식: 제목 / 한 줄 설명 / 효과 줄들("+아이콘:글" 이득, "-" 대가, "~" 운).
+		local lines = {}
+		for ln in string.gmatch(raw .. "\n", "([^\n]*)\n") do table.insert(lines, ln) end
+		local root = self.RootPath .. "/Win"
+		local t = _EntityService:GetEntityByPath(root .. "/Title")
+		if isvalid(t) then t.TextGUIRendererComponent.Text = lines[1] or "물음표" end
+		local b = _EntityService:GetEntityByPath(root .. "/Body/Text")
+		if isvalid(b) then b.TextGUIRendererComponent.Text = lines[2] or "" end
+		local art = _EntityService:GetEntityByPath(root .. "/Scene/Art")
+		if isvalid(art) then
+			local a = self:ArtOf(id)
+			art.SpriteGUIRendererComponent.ImageRUID = DataRef(a[1])
+			art.UITransformComponent.RectSize = Vector2(a[2], a[3])
+			art.UITransformComponent.anchoredPosition = Vector2(0, a[3] / 2 - 120)
+		end
+		local icons = {
+			hp = "42518bbb64344993b366e622d084e878", maxhp = "1355cb37d0b94d859bc5682aade7e7fe",
+			meso = "02a489cccff24a139a6c3582a5871f58", feather = "804a3c5f7abe4ad48f6e428e112da0a5",
+			atk = "14c64ff02eb64da0be624eed933e9d9c", card = "6e10a6189151478191ef345f7ac7fb28",
+			dice = "7977f834cb34481ba4c98a351cc8de07"
+		}
+		-- 이득 = 초록, 대가 = 빨강, 운 = 파랑
+		local tone = {
+			["+"] = { bg = Color(0.88, 0.96, 0.84, 1), bar = Color(0.36, 0.67, 0.18, 1), fg = Color(0.17, 0.27, 0.12, 1) },
+			["-"] = { bg = Color(0.98, 0.88, 0.87, 1), bar = Color(0.82, 0.30, 0.27, 1), fg = Color(0.42, 0.13, 0.11, 1) },
+			["~"] = { bg = Color(0.87, 0.92, 0.98, 1), bar = Color(0.30, 0.52, 0.82, 1), fg = Color(0.13, 0.22, 0.40, 1) }
+		}
+		for i = 1, 3 do
+			local c = _EntityService:GetEntityByPath(root .. "/Body/Effects/C" .. tostring(i))
+			if isvalid(c) then
+				local ln = lines[i + 2] or ""
+				local sign, ic, txt = string.match(ln, "^([%+%-~])(%a+):(.*)$")
+				c:SetEnable(sign ~= nil)
+				if sign ~= nil then
+					local tn = tone[sign]
+					c.SpriteGUIRendererComponent.Color = tn.bg
+					local bar = c:GetChildByName("Bar")
+					if isvalid(bar) then bar.SpriteGUIRendererComponent.Color = tn.bar end
+					local ie = c:GetChildByName("Icon")
+					if isvalid(ie) then ie.SpriteGUIRendererComponent.ImageRUID = DataRef(icons[ic] or icons.meso) end
+					local te = c:GetChildByName("Text")
+					if isvalid(te) then
+						te.TextGUIRendererComponent.Text = txt
+						te.TextGUIRendererComponent.FontColor = tn.fg
+					end
+				end
+			end
+		end
+		log("[VRF] mystery fill " .. id .. " lines=" .. tostring(#lines))
 	end
 
 end

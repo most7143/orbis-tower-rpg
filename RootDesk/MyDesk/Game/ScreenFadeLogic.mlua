@@ -6,6 +6,9 @@ script ScreenFadeLogic extends Logic
 
 	property number FadeOutTime = 1.0
 	property number FadeInTime = 1.0
+	-- 탑 스테이지 사이 이동(FadeOutFast → HoldForScene)만 짧게 (2026-12-03 사용자 요청: 페이드가 너무 길다)
+	property number StageFadeOutTime = 0.3
+	property number StageFadeInTime = 0.35
 	-- 검은 화면 대기 최대 시간 (준비가 늦어도 이 시간이 지나면 밝힌다). 2026-11-24: 배경·타일셋 로딩을 기다리도록 8초
 	property number MaxHoldTime = 8.0
 	-- 배경 동기화가 이 시간 안에 오지 않으면 클라이언트에서 직접 같은 배경으로 바꾼다
@@ -54,10 +57,19 @@ script ScreenFadeLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void FadeOutFast(any onFadedOut)
+		-- 탑 스테이지 이동용 짧은 페이드 아웃 (밝아지는 것도 짧게).
+		if self.Phase == "OUT" or self.Phase == "HOLD" then return end
+		self._T.fast = true
+		self:FadeOut(onFadedOut)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ResetHold()
 		-- 검은 화면 대기(HOLD) 판정값 초기화.
 		self._T.startSent = false
 		self._T.stable = 0
+		self._T.whySec = nil
 		self._T.lastY = nil
 		self._T.lookWait = 0
 		self._T.lookLogged = false
@@ -84,12 +96,14 @@ script ScreenFadeLogic extends Logic
 		local st = mgr.RunState
 		if st == "WAIT" or st == "READY" or st == "FADE" or not isvalid(player) then
 			self._T.stable = 0
+			self._T.why = "state=" .. tostring(st)
 			return false
 		end
 		local wp = player.TransformComponent.WorldPosition
 		-- 입장 출발점으로 옮겨지는 중이면(순간 이동이 아직 반영 전) 기다린다
 		if mgr.EntryHold and math.abs(wp.x - mgr.EntryLeadStartX) > 0.15 then
 			self._T.stable = 0
+			self._T.why = "entry x=" .. string.format("%.2f/%.2f", wp.x, mgr.EntryLeadStartX)
 			return false
 		end
 		local body = player.RigidbodyComponent
@@ -98,11 +112,13 @@ script ScreenFadeLogic extends Logic
 		self._T.lastY = wp.y
 		if not grounded or lastY == nil or math.abs(wp.y - lastY) > 0.002 then
 			self._T.stable = 0
+			self._T.why = "ground=" .. tostring(grounded) .. " y=" .. string.format("%.3f", wp.y)
 			return false
 		end
 		-- 2026-11-24: 배경·바닥 타일셋 교체와 리소스 로딩이 끝나기 전에는 밝히지 않는다
 		if not self:LookReady(mgr, player.CurrentMap, delta) then
 			self._T.stable = 0
+			self._T.why = "look"
 			return false
 		end
 		self._T.stable = (self._T.stable or 0) + delta
@@ -223,7 +239,9 @@ script ScreenFadeLogic extends Logic
 		end
 
 		if self.Phase == "OUT" then
-			self.Alpha = math.min(1, self.Alpha + delta / self.FadeOutTime)
+			local outT = self.FadeOutTime
+			if self._T.fast then outT = self.StageFadeOutTime end
+			self.Alpha = math.min(1, self.Alpha + delta / math.max(0.05, outT))
 			if self.Alpha >= 1 then
 				self.Phase = "WAIT_MAP"
 				self.HoldTimer = 0
@@ -242,6 +260,11 @@ script ScreenFadeLogic extends Logic
 					mgr:RequestStart()
 				end
 				local ready = self:SceneReady(mgr, player, delta)
+				local sec = math.floor(self.HoldTimer)
+				if not ready and sec >= 1 and sec ~= self._T.whySec then
+					self._T.whySec = sec
+					log("[VRF] fade hold wait t=" .. tostring(sec) .. " why=" .. tostring(self._T.why))
+				end
 				if (ready and self.HoldTimer >= 0.15) or self.HoldTimer >= self.MaxHoldTime then
 					if not ready then log_warning("[VRF] fade hold timeout") end
 					self:BeginFadeIn(map)
@@ -255,8 +278,13 @@ script ScreenFadeLogic extends Logic
 				self:BeginFadeIn(map)
 			end
 		elseif self.Phase == "IN" then
-			self.Alpha = math.max(0, self.Alpha - delta / self.FadeInTime)
-			if self.Alpha <= 0 then self.Phase = "IDLE" end
+			local inT = self.FadeInTime
+			if self._T.fast then inT = self.StageFadeInTime end
+			self.Alpha = math.max(0, self.Alpha - delta / math.max(0.05, inT))
+			if self.Alpha <= 0 then
+				self.Phase = "IDLE"
+				self._T.fast = false
+			end
 		end
 		self:ApplyAlpha()
 	end

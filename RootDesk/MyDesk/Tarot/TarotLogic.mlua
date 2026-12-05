@@ -784,6 +784,14 @@ script TarotLogic extends Logic
 		-- 공통 밝은 프레임을 사용하고 스킬 종류는 상단 표기로 구분한다.
 		local path = self.ChoiceCardPath .. tostring(slot)
 		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
+		if mode == "bless" then
+			self:FillBlessCard(slot, id)
+			return
+		end
+		for i = 1, 3 do
+			local st = sub("Star" .. tostring(i))
+			if isvalid(st) and not st.Enable then st:SetEnable(true) end
+		end
 		local title = ""
 		local desc = ""
 		local sk = nil
@@ -856,6 +864,52 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void FillBlessCard(integer slot, string id)
+		-- 축복 카드: BlessTable 아이콘 + 이름 + 효과 한 줄. 틀 색 = 종류(공격 빨강 / 경제 금 / 생존 파랑), 별은 숨김.
+		local path = self.ChoiceCardPath .. tostring(slot)
+		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
+		local t = _DataService:GetTable("BlessTable")
+		if t == nil then return end
+		local row = 0
+		for r = 1, t:GetRowCount() do
+			if t:GetCell(r, "Id") == id then row = r end
+		end
+		if row == 0 then return end
+		local kind = t:GetCell(row, "Kind") or ""
+		local first = function(x) return string.match(x, "^([^|]+)") or "" end
+		local frame = first(self.CardPassive)
+		if kind == "Atk" then frame = self.CardFrameRed elseif kind == "Eco" then frame = first(self.CardHyper) end
+		local root = _EntityService:GetEntityByPath(path)
+		if isvalid(root) then
+			root.SpriteGUIRendererComponent.ImageRUID = DataRef(frame)
+			root.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		end
+		local desc = string.gsub(t:GetCell(row, "Desc") or "", "\\n", "\n")
+		local name = sub("Name")
+		if isvalid(name) then name.TextGUIRendererComponent.Text = t:GetCell(row, "Name") or id end
+		local d = sub("Desc")
+		if isvalid(d) then d.TextGUIRendererComponent.Text = desc end
+		local icon = sub("Icon")
+		local ruid = t:GetCell(row, "IconRUID") or ""
+		if isvalid(icon) then
+			icon:SetEnable(ruid ~= "")
+			if ruid ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+		end
+		local badge = sub("Badge")
+		if isvalid(badge) then badge:SetEnable(false) end
+		local glint = sub("Glint")
+		if isvalid(glint) then glint:SetEnable(false) end
+		for i = 1, 3 do
+			local st = sub("Star" .. tostring(i))
+			if isvalid(st) then st:SetEnable(false) end
+		end
+		local sel = sub("Sel")
+		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, false) end
+		self._T.cardVariant[slot] = "hyper"
+		self._T.cardMode[slot] = "bless"
+	end
+
+	@ExecSpace("ClientOnly")
 	method void FillChoice(Component mgr)
 		-- 스킬 카드 3장 (빈 칸은 숨김) + 제목·안내 문구.
 		local shown = {}
@@ -888,7 +942,7 @@ script TarotLogic extends Logic
 		local title = _EntityService:GetEntityByPath(self.ChoiceTitlePath)
 		local heading = _EntityService:GetEntityByPath(self.ChoiceHeadingPath)
 		if isvalid(heading) then heading:SetEnable(false) end
-		if isvalid(title) then title:SetEnable(true) end
+		if isvalid(title) then title:SetEnable(mgr.RunState ~= "BLESS") end
 		if isvalid(self.choiceSub) then self.choiceSub.Text = subText end
 		if isvalid(self.choiceJob) then self.choiceJob.Text = "" end
 		local remainText = ""
@@ -898,7 +952,7 @@ script TarotLogic extends Logic
 		local chips = _EntityService:GetEntityByPath(self.ChoiceChipsPath)
 		if isvalid(chips) and chips.Enable then chips:SetEnable(false) end
 		-- 연출: 제목이 먼저 올라오며 나타나고, 이어서 카드가 한 장씩
-		_MainPanelLogic:UiRiseIn(title, 0, self.RiseDist, self.RiseDur)
+		if mgr.RunState ~= "BLESS" then _MainPanelLogic:UiRiseIn(title, 0, self.RiseDist, self.RiseDur) end
 		self:PlaySfx(self.SfxOpen, self.SfxOpenVol, "open")
 		self._T.sfxQueue = {}
 		for k, root in ipairs(shown) do
@@ -923,7 +977,7 @@ script TarotLogic extends Logic
 		-- 스킬 카드 선택 → 서버에 반영.
 		local mgr = self:GetManager()
 		if mgr == nil then return end
-		if mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" then
+		if mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS" then
 			mgr:RequestPick(slot)
 			self:PlayPickFx(slot, (self._T.cardMode or {})[slot] or "")
 			self:PlaySfx(self.SfxPick, self.SfxPickVol, "pick")
@@ -1048,7 +1102,7 @@ script TarotLogic extends Logic
 				self:FillJobs(mgr)
 			end
 			self:Show("JOB")
-		elseif state == "CHOICE" or state == "BREAK" then
+		elseif state == "CHOICE" or state == "BREAK" or state == "BLESS" then
 			if self._T.shown ~= "CHOICE" or self._T.choiceSeq ~= mgr.ChoiceSeq then
 				self._T.choiceSeq = mgr.ChoiceSeq
 				self:FillChoice(mgr)
