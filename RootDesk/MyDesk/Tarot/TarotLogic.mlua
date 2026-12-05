@@ -19,6 +19,12 @@ script TarotLogic extends Logic
 	property string TraitTableName = "TraitTable"
 	property string GradeTableName = "TraitGradeTable"
 	property string ChoiceCardPath = "/ui/TarotUI/Choice/Pick/Card"
+	-- 보물 방(2026-12-05): 상자 열기 10프레임(output/animations/chest_open_glow) + 프레임 시간(ms), 보상 아이콘·이름
+	property string ChestFrames = "35d6753b40ab48bf93f7c734b4634de3,edc2129dec8e40d4b66b01f229e7e8ea,3dbb94192dea4a19b2ea60800e1a47a9,ef1f24aad19d464587f3c4539b825adf,c1f89dc6e6414f328aad16ab91127148,5849943f535d4433b0feceec2aec0b8d,f84d9d094a54405586250dd1131b9d35,d937666f27e54dbdbf9b6bdcb881245c,bdea221cd6a14c4780391ae85c2b3af1,09f299e5e7c54fd1adcd1925bde00a7a"
+	property string ChestFrameMs = "100,80,60,60,90,110,130,130,150,290"
+	property string TreasureIcons = "meso=02a489cccff24a139a6c3582a5871f58,bless=6e10a6189151478191ef345f7ac7fb28,gear=d5c74f1c6b00440aba4890bbb0912966,heal=1355cb37d0b94d859bc5682aade7e7fe,feather=804a3c5f7abe4ad48f6e428e112da0a5"
+	property string TreasureNames = "meso=메소,bless=축복,gear=장비,heal=회복의 샘,feather=여신의 깃털"
+	property number ChestIconSize = 400
 	-- 스킬 선택 카드 (선택 카드 화면 키트): 종류별 카드 틀|선택(같은 그림)|NEW 배지|NEW 배지 x위치. 카드 틀 = 원본 characterCard/CardBackgrnd 419×576
 	-- 종류 → 색: passive 패시브 = 파랑 / active 액티브 = 보라 / hyper 하이퍼 = 금 / fifth 5차 = 초록 (빨강은 특별 카드 예비, CardFrameRed)
 	property string CardActive = "113898baa9444c418de97ef354733f3f|113898baa9444c418de97ef354733f3f|a1f2bbe9aec44b7eae0e297dab1ccd27|140"
@@ -784,6 +790,13 @@ script TarotLogic extends Logic
 		-- 공통 밝은 프레임을 사용하고 스킬 종류는 상단 표기로 구분한다.
 		local path = self.ChoiceCardPath .. tostring(slot)
 		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
+		-- 보물 상자 카드는 아이콘을 키워 쓰므로, 다른 카드는 원래 크기로 되돌린다
+		local iconEnt = sub("Icon")
+		if mode == "chest" then
+			self:FillChestCard(slot)
+			return
+		end
+		if isvalid(iconEnt) and iconEnt.UITransformComponent.RectSize.x ~= 160 then iconEnt.UITransformComponent.RectSize = Vector2(160, 160) end
 		if mode == "bless" then
 			self:FillBlessCard(slot, id)
 			return
@@ -861,6 +874,117 @@ script TarotLogic extends Logic
 		local sel = sub("Sel")
 		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, false) end
 		self._T.cardMode[slot] = mode
+	end
+
+	@ExecSpace("ClientOnly")
+	method string MapGet(string list, string key)
+		-- "k=v,k=v" 목록에서 key 값.
+		for k, v in string.gmatch(list or "", "([^,=]+)=([^,]+)") do
+			if k == key then return v end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillChestCard(integer slot)
+		-- 보물 상자 카드: 닫힌 상자 그림만 (글자 없음). 내용은 열어야 보인다.
+		local path = self.ChoiceCardPath .. tostring(slot)
+		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
+		if self._T.chestFrames == nil then
+			self._T.chestFrames = {}
+			for r in string.gmatch(self.ChestFrames, "[^,]+") do table.insert(self._T.chestFrames, r) end
+			self._T.chestMs = {}
+			for v in string.gmatch(self.ChestFrameMs, "[^,]+") do table.insert(self._T.chestMs, (tonumber(v) or 100) / 1000) end
+			_ResourceService:PreloadAsync(self._T.chestFrames, function(status) end)
+		end
+		local root = _EntityService:GetEntityByPath(path)
+		if isvalid(root) then
+			root.SpriteGUIRendererComponent.ImageRUID = DataRef(string.match(self.CardHyper, "^([^|]+)") or "")
+			root.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		end
+		local icon = sub("Icon")
+		if isvalid(icon) then
+			icon:SetEnable(true)
+			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.chestFrames[1] or "")
+			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			icon.UITransformComponent.RectSize = Vector2(self.ChestIconSize, self.ChestIconSize)
+		end
+		local name = sub("Name")
+		if isvalid(name) then
+			name.TextGUIRendererComponent.Text = ""
+			name.TextGUIRendererComponent.FontColor = Color(name.TextGUIRendererComponent.FontColor.r, name.TextGUIRendererComponent.FontColor.g, name.TextGUIRendererComponent.FontColor.b, 1)
+		end
+		local d = sub("Desc")
+		if isvalid(d) then d.TextGUIRendererComponent.Text = "" end
+		for _, n in ipairs({ "Badge", "Glint", "Star1", "Star2", "Star3" }) do
+			local e = sub(n)
+			if isvalid(e) then e:SetEnable(false) end
+		end
+		local sel = sub("Sel")
+		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, false) end
+		self._T.cardVariant[slot] = "hyper"
+		self._T.cardMode[slot] = "chest"
+		self._T.trSeen = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTreasureReward(integer slot, string kind, boolean picked)
+		-- 상자를 연 뒤 보상 공개: 고른 상자 = 보상 아이콘·이름, 못 고른 상자 = 흐리게.
+		local path = self.ChoiceCardPath .. tostring(slot)
+		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
+		local a = 1
+		if not picked then a = 0.4 end
+		local icon = sub("Icon")
+		if isvalid(icon) then
+			local r = self:MapGet(self.TreasureIcons, kind)
+			if r ~= "" then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
+			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
+			icon.UITransformComponent.RectSize = Vector2(160, 160)
+		end
+		local name = sub("Name")
+		if isvalid(name) then
+			local t = name.TextGUIRendererComponent
+			t.Text = self:MapGet(self.TreasureNames, kind)
+			t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, a)
+		end
+		local root = _EntityService:GetEntityByPath(path)
+		if isvalid(root) and not picked then root.SpriteGUIRendererComponent.Color = Color(0.6, 0.6, 0.6, 1) end
+		if isvalid(root) and picked then _MainPanelLogic:UiFx(root:GetChildByName("FxGet"), "fx_get") end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateTreasure(Component mgr, number delta)
+		-- 보물 상자 연출: 서버가 TreasureSeq를 올리면 고른 카드의 상자가 프레임대로 열리고, 다 열리면 세 상자의 보상을 공개.
+		if mgr.RunState ~= "TREASURE_OPEN" then return end
+		local seq = mgr.TreasureSeq
+		if self._T.trSeen ~= seq then
+			self._T.trSeen = seq
+			self._T.tr = { slot = mgr.TreasurePick, t = 0, frame = 0, done = false }
+			log("[VRF] treasure open anim slot=" .. tostring(mgr.TreasurePick))
+		end
+		local tr = self._T.tr
+		if tr == nil or tr.done then return end
+		tr.t = tr.t + delta
+		local frames = self._T.chestFrames or {}
+		local acc = 0
+		local f = #frames
+		for i, d in ipairs(self._T.chestMs or {}) do
+			acc = acc + d
+			if tr.t < acc then f = i break end
+		end
+		if f ~= tr.frame and frames[f] ~= nil then
+			tr.frame = f
+			local icon = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(tr.slot) .. "/Icon")
+			if isvalid(icon) then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(frames[f]) end
+		end
+		if tr.t >= acc + 0.15 then
+			tr.done = true
+			for i = 1, 3 do
+				local kind = mgr.ChoiceIds[tostring(i)] or ""
+				if kind ~= "" then self:ShowTreasureReward(i, kind, i == tr.slot) end
+			end
+			log("[VRF] treasure reveal slot=" .. tostring(tr.slot))
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -942,7 +1066,8 @@ script TarotLogic extends Logic
 		local title = _EntityService:GetEntityByPath(self.ChoiceTitlePath)
 		local heading = _EntityService:GetEntityByPath(self.ChoiceHeadingPath)
 		if isvalid(heading) then heading:SetEnable(false) end
-		if isvalid(title) then title:SetEnable(mgr.RunState ~= "BLESS") end
+		local noTitle = mgr.RunState == "BLESS" or mgr.RunState == "TREASURE"
+		if isvalid(title) then title:SetEnable(not noTitle) end
 		if isvalid(self.choiceSub) then self.choiceSub.Text = subText end
 		if isvalid(self.choiceJob) then self.choiceJob.Text = "" end
 		local remainText = ""
@@ -952,7 +1077,7 @@ script TarotLogic extends Logic
 		local chips = _EntityService:GetEntityByPath(self.ChoiceChipsPath)
 		if isvalid(chips) and chips.Enable then chips:SetEnable(false) end
 		-- 연출: 제목이 먼저 올라오며 나타나고, 이어서 카드가 한 장씩
-		if mgr.RunState ~= "BLESS" then _MainPanelLogic:UiRiseIn(title, 0, self.RiseDist, self.RiseDur) end
+		if not noTitle then _MainPanelLogic:UiRiseIn(title, 0, self.RiseDist, self.RiseDur) end
 		self:PlaySfx(self.SfxOpen, self.SfxOpenVol, "open")
 		self._T.sfxQueue = {}
 		for k, root in ipairs(shown) do
@@ -977,7 +1102,7 @@ script TarotLogic extends Logic
 		-- 스킬 카드 선택 → 서버에 반영.
 		local mgr = self:GetManager()
 		if mgr == nil then return end
-		if mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS" then
+		if mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS" or mgr.RunState == "TREASURE" then
 			mgr:RequestPick(slot)
 			self:PlayPickFx(slot, (self._T.cardMode or {})[slot] or "")
 			self:PlaySfx(self.SfxPick, self.SfxPickVol, "pick")
@@ -1102,12 +1227,13 @@ script TarotLogic extends Logic
 				self:FillJobs(mgr)
 			end
 			self:Show("JOB")
-		elseif state == "CHOICE" or state == "BREAK" or state == "BLESS" then
+		elseif state == "CHOICE" or state == "BREAK" or state == "BLESS" or state == "TREASURE" or state == "TREASURE_OPEN" then
 			if self._T.shown ~= "CHOICE" or self._T.choiceSeq ~= mgr.ChoiceSeq then
 				self._T.choiceSeq = mgr.ChoiceSeq
 				self:FillChoice(mgr)
 			end
 			self:Show("CHOICE")
+			self:UpdateTreasure(mgr, delta)
 			self:UpdateReroll(mgr)
 			self:UpdateBook(mgr)
 			self:UpdateChoiceAnim(delta)

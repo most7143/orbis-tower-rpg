@@ -184,6 +184,21 @@ script TowerRunManager extends Component
 	property boolean TrialStage = false
 	property string FloorRuleTableName = "FloorRuleTable"
 	property string TrialAfter = "7,13"
+	-- 보물 방(2026-12-05): 층마다 이 스테이지들 중 하나가 무작위로 보물 방(몬스터 없이 상자 3개 중 1개)
+	property string TreasureStages = "9,16"
+	property string TreasureKinds = "meso,bless,gear,heal,feather"
+	property number TreasureOpenSec = 3.0
+	property number TreasureMesoMul = 15
+	property integer TreasureShopMeso = 8
+	property integer TreasureFeatherMin = 4
+	property integer TreasureFeatherMax = 6
+	-- 보물 상자 연 칸(1~3)과 신호. 클라이언트가 TreasureSeq 변화를 보고 연출
+	@Sync
+	property integer TreasureAtStage = 0
+	@Sync
+	property integer TreasurePick = 0
+	@Sync
+	property integer TreasureSeq = 0
 	-- 돌발 미션(2026-12-05): 일반 스테이지 첫 웨이브 전투 중 확률로 짧은 목표. 표 SurpriseMissionTable
 	-- MissionInfo = "Id|아이콘|이름|설명|목표|제한초|보상글|종류", MissionProg = 진행, MissionLeft = 남은 초(0이면 스테이지 끝까지), MissionResult = run/ok/fail
 	@Sync
@@ -2757,6 +2772,10 @@ script TowerRunManager extends Component
 			self:PickBless(slot)
 			return
 		end
+		if self.RunState == "TREASURE" then
+			self:PickTreasure(slot)
+			return
+		end
 		if self.RunState ~= "CHOICE" and self.RunState ~= "BREAK" then return end
 		local key = tostring(slot)
 		local id = self.ChoiceIds[key] or ""
@@ -4237,6 +4256,9 @@ script TowerRunManager extends Component
 		-- 판 다양화: 층의 기운 1개, 붉은 길 해제
 		self.TrialStage = false
 		self:RollFloorRule()
+		self._T.treasureFloor = nil
+		self._T.treasureDone = {}
+		self.TreasureAtStage = 0
 		-- 돌발 미션 초기화 (무료 리롤 비용 복구는 아래 축복 리롤 복구보다 먼저)
 		self:ResetMission()
 		-- 축복 3택: 이번 판 고른 축복 초기화, 리롤 비용 원래대로
@@ -4730,6 +4752,118 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method integer TreasureStage()
+		-- 이번 층의 보물 방 스테이지 번호 (층마다 TreasureStages 중 하나를 한 번 굴림). 보스 모드면 0.
+		if self.RunMode == "boss" then return 0 end
+		if self._T.treasureFloor ~= self.Floor then
+			self._T.treasureFloor = self.Floor
+			local list = {}
+			for v in string.gmatch(self.TreasureStages or "", "[^,]+") do
+				local n = tonumber(v)
+				if n ~= nil then table.insert(list, math.floor(n)) end
+			end
+			self._T.treasureAt = 0
+			if #list > 0 then self._T.treasureAt = list[_UtilLogic:RandomIntegerRange(1, #list)] end
+			self.TreasureAtStage = self._T.treasureAt
+			log("[VRF] treasure roll floor=" .. tostring(self.Floor) .. " stage=" .. tostring(self._T.treasureAt))
+		end
+		return self._T.treasureAt or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean MaybeOfferTreasure()
+		-- 보물 방 스테이지에 들어와 파티가 자리에 서면 상자 3개를 보여 준다 (몬스터 없음). 보여 줬으면 true.
+		if self.StageKind ~= "treasure" then return false end
+		if self._T.treasureDone == nil then self._T.treasureDone = {} end
+		local key = tostring(self.Floor) .. ":" .. tostring(self.Stage)
+		if self._T.treasureDone[key] then return false end
+		self._T.treasureDone[key] = true
+		local kinds = {}
+		for v in string.gmatch(self.TreasureKinds or "", "[^,]+") do table.insert(kinds, v) end
+		if #kinds == 0 then return false end
+		-- 섞어서 앞 3개 (서로 다른 보상)
+		for i = #kinds, 2, -1 do
+			local j = _UtilLogic:RandomIntegerRange(1, i)
+			kinds[i], kinds[j] = kinds[j], kinds[i]
+		end
+		for i = 1, 3 do
+			self.ChoiceIds[tostring(i)] = kinds[i] or ""
+			self.ChoiceOpts[tostring(i)] = "chest"
+		end
+		self.TreasurePick = 0
+		self.ChoiceSeq = self.ChoiceSeq + 1
+		self.RunState = "TREASURE"
+		log("[VRF] treasure offer floor=" .. tostring(self.Floor) .. " stage=" .. tostring(self.Stage) .. " " .. table.concat({ kinds[1] or "", kinds[2] or "", kinds[3] or "" }, " "))
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PickTreasure(integer slot)
+		-- 상자 하나 열기: 연출 시간(TreasureOpenSec) 뒤 보상을 주고 다음 스테이지로.
+		if self.RunState ~= "TREASURE" then return end
+		local kind = self.ChoiceIds[tostring(slot)] or ""
+		if kind == "" then return end
+		self.RunState = "TREASURE_OPEN"
+		self.TreasurePick = slot
+		self.TreasureSeq = self.TreasureSeq + 1
+		log("[VRF] treasure pick slot=" .. tostring(slot) .. " kind=" .. kind)
+		_TimerService:SetTimerOnce(function()
+			if self.RunState ~= "TREASURE_OPEN" then return end
+			for i = 1, 3 do
+				self.ChoiceIds[tostring(i)] = ""
+				self.ChoiceOpts[tostring(i)] = ""
+			end
+			self.RunState = "WAIT"
+			self:GrantTreasure(kind)
+		end, self.TreasureOpenSec)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void GrantTreasure(string kind)
+		-- 보물 상자 보상 지급 후 다음 스테이지로 (축복은 고른 뒤 PickBless가 길로 보낸다).
+		if kind == "bless" then
+			if self:ApplyRandomBless() then
+				log("[VRF] treasure grant bless")
+				return
+			end
+			kind = "meso"
+		end
+		if kind == "meso" then
+			local gain = math.floor(self:KillMeso() * self.TreasureMesoMul * (1 + self:Bonus("MysteryGain") / 100) + 0.5)
+			if self:ShopOn() then gain = math.floor(self.TreasureShopMeso * (1 + self:Bonus("MysteryGain") / 100) + 0.5) end
+			self.Meso = self.Meso + gain
+			self.RunMeso = self.RunMeso + gain
+			self.MesoProcSeq = self.MesoProcSeq + 1
+			self:SetEnhanceMsg("보물: 메소 +" .. tostring(gain))
+		elseif kind == "gear" then
+			local before = self.GearDropSeq
+			self._T.forceGear = true
+			self:DropGear(false, true)
+			self._T.forceGear = nil
+			if self.GearDropSeq == before then
+				-- 장비를 못 받는 경우(디버그 판 등): 메소로 대신
+				self:GrantTreasure("meso")
+				return
+			end
+		elseif kind == "heal" then
+			self._T.runBonus = self._T.runBonus or {}
+			self._T.runBonus["HpPct"] = (self._T.runBonus["HpPct"] or 0) + 5
+			self:RecalcStats()
+			self.PlayerHp = self.PlayerMaxHp
+			for i = 1, 2 do self:SetMateHp(i, self:MateMax(i)) end
+			self:SetEnhanceMsg("보물: 체력 회복, 최대 체력 +5%")
+		elseif kind == "feather" then
+			local n = _UtilLogic:RandomIntegerRange(self.TreasureFeatherMin, self.TreasureFeatherMax) * self:RewardMulNow()
+			local eng = self:GetEngrave()
+			if eng ~= nil and not self._T.debugRun then eng:AddFeathers(n) end
+			self.RunFeathers = self.RunFeathers + n
+			self:SetEnhanceMsg("보물: 여신의 깃털 +" .. tostring(n))
+		end
+		log("[VRF] treasure grant " .. kind)
+		self:OfferRoute()
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyFloorLook()
 		-- 지금 층의 원작 맵 배경 템플릿으로 배경을 바꾸고, 바닥 타일셋은 동기화 값으로 넘긴다 (같으면 그대로).
 		local floors = self._T.floors
@@ -4849,6 +4983,7 @@ script TowerRunManager extends Component
 	method void SpawnMonster()
 		-- 현재 층·스테이지 능력치로 몬스터를 우측에 스폰한다.
 		if self:MaybeOfferBless() then return end
+		if self:MaybeOfferTreasure() then return end
 		-- 층 몬스터 = FloorTable의 MonsterId (테이블 끝을 넘으면 마지막 층 유지)
 		-- 스테이지 배율: 1스테이지 1배 → 마지막 스테이지 2.5배, 마지막 스테이지는 접두사 강화 + 1.5배 크기
 		local list = self._T.monsters
@@ -6466,7 +6601,7 @@ script TowerRunManager extends Component
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
 		local s = self.RunState
-		if s ~= "FIGHT" and s ~= "CLEAR" and s ~= "CHOICE" and s ~= "BREAK" and s ~= "DEAL" and s ~= "BLESS" then return end
+		if s ~= "FIGHT" and s ~= "CLEAR" and s ~= "CHOICE" and s ~= "BREAK" and s ~= "DEAL" and s ~= "BLESS" and s ~= "TREASURE" then return end
 		log("[VRF] give up at floor " .. tostring(self.Floor) .. " stage=" .. tostring(self.Stage))
 		self:Defeat()
 	end
@@ -6565,6 +6700,8 @@ script TowerRunManager extends Component
 		if boss then pct = gear:Cfg("DropGearBoss", 100) elseif elite then pct = gear:Cfg("DropGearElite", 35) end
 		pct = pct * (1 + self:RuleVal("GearDrop") / 100)
 		if self.TrialStage then pct = pct * 2 end
+		-- 보물 방 장비 상자: 확정
+		if self._T.forceGear then pct = 100 end
 		if _UtilLogic:RandomDouble() * 100 >= pct then return end
 		local jobs = {}
 		for _, h in ipairs(self:Heroes()) do
@@ -7479,7 +7616,7 @@ script TowerRunManager extends Component
 		-- 오토: 갈림길·정비소·마법의 서(직업)·물음표·여신 제안은 AutoDelay 뒤 서버가 넘긴다.
 		-- 선택 카드(CHOICE·BREAK)는 TarotLogic 이 연출 뒤 0.6초에 고르고, AutoCardFallback 초가 지나도 남아 있으면 서버가 대신 고른다.
 		local s = self.RunState
-		local card = s == "CHOICE" or s == "BREAK" or s == "BLESS"
+		local card = s == "CHOICE" or s == "BREAK" or s == "BLESS" or s == "TREASURE"
 		if not self.AutoMode or not (card or s == "ROUTE" or s == "SHOP" or s == "BOOK" or s == "MYSTERY" or s == "DEAL") then
 			self._T.autoKey = nil
 			return
@@ -7701,6 +7838,7 @@ script TowerRunManager extends Component
 	method string StageKindFor(integer n)
 		-- 스테이지 번호로 종류를 정한다: 마지막 = 보스, EliteEvery 배수 = 정예, 나머지 = 일반.
 		if n >= self.StagesPerFloor then return "boss" end
+		if n == self:TreasureStage() then return "treasure" end
 		if self.EliteEvery > 0 and n % self.EliteEvery == 0 then return "elite" end
 		return "normal"
 	end
@@ -8248,7 +8386,7 @@ script TowerRunManager extends Component
 		self._T.routePending = false
 		-- 화면이 검은 동안 준비: 입장 걷기는 출발점에서 멈춰 두고 페이드인 때 출발 (RequestEntryGo)
 		self._T.holdEntry = true
-		if choice == "normal" or choice == "elite" or choice == "boss" then
+		if choice == "normal" or choice == "elite" or choice == "boss" or choice == "treasure" then
 			self.Stage = math.min(self.StagesPerFloor, self.Stage + 1)
 			if choice == "boss" then self.Stage = self.StagesPerFloor end
 			self.StageKind = choice
