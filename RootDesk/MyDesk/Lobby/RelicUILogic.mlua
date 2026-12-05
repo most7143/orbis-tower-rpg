@@ -28,6 +28,18 @@ script RelicUILogic extends Logic
 		for v in string.gmatch(self.Rates, "[^,]+") do table.insert(self._T.rates, tonumber(v) or 0) end
 		self._T.costs = {}
 		for v in string.gmatch(self.Costs, "[^,]+") do table.insert(self._T.costs, tonumber(v) or 1) end
+		self._T.byId = {}
+		for i, r in ipairs(self._T.relics) do r.index = i self._T.byId[r.id] = r end
+		self._T.chestFrames = { "35d6753b40ab48bf93f7c734b4634de3", "edc2129dec8e40d4b66b01f229e7e8ea", "3dbb94192dea4a19b2ea60800e1a47a9", "ef1f24aad19d464587f3c4539b825adf", "c1f89dc6e6414f328aad16ab91127148", "5849943f535d4433b0feceec2aec0b8d", "f84d9d094a54405586250dd1131b9d35", "d937666f27e54dbdbf9b6bdcb881245c", "bdea221cd6a14c4780391ae85c2b3af1", "09f299e5e7c54fd1adcd1925bde00a7a" }
+		self._T.chestTimes = { 0.10, 0.08, 0.06, 0.06, 0.09, 0.11, 0.13, 0.13, 0.15, 0.29 }
+		self._T.chestFrame = 0
+		self._T.drawPhase = "idle"
+		self._T.waitingDraw = false
+		self._T.arrivalLeft = 0
+		self._T.lastDrawSeq = -1
+		self:EnsureResultSlots()
+		_ResourceService:PreloadAsync(self._T.chestFrames, function(status) end)
+		self:SetChestFrame(1)
 		self._T.sel = 1
 		self._T.open = false
 		self.handlers = {}
@@ -61,7 +73,12 @@ script RelicUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnEndPlay()
-		-- 버튼 연결 해제.
+		-- 버튼 연결과 진행 중인 연출 해제.
+		self:CancelDraw()
+		for _, e in ipairs(self._T.resultSlotClones or {}) do
+			if isvalid(e) then e:Destroy() end
+		end
+		self._T.resultSlotClones = {}
 		for _, r in ipairs(self.handlers) do
 			if isvalid(r.entity) then r.entity:DisconnectEvent(ButtonClickEvent, r.h) end
 		end
@@ -82,12 +99,21 @@ script RelicUILogic extends Logic
 		local root = _EntityService:GetEntityByPath(self.RootPath)
 		if isvalid(root) then root:SetEnable(true) end
 		self._T.open = true
+		self:CancelDraw()
+		local eng = self:GetEngrave()
+		local resultCount = 0
+		if eng ~= nil then
+			self._T.lastDrawSeq = eng.RelicSeq
+			for id in string.gmatch(eng.RelicResult or "", "[^,]+") do resultCount = resultCount + 1 end
+		end
+		self:LayoutResultSlots(resultCount)
 		self._T.key = nil
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Close()
-		-- 닫기.
+		-- 닫기. 서버 지급은 유지하고 비행/상자 연출만 정리한다.
+		self:CancelDraw()
 		local root = _EntityService:GetEntityByPath(self.RootPath)
 		if isvalid(root) then root:SetEnable(false) end
 		self._T.open = false
@@ -140,7 +166,7 @@ script RelicUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void Refresh(Component eng)
 		-- 칸·선택 유물·강화·뽑기 결과 다시 그리기.
-		local st = self:ParseState(eng.RelicData)
+		local st = self._T.displayState or self:ParseState(eng.RelicData)
 		local ownedN = 0
 		local maxN = 0
 		for i, r in ipairs(self._T.relics) do
@@ -190,19 +216,23 @@ script RelicUILogic extends Logic
 				if enhDot.Enable ~= can then enhDot:SetEnable(can) end
 			end
 			local btn = self:Find("Enhance")
-			if isvalid(btn) then _UIButtonLogic:SetDisabled(btn, not canEnh or s.cnt < cost) end
+			if isvalid(btn) then _UIButtonLogic:SetDisabled(btn, self:DrawBusy() or not canEnh or s.cnt < cost) end
 		end
 		-- 뽑기 버튼: 열쇠 부족 / 전부 만렙이면 비활성
 		local allMax = maxN >= #self._T.relics and #self._T.relics > 0
 		local d1 = self:Find("Draw1")
-		if isvalid(d1) then _UIButtonLogic:SetDisabled(d1, allMax or eng.TowerKeys < 1) end
+		if isvalid(d1) then _UIButtonLogic:SetDisabled(d1, self:DrawBusy() or allMax or eng.TowerKeys < 1) end
 		local d10 = self:Find("Draw10")
-		if isvalid(d10) then _UIButtonLogic:SetDisabled(d10, allMax or eng.TowerKeys < 10) end
+		if isvalid(d10) then _UIButtonLogic:SetDisabled(d10, self:DrawBusy() or allMax or eng.TowerKeys < 10) end
 		self:SetText("DrawHint", allMax and "모든 유물이 최대 레벨입니다" or "1개당 1회 · 만렙 유물은 나오지 않음")
 		self:SetText("Msg", eng.RelicMsg or "")
 		-- 뽑기 결과
 		local got = {}
-		for id in string.gmatch(eng.RelicResult or "", "[^,]+") do table.insert(got, id) end
+		if self._T.revealResults ~= nil then
+			got = self._T.revealResults
+		else
+			for id in string.gmatch(eng.RelicResult or "", "[^,]+") do table.insert(got, id) end
+		end
 		local byId = {}
 		for _, d in ipairs(self._T.relics) do byId[d.id] = d end
 		for k = 1, 10 do
@@ -213,7 +243,17 @@ script RelicUILogic extends Logic
 				if id ~= nil and byId[id] ~= nil then self:SetIcon(e, byId[id].icon, true) end
 			end
 		end
-		self:SetText("ResultHead", #got > 0 and ("뽑기 결과 (" .. tostring(#got) .. "개)") or "뽑기 결과")
+		local head = #got > 0 and ("뽑기 결과 (" .. tostring(#got) .. "개)") or "유물 뽑기"
+		local hint = "상자를 열면 결과 칸에 순서대로 공개됩니다"
+		if self._T.waitingDraw then
+			head = "상자 준비 중"
+		elseif self:DrawBusy() then
+			head = "유물 공개 (" .. tostring(#got) .. " / " .. tostring(#self._T.drawQueue) .. ")"
+			local rec = self._T.drawQueue[self._T.drawIndex]
+			if rec ~= nil then hint = rec.name else hint = "상자를 열고 있습니다" end
+		end
+		self:SetText("ResultHead", head)
+		self:SetText("ResultHint", hint)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -228,7 +268,8 @@ script RelicUILogic extends Logic
 		-- 강화 요청.
 		local eng = self:GetEngrave()
 		local r = self._T.relics[self._T.sel]
-		if eng == nil or r == nil then return end
+		if eng == nil or r == nil or self:DrawBusy() then return end
+		self._T.revealResults = nil
 		eng:RequestRelicEnhance(r.id)
 	end
 
@@ -236,16 +277,299 @@ script RelicUILogic extends Logic
 	method void OnDraw(integer n)
 		-- 뽑기 요청 (1개 / 10개).
 		local eng = self:GetEngrave()
-		if eng == nil or eng.TowerKeys < n then return end
+		if eng == nil or not eng.RelicLoaded or eng.TowerKeys < n or self:DrawBusy() then return end
+		if n ~= 1 and n ~= 10 then return end
+		local pool = false
+		local st = self:ParseState(eng.RelicData)
+		for _, r in ipairs(self._T.relics) do
+			if st[r.id] == nil or st[r.id].lv < self.MaxLv then pool = true break end
+		end
+		if not pool then return end
+		self._T.displayState = st
+		self._T.waitingDraw = true
+		self._T.waitTime = 0
+		self._T.revealResults = {}
+		self:LayoutResultSlots(n)
+		self:SetChestFrame(1)
+		self._T.key = nil
+		self:Refresh(eng)
 		eng:RequestRelicDraw(n)
+	end
+
+
+
+
+	@ExecSpace("ClientOnly")
+	method void EnsureResultSlots()
+		-- 결과 아이콘 템플릿을 재사용해 입력 없는 빈 결과 칸을 한 번만 준비한다.
+		self._T.resultSlotClones = self._T.resultSlotClones or {}
+		local template = self:Find("Result/R1")
+		if not isvalid(template) then return end
+		for k = 10, 1, -1 do
+			local slot = self:Find("Result/Slot" .. tostring(k))
+			if not isvalid(slot) then
+				slot = template:Clone("Slot" .. tostring(k))
+				table.insert(self._T.resultSlotClones, slot)
+				local tag = slot:GetChildByName("Tag")
+				if isvalid(tag) then tag:SetEnable(false) end
+				local spr = slot.SpriteGUIRendererComponent
+				spr.ImageRUID = DataRef("a88cfe62e8e64c39bf14d682a77ef4a0")
+				spr.Type = ImageType.Sliced
+				spr.PreserveSprite = PreserveSpriteType.None
+				spr.LocalPosition = Vector2(0, 0)
+				spr.LocalScale = Vector2(1, 1)
+				spr.Color = Color(1, 1, 1, 1)
+				spr.RaycastTarget = false
+				slot:SetEnable(false)
+				_UILogic:SetSiblingIndex(slot.UITransformComponent, 1)
+			end
+		end
+		log("[VRF] relic result backgrounds ready")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LayoutResultSlots(integer count)
+		-- 뽑기 결과 영역 안에 1회는 한 칸, 10회는 5열 2행을 준비한다.
+		local total = count > 1 and 10 or 1
+		self._T.resultSlotCount = total
+		for k = 1, 10 do
+			local x = 658
+			local y = -330
+			local iconSize = 72
+			local slotSize = 96
+			if total == 10 then
+				x = 490 + ((k - 1) % 5) * 84
+				y = -285 - math.floor((k - 1) / 5) * 90
+				iconSize = 52
+				slotSize = 68
+			end
+			-- 전체 성장 본문으로 확장한 좌표계와 결과 공개 위치를 일치시킨다.
+			x = x * (1872 / 1860)
+			y = 350 + (y - 347.5) * (820 / 838)
+			local slot = self:Find("Result/Slot" .. tostring(k))
+			local icon = self:Find("Result/R" .. tostring(k))
+			if isvalid(slot) then
+				slot.UITransformComponent.anchoredPosition = Vector2(x, y)
+				slot.UITransformComponent.RectSize = Vector2(slotSize, slotSize)
+				slot:SetEnable(k <= total)
+			end
+			if isvalid(icon) then
+				icon.UITransformComponent.anchoredPosition = Vector2(x, y)
+				icon.UITransformComponent.RectSize = Vector2(iconSize, iconSize)
+				icon:SetEnable(false)
+			end
+		end
+		log("[VRF] relic result slots=" .. tostring(total))
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean DrawBusy()
+		-- 요청 대기와 공개 연출 중에는 추가 뽑기/강화를 막는다.
+		return self._T.waitingDraw == true or (self._T.drawPhase ~= nil and self._T.drawPhase ~= "idle")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetChestFrame(integer frame)
+		-- 원본 192x192 프레임을 동일 피벗으로 교체하고 마지막 장에서 멈춘다.
+		if self._T.chestFrame == frame then return end
+		self._T.chestFrame = frame
+		local chest = self:Find("Result/Chest")
+		if isvalid(chest) then chest.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.chestFrames[frame]) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CancelDraw()
+		-- 닫기/탭 이동/종료 때 화면 연출만 취소하며 서버 지급 결과는 유지한다.
+		local wasBusy = self:DrawBusy()
+		self._T.waitingDraw = false
+		self._T.drawPhase = "idle"
+		self._T.displayState = nil
+		self._T.displayUntilSeq = nil
+		self._T.revealResults = nil
+		self._T.drawQueue = {}
+		self._T.arrivalLeft = 0
+		local fly = self:Find("FlightLayer/FlyIcon")
+		if isvalid(fly) then fly:SetEnable(false) end
+		local pulse = self:Find("FlightLayer/Arrival")
+		if isvalid(pulse) then pulse:SetEnable(false) end
+		self:SetChestFrame(1)
+		self._T.key = nil
+		if wasBusy then log("[VRF] relic reveal cancelled; server rewards retained") end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ReceiveDraw(string result, integer sequence)
+		-- 서버가 확정한 이번 추첨의 결과를 RPC로 받는다. 같은 문자열 재추첨도 새 순서로 재생한다.
+		if sequence <= (self._T.lastDrawSeq or -1) then return end
+		self._T.lastDrawSeq = sequence
+		if not self._T.open or not self._T.waitingDraw then return end
+		local queue = {}
+		for id in string.gmatch(result, "[^,]+") do
+			local rec = self._T.byId[id]
+			if rec ~= nil then table.insert(queue, rec) end
+		end
+		if #queue == 0 then self:CancelDraw() return end
+		self._T.waitingDraw = false
+		self._T.drawQueue = queue
+		self:LayoutResultSlots(#queue)
+		self._T.drawIndex = 0
+		self._T.revealResults = {}
+		self._T.displayUntilSeq = sequence
+		self._T.drawPhase = "opening"
+		self._T.phaseTime = 0
+		self._T.key = nil
+		self:SetChestFrame(1)
+		log("[VRF] relic reveal start count=" .. tostring(#queue) .. " sequence=" .. tostring(sequence))
+	end
+
+	@ExecSpace("ClientOnly")
+	method Vector2 FlightPoint(Entity e)
+		-- UI 해상도/부모 변화와 무관하게 실제 아이콘 중심을 공통 연출 레이어 좌표로 옮긴다.
+		local layer = self:Find("FlightLayer")
+		if not isvalid(e) or not isvalid(layer) then return Vector2(0, 0) end
+		local world = e.UITransformComponent:ToWorldPoint(Vector3(0, 0, 0))
+		local p = layer.UITransformComponent:ToLocalPoint(world)
+		return Vector2(p.x, p.y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BeginNextRelic()
+		-- 한 번에 하나의 유물만 상자에서 꺼낸다.
+		self._T.drawIndex = self._T.drawIndex + 1
+		local rec = self._T.drawQueue[self._T.drawIndex]
+		if rec == nil then
+			self._T.drawPhase = "idle"
+			local eng = self:GetEngrave()
+			if eng ~= nil and eng.RelicSeq >= (self._T.displayUntilSeq or 0) then
+				self._T.displayState = nil
+				self._T.displayUntilSeq = nil
+			end
+			self._T.key = nil
+			log("[VRF] relic reveal complete landed=" .. tostring(#self._T.revealResults))
+			return
+		end
+		local fly = self:Find("FlightLayer/FlyIcon")
+		local target = self:Find("Result/R" .. tostring(self._T.drawIndex))
+		self._T.landSize = target.UITransformComponent.RectSize.x
+		self._T.from = self:FlightPoint(self:Find("Result/Chest/Mouth"))
+		self._T.to = self:FlightPoint(target)
+		self._T.revealPoint = Vector2(self._T.from.x, self._T.from.y + 112)
+		if isvalid(fly) then
+			self:SetIcon(fly, rec.icon, true)
+			fly.UITransformComponent.anchoredPosition = self._T.from
+			fly.UITransformComponent.RectSize = Vector2(36, 36)
+			fly:SetEnable(true)
+		end
+		self._T.drawPhase = "rise"
+		self._T.phaseTime = 0
+		self._T.key = nil
+		log("[VRF] relic reveal fly index=" .. tostring(self._T.drawIndex) .. " id=" .. rec.id .. " resultSlot=" .. tostring(self._T.drawIndex))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LandRelic()
+		-- 도착한 유물 하나만 화면 보유 상태와 결과 목록에 반영한다.
+		local rec = self._T.drawQueue[self._T.drawIndex]
+		if rec == nil then return end
+		local st = self._T.displayState or {}
+		local s = st[rec.id]
+		if s == nil then s = { lv = 0, cnt = 0, fail = 0 } st[rec.id] = s end
+		if s.lv <= 0 then s.lv = 1 else s.cnt = s.cnt + 1 end
+		self._T.displayState = st
+		table.insert(self._T.revealResults, rec.id)
+		local fly = self:Find("FlightLayer/FlyIcon")
+		if isvalid(fly) then fly:SetEnable(false) end
+		local pulse = self:Find("FlightLayer/Arrival")
+		local cell = self:Find("Result/Slot" .. tostring(self._T.drawIndex))
+		if isvalid(pulse) and isvalid(cell) then
+			pulse.UITransformComponent.anchoredPosition = self:FlightPoint(cell)
+			pulse.UITransformComponent.RectSize = cell.UITransformComponent.RectSize
+			pulse.CanvasGroupComponent.GroupAlpha = 1
+			pulse:SetEnable(true)
+			self._T.arrivalLeft = 0.18
+		end
+		self._T.drawPhase = "settle"
+		self._T.phaseTime = 0
+		self._T.key = nil
+		log("[VRF] relic reveal landed index=" .. tostring(self._T.drawIndex) .. " id=" .. rec.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickDraw(number delta)
+		-- 10장 상자 열림 → 유물 상승 → 이번 뽑기 결과 칸으로 이동 → 다음 유물 순으로 진행한다.
+		if self._T.waitingDraw then
+			self._T.waitTime = self._T.waitTime + delta
+			if self._T.waitTime >= 8 then
+				self:CancelDraw()
+				self:SetText("ResultHint", "응답을 기다리고 있습니다. 잠시 후 다시 확인해 주세요")
+			end
+			return
+		end
+		if self._T.arrivalLeft > 0 then
+			self._T.arrivalLeft = math.max(0, self._T.arrivalLeft - delta)
+			local pulse = self:Find("FlightLayer/Arrival")
+			if isvalid(pulse) then
+				pulse.CanvasGroupComponent.GroupAlpha = self._T.arrivalLeft / 0.18
+				if self._T.arrivalLeft <= 0 then pulse:SetEnable(false) end
+			end
+		end
+		local phase = self._T.drawPhase
+		if phase == nil or phase == "idle" then return end
+		self._T.phaseTime = self._T.phaseTime + delta
+		local t = self._T.phaseTime
+		if phase == "opening" then
+			local sum = 0
+			local frame = 10
+			for i, duration in ipairs(self._T.chestTimes) do
+				sum = sum + duration
+				if t < sum then frame = i break end
+			end
+			self:SetChestFrame(frame)
+			if t >= 1.2 then self:SetChestFrame(10) self:BeginNextRelic() end
+			return
+		end
+		local fly = self:Find("FlightLayer/FlyIcon")
+		if phase == "rise" then
+			local u = math.min(1, t / 0.16)
+			local ease = 1 - (1 - u) * (1 - u) * (1 - u)
+			local a = self._T.from
+			local b = self._T.revealPoint
+			if isvalid(fly) then
+				fly.UITransformComponent.anchoredPosition = Vector2(a.x + (b.x - a.x) * ease, a.y + (b.y - a.y) * ease)
+				fly.UITransformComponent.RectSize = Vector2(36 + 44 * ease, 36 + 44 * ease)
+			end
+			if u >= 1 then self._T.drawPhase = "hold" self._T.phaseTime = 0 end
+		elseif phase == "hold" then
+			if t >= 0.10 then self._T.drawPhase = "fly" self._T.phaseTime = 0 end
+		elseif phase == "fly" then
+			local u = math.min(1, t / 0.42)
+			local a = self._T.revealPoint
+			local b = self._T.to
+			local cx = (a.x + b.x) * 0.5
+			local cy = math.max(a.y, b.y) + 45
+			local v = 1 - u
+			if isvalid(fly) then
+				fly.UITransformComponent.anchoredPosition = Vector2(v * v * a.x + 2 * v * u * cx + u * u * b.x, v * v * a.y + 2 * v * u * cy + u * u * b.y)
+				fly.UITransformComponent.RectSize = Vector2(80 + (self._T.landSize - 80) * u, 80 + (self._T.landSize - 80) * u)
+			end
+			if u >= 1 then self:LandRelic() end
+		elseif phase == "settle" then
+			if t >= 0.10 then self:BeginNextRelic() end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
 		-- 열려 있을 때 데이터·선택이 바뀌면 다시 그린다.
 		if not self._T.open then return end
+		self:TickDraw(delta)
 		local eng = self:GetEngrave()
 		if eng == nil then return end
+		if not self:DrawBusy() and self._T.displayUntilSeq ~= nil and eng.RelicSeq >= self._T.displayUntilSeq then
+			self._T.displayState = nil
+			self._T.displayUntilSeq = nil
+			self._T.key = nil
+		end
 		local key = tostring(eng.RelicSeq) .. "|" .. tostring(eng.TowerKeys) .. "|" .. tostring(self._T.sel) .. "|" .. (eng.RelicMsg or "") .. "|" .. (eng.RelicResult or "")
 		if self._T.key ~= key then
 			self._T.key = key
