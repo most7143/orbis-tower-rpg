@@ -25,7 +25,7 @@ script TowerRunManager extends Component
 	property string FloorTableName = "FloorTable"
 	property string PrefixTableName = "MonsterPrefixTable"
 	@Sync
-	property integer StagesPerFloor = 20
+	property integer StagesPerFloor = 30
 	property number LastStageStatMul = 2.5
 	property number EliteScale = 1.5
 	property number EliteRewardMul = 3
@@ -588,6 +588,12 @@ script TowerRunManager extends Component
 	property string FloorBgRUID = ""
 	@Sync
 	property integer StageNo = 1
+	-- 층 개편: 지금 맵 번호(1~3, 10스테이지마다 바뀜). HUD 표시용
+	@Sync property integer MapNo = 1
+	-- 스테이지 사이 상점 휴식 (2026-12-05 사용자 요청): 초, 남은 시간(위쪽 스테이지 정보 아래 게이지)
+	property number ShopRestSec = 5
+	@Sync property number RestLeft = 0
+	@Sync property number RestMax = 0
 	@Sync
 	property integer StageStartFloor = 1
 	@Sync
@@ -1714,9 +1720,22 @@ script TowerRunManager extends Component
 				for id in string.gmatch(floorDs:GetCell(i, "MonsterIds") or "", "[^|]+") do table.insert(pool, id) end
 				if #pool == 0 then table.insert(pool, floorDs:GetCell(i, "MonsterId")) end
 				-- 보스 개편 B2: 층 마지막 보스 = FieldBossId (MonsterTable id), 보스 스테이지 동안 BossBgRUID 배경 (빈칸 = 층 배경), BossTileSetRUID (빈칸 = 층 타일셋)
-				table.insert(self._T.floors, { name = floorDs:GetCell(i, "FloorName"), monsterId = floorDs:GetCell(i, "MonsterId"), pool = pool,
+				local row = { name = floorDs:GetCell(i, "FloorName"), monsterId = floorDs:GetCell(i, "MonsterId"), pool = pool,
 					bg = floorDs:GetCell(i, "BgRUID") or "", ts = floorDs:GetCell(i, "TileSetRUID") or "",
-					fieldBoss = floorDs:GetCell(i, "FieldBossId") or "", bossBg = floorDs:GetCell(i, "BossBgRUID") or "", bossTs = floorDs:GetCell(i, "BossTileSetRUID") or "" })
+					fieldBoss = floorDs:GetCell(i, "FieldBossId") or "", bossBg = floorDs:GetCell(i, "BossBgRUID") or "", bossTs = floorDs:GetCell(i, "BossTileSetRUID") or "" }
+				-- 층 개편(2026-12-05): 한 층 = 지역, 맵 3개(배경 하나씩). 1번 맵 = 기본 칸, 2·3번 맵 = MapNMonsterIds/MapNBgRUID/MapNTileSetRUID (빈칸 = 1번 맵 값)
+				row.maps = { { name = floorDs:GetCell(i, "Map1Name") or row.name, pool = pool, bg = row.bg, ts = row.ts } }
+				for k = 2, 3 do
+					local mp = {}
+					for id in string.gmatch(floorDs:GetCell(i, "Map" .. tostring(k) .. "MonsterIds") or "", "[^|]+") do table.insert(mp, id) end
+					local mbg = floorDs:GetCell(i, "Map" .. tostring(k) .. "BgRUID") or ""
+					if #mp > 0 or mbg ~= "" then
+						local mts = floorDs:GetCell(i, "Map" .. tostring(k) .. "TileSetRUID") or ""
+						table.insert(row.maps, { name = floorDs:GetCell(i, "Map" .. tostring(k) .. "Name") or row.name, pool = #mp > 0 and mp or pool,
+							bg = mbg ~= "" and mbg or row.bg, ts = mts ~= "" and mts or row.ts })
+					end
+				end
+				table.insert(self._T.floors, row)
 			end
 		end
 		local prefixDs = _DataService:GetTable(self.PrefixTableName)
@@ -2067,7 +2086,9 @@ script TowerRunManager extends Component
 					kind = js:GetCell(i, "SkillType") or "", mana = tonumber(js:GetCell(i, "Mana")) or 0, comboUse = tonumber(js:GetCell(i, "ComboUse")) or 0,
 					comboBonus = tonumber(js:GetCell(i, "ComboBonus")) or 0, bleed = tonumber(js:GetCell(i, "Bleed")) or 0, element = js:GetCell(i, "Element") or "",
 					-- 전투 능력치 개편: 스킬 공격 타입(DmgType P/M, 빈칸 = 직업 값)·속성 Id(Element 빈칸 = 직업 기본 속성)
-					dmgType = self:DmgTypeOf(js:GetCell(i, "DmgType") or ""), elemId = "" }
+					dmgType = self:DmgTypeOf(js:GetCell(i, "DmgType") or ""), elemId = "",
+					-- 상점 카드 등급 = 원본 스킬 차수 1~5차 (2026-12-05 사용자 확정)
+					adv = self:AdvOf(js:GetCell(i, "OriginalId") or "") }
 				if (sk.element or "") ~= "" then sk.elemId = self:ElemIdOf(sk.element) end
 				if self._T.jobSkills[job] == nil then self._T.jobSkills[job] = {} end
 				table.insert(self._T.jobSkills[job], sk)
@@ -4864,6 +4885,25 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method integer MapNoOf(integer stage, integer mapCount)
+		-- 층 개편: 스테이지 → 맵 번호 (30스테이지 ÷ 맵 3개 = 맵마다 10스테이지).
+		local n = math.max(1, mapCount)
+		local per = math.max(1, math.ceil(self.StagesPerFloor / n))
+		return math.max(1, math.min(n, math.ceil(math.max(1, stage) / per)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table CurMap(table f)
+		-- 지금 스테이지가 속한 맵 (배경·바닥·몬스터). 맵 정보가 없으면 층 행 그대로.
+		if f == nil then return {} end
+		local maps = f.maps
+		if maps == nil or #maps == 0 then return f end
+		local no = self:MapNoOf(self.Stage, #maps)
+		if self.MapNo ~= no then self.MapNo = no end
+		return maps[no]
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyFloorLook()
 		-- 지금 층의 원작 맵 배경 템플릿으로 배경을 바꾸고, 바닥 타일셋은 동기화 값으로 넘긴다 (같으면 그대로).
 		local floors = self._T.floors
@@ -4873,7 +4913,8 @@ script TowerRunManager extends Component
 			local bgEnt = self.Entity:GetChildByName("Background")
 			self._T.defaultBg = (isvalid(bgEnt) and isvalid(bgEnt.BackgroundComponent)) and bgEnt.BackgroundComponent.TemplateRUID or ""
 		end
-		local bg = f.bg
+		local cm = self:CurMap(f)
+		local bg = cm.bg
 		-- 보스 개편 B2: 층 보스 스테이지(보스전 포함) 동안 필드보스 원본 맵 배경. 타일셋은 BossTileSetRUID가 있을 때만 바꾸고 없으면 층 것 유지
 		local bossStage = self.StageKind == "boss" and (f.bossBg or "") ~= ""
 		if bossStage then bg = f.bossBg end
@@ -4891,7 +4932,7 @@ script TowerRunManager extends Component
 			bgEnt.BackgroundComponent:ChangeBackgroundByTemplateRUID(bg)
 			log("[VRF] floor look bg " .. tostring(self.Floor) .. " -> " .. bg)
 		end
-		local ts = f.ts or ""
+		local ts = cm.ts or ""
 		if bossStage and self.StageKind == "boss" and (f.bossTs or "") ~= "" then ts = f.bossTs end
 		if self.RunMode == "boss" and self._T.bossRow ~= nil and (self._T.bossRow.ts or "") ~= "" then ts = self._T.bossRow.ts end
 		if self.FloorTileSet ~= ts then
@@ -5363,7 +5404,7 @@ script TowerRunManager extends Component
 		local floors = self._T.floors
 		if floors == nil or #floors == 0 then return fallback end
 		local f = floors[math.min(self.Floor, #floors)]
-		local pool = f.pool or {}
+		local pool = self:CurMap(f).pool or {}
 		if #pool == 0 then return fallback end
 		local id = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
 		return self._T.monsterById[id] or fallback
@@ -6020,6 +6061,18 @@ script TowerRunManager extends Component
 		return map[s] or "None"
 	end
 
+	method integer AdvOf(string orig)
+		-- 원본 메이플 스킬 Id → 차수 1~5. 4000xxxxx(V 매트릭스)·x14x(6차)는 5차, 직업 코드 끝 두 자리 00 = 1차, 끝자리 0/1/2 = 2/3/4차. 모르면 0.
+		local o = math.floor(tonumber(orig) or 0)
+		if o <= 0 then return 0 end
+		if o >= 400000000 then return 5 end
+		local j = o // 10000
+		if j % 100 == 0 then return 1 end
+		local d = j % 10
+		if d == 0 then return 2 elseif d == 1 then return 3 elseif d == 2 then return 4 elseif d == 4 then return 5 end
+		return 0
+	end
+
 	method string DmgTypeOf(string s)
 		-- 공격 타입 표기를 "P"(물리)/"M"(마법)으로. 빈칸이나 모르는 값은 "" (= 상위 기본값을 따른다).
 		if s == "M" or s == "m" or s == "마법" or s == "Magic" then return "M" end
@@ -6601,7 +6654,9 @@ script TowerRunManager extends Component
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
 		local s = self.RunState
-		if s ~= "FIGHT" and s ~= "CLEAR" and s ~= "CHOICE" and s ~= "BREAK" and s ~= "DEAL" and s ~= "BLESS" and s ~= "TREASURE" then return end
+		if s ~= "FIGHT" and s ~= "CLEAR" and s ~= "SHOPREST" and s ~= "CHOICE" and s ~= "BREAK" and s ~= "DEAL" and s ~= "BLESS" and s ~= "TREASURE" then return end
+		self.RestLeft = 0
+		self.RestMax = 0
 		log("[VRF] give up at floor " .. tostring(self.Floor) .. " stage=" .. tostring(self.Stage))
 		self:Defeat()
 	end
@@ -7770,6 +7825,15 @@ script TowerRunManager extends Component
 	method void AfterRewards()
 		-- 카드·거래가 끝난 뒤: 스테이지가 끝난 상태면 갈림길 포탈, 아니면(판 시작 등) 다음 몬스터.
 		if self._T.routePending then
+			if self:ShopOn() and self.ShopRestSec > 0 then
+				-- 다음 스테이지로 가기 전 상점을 고를 여유 시간
+				self.RunState = "SHOPREST"
+				self.StateTimer = self.ShopRestSec
+				self.RestMax = self.ShopRestSec
+				self.RestLeft = self.ShopRestSec
+				log("[VRF] shop rest start sec=" .. tostring(self.ShopRestSec))
+				return
+			end
 			self:OfferRoute()
 		elseif self._T.needEntry then
 			self:BeginStageEntry()
@@ -8841,6 +8905,19 @@ script TowerRunManager extends Component
 				-- 레벨업 카드(돌파) 선택을 마치면 갈림길 포탈
 				self._T.routePending = true
 				self:ContinueAfterReward()
+			end
+		elseif self.RunState == "SHOPREST" then
+			if self:IsHeroRun() then
+				for _, h in ipairs(self:Heroes()) do h:PauseClock(delta) end
+			end
+			self.StateTimer = self.StateTimer - delta
+			local left = math.max(0, self.StateTimer)
+			if math.abs(self.RestLeft - left) >= 0.05 or left <= 0 then self.RestLeft = left end
+			if self.StateTimer <= 0 then
+				self.RestLeft = 0
+				self.RestMax = 0
+				log("[VRF] shop rest end")
+				self:OfferRoute()
 			end
 		elseif self.RunState == "WALK" then
 			self:TickWalk(delta)
@@ -10030,9 +10107,10 @@ script TowerRunManager extends Component
 			for _, id in ipairs(h._T.equip or {}) do
 				local slot = slotOf[id] or ""
 				local sk = self._T.skillById[id]
-				if sk ~= nil and slot ~= "" and slot ~= "Passive" and not hidden[id] and (self._T.shopSlotTier[slot] or 1) == tier then
+				local skTier = (sk ~= nil and (sk.adv or 0) > 0) and sk.adv or (self._T.shopSlotTier[slot] or 1)
+				if sk ~= nil and slot ~= "" and slot ~= "Passive" and not hidden[id] and skTier == tier then
 					if (self.SkillLv[id] or 0) == 0 or #self:RemainingBreaks(sk) > 0 then
-						table.insert(list, { id = id, actor = h.Entity })
+						table.insert(list, { id = id, actor = h.Entity, job = h.JobId or "" })
 					end
 				end
 			end
@@ -10041,11 +10119,12 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method string ShopSkillCard(string id, integer tier)
-		-- 스킬 카드 문자열 (아이콘·이름은 새 스킬 Id 기준).
+	method string ShopSkillCard(string id, integer tier, string job)
+		-- 스킬 카드 문자열 (아이콘·이름은 새 스킬 Id 기준). 끝 두 칸 = 직업 이름·직업 Id (카드 위 직업 칩, 2026-12-05 사용자 요청)
 		local did = (self._T.aliasOf or {})[id] or id
 		local v = (self._T.shopSkillView or {})[did] or (self._T.shopSkillView or {})[id] or { icon = "", name = id, desc = "" }
-		return "skill|" .. id .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. v.icon .. "||0|" .. v.name .. "|" .. (v.desc or "") .. "|" .. did .. "|" .. (v.tags or "")
+		local jn = ((self._T.jobById or {})[job] or {}).name or ""
+		return "skill|" .. id .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. v.icon .. "||0|" .. v.name .. "|" .. (v.desc or "") .. "|" .. did .. "|" .. (v.tags or "") .. "|" .. jn .. "|" .. (job or "")
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10076,6 +10155,16 @@ script TowerRunManager extends Component
 					end
 				end
 			end
+			if #pool == 0 then
+				-- 아래 차수도 없으면(파티에 낮은 차수 스킬이 없음) 위 차수로 올리되 5차는 확률표로만 나온다
+				for t = tier + 1, 4 do
+					pool = self:ShopSkillPool(t)
+					if #pool > 0 then
+						tier = t
+						break
+					end
+				end
+			end
 			local used = self._T.rollUsed or {}
 			local fresh = {}
 			for _, c in ipairs(pool) do
@@ -10085,7 +10174,7 @@ script TowerRunManager extends Component
 				local c = fresh[_UtilLogic:RandomIntegerRange(1, #fresh)]
 				used["skill:" .. tostring(c.id)] = true
 				self._T.rollUsed = used
-				return self:ShopSkillCard(c.id, tier)
+				return self:ShopSkillCard(c.id, tier, c.job or "")
 			end
 			kind = "stat"
 		end
@@ -10125,8 +10214,9 @@ script TowerRunManager extends Component
 		local val = st.per * tier
 		local label = { AtkPct = "공격력", Crit = "치명타 확률", HpPct = "최대 체력" }
 		local lb = label[st.effect] or st.effect
-		local short = { Crit = "치명타" }
-		return "stat|" .. st.effect .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. st.icon .. "|" .. tostring(val) .. "|" .. tostring(target) .. "|" .. (short[st.effect] or lb) .. " +" .. tostring(val) .. "%|" .. jn .. "의 " .. lb .. "이 이번 판 동안 " .. tostring(val) .. "% 오른다." .. "|" .. job .. "|" .. jn .. "\n" .. lb .. " <color=#9BF07A>+" .. tostring(val) .. "%</color>"
+		-- 아래 이름 띠에는 분류만(공격/방어). 세부 수치는 내용 글자·툴팁에 있다.
+		local cat = { AtkPct = "공격", Crit = "공격", HpPct = "방어" }
+		return "stat|" .. st.effect .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. st.icon .. "|" .. tostring(val) .. "|" .. tostring(target) .. "|" .. (cat[st.effect] or "공격") .. "|" .. jn .. "의 " .. lb .. "이 이번 판 동안 " .. tostring(val) .. "% 오른다." .. "|" .. job .. "|" .. lb .. " <color=#9BF07A>+" .. tostring(val) .. "%</color>|" .. jn .. "|" .. job
 	end
 
 	@ExecSpace("ServerOnly")

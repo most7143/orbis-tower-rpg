@@ -262,6 +262,7 @@ If none of the above resolves the issue, tell the user:
 - 닫기는 단어 없이 **공통 64×64 사각형 X 이미지**를 재사용한다. 모든 일반 버튼의 Normal/Hover/Pressed/Disabled, 영구 선택 버튼의 Selected 상태를 준비하고 비활성 입력을 실제 차단한다.
 - 탭은 본문과 붙여서 연결하고, 패널 내부의 텍스트·버튼·아이콘이 배경 밖으로 튀어나오지 않게 정렬한다. 작은 버튼에서도 슬라이스 테두리가 깨지지 않아야 한다.
 - **빈 장비 칸과 미리보기는 옛 장비창(UIWindow2 Equip backgrnd3)의 영어 표기 칸(CAP·CLOTHES·GLOVES·MANTLE·WEAPON)을 원본 32px의 2배(64px)로** 쓴다. 검은 실루엣은 쓰지 않는다(사용자 확정 2026-12-03). RUID는 `SlotUILogic.SlotLabelRUIDs`.
+- **모든 UI 아이콘(스킬·아이템·배지 등)은 피벗 (0.5, 0.5) 중앙 정렬**로 두고 위치는 아이콘 중심 기준으로 잡는다. 새로 넣을 때도 같다(사용자 확정 2026-12-05). 점검·일괄 수정: `.builder-work/run_shop/card_fix/center_pivots.cjs --write`.
 - **스킬 아이콘은 UI 칸 중앙**에 표시한다. 현재 스킬은 PreserveSpriteType.None, 피벗 (0.5, 0.5), 렌더러 오프셋 (0, 0)이 기준이다. 미보유도 식별 가능한 밝기를 유지한다.
 - 공통 리소스와 RUID는 output/ui/growth_neutral/manifest.json을 참고한다. 어두운 slot_* 계열을 밝은 장비·스킬 칸의 기본값으로 되돌리지 않는다.
 - 사용자가 배치 변경을 요청하지 않았다면 테마 교체만을 이유로 배치·기능·성장 수치·저장 데이터를 임의 변경하지 않는다.

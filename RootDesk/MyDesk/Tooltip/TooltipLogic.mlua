@@ -24,6 +24,9 @@ script TooltipLogic extends Logic
 	property number TitleGap = 10
 	property number LineHeight = 6
 	property number BodyGap = 12
+	-- 이전 위치가 잠깐 비치지 않게(2026-12-05 사용자 요청): 숨길 때 알파 0, 새 위치를 잡고 이 시간·프레임이 지난 뒤 알파 1
+	property number RevealDelay = 0.06
+	property integer RevealFrames = 2
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -65,7 +68,31 @@ script TooltipLogic extends Logic
 		-- 대상이 사라지거나 숨겨지면(화면 닫힘·맵 이동) 툴팁도 닫는다.
 		if self._T.kind == nil or self._T.kind == "" then return end
 		local t = self._T.target
-		if not isvalid(t) or not t.EnabledInHierarchy then self:Hide() end
+		if not isvalid(t) or not t.EnabledInHierarchy then
+			self:Hide()
+			return
+		end
+		local rv = self._T.reveal
+		if rv ~= nil then
+			rv.frames = rv.frames + 1
+			if rv.frames >= self.RevealFrames and _UtilLogic.ElapsedSeconds - rv.t >= self.RevealDelay then
+				self._T.reveal = nil
+				local panel = self:E(self._T.kind)
+				if isvalid(panel) then
+					-- 위치가 확실히 잡힌 뒤 한 번 더 넣고 보인다
+					panel.UITransformComponent.anchoredPosition = rv.pos
+					self:SetAlpha(panel, 1)
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetAlpha(Entity panel, number a)
+		-- 툴팁 판 전체 투명도.
+		if not isvalid(panel) then return end
+		local cg = panel.CanvasGroupComponent
+		if cg ~= nil and cg.GroupAlpha ~= a then cg.GroupAlpha = a end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -105,8 +132,10 @@ script TooltipLogic extends Logic
 		-- 툴팁과 입력 차단 판을 모두 닫는다.
 		for _, n in ipairs({ "TextTip", "ItemTip", "SkillTip", "Blocker" }) do
 			local e = self:E(n)
+			self:SetAlpha(e, 0)
 			if isvalid(e) and e.Enable then e:SetEnable(false) end
 		end
+		self._T.reveal = nil
 		self._T.kind = ""
 		self._T.target = nil
 	end
@@ -133,7 +162,10 @@ script TooltipLogic extends Logic
 		panel.UITransformComponent.anchoredPosition = pos
 		local blocker = self:E("Blocker")
 		if isvalid(blocker) then blocker:SetEnable(true) end
+		-- 투명한 채로 켜고, OnUpdate 에서 위치가 잡힌 걸 확인한 뒤 보인다
+		self:SetAlpha(panel, 0)
 		panel:SetEnable(true)
+		self._T.reveal = { t = _UtilLogic.ElapsedSeconds, frames = 0, pos = pos }
 		self._T.kind = kind
 		self._T.target = target
 		log("[VRF] Tooltip show kind=" .. kind .. " pos=" .. string.format("%.0f,%.0f", pos.x, pos.y) .. " size=" .. string.format("%.0f,%.0f", w, h))

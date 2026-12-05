@@ -37,6 +37,8 @@ script PlayerEngrave extends Component
 	property boolean Loaded = false
 	@Sync
 	property integer ClearedFloor = 0
+	-- 층 개편(2026-12-05, 209층 → 48층 지역): 새 층 k = 옛 층 1~N(k) 지역. 옛 저장(f48 표시 없음)의 클리어 층·별·문양을 한 번 옮긴다
+	property string Floor48Bounds = "3,8,14,17,20,22,27,33,53,55,63,65,71,80,88,100,106,109,112,117,124,128,133,138,142,145,151,153,157,159,166,170,173,177,180,182,184,188,190,192,194,196,199,201,203,205,207,209"
 	-- 로비 층 선택에서 고른 스테이지 (탑 입장 시 TowerRunManager가 읽음, 저장하지 않음)
 	@Sync
 	property integer SelectedStage = 1
@@ -475,6 +477,30 @@ script PlayerEngrave extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method integer Floor48Of(integer oldCleared)
+		-- 옛 클리어 층(209층 표) → 새 클리어 층: 지역의 마지막 옛 층까지 깼으면 그 지역(새 층) 클리어.
+		local n = 0
+		local k = 0
+		for v in string.gmatch(self.Floor48Bounds, "%d+") do
+			k = k + 1
+			if math.floor(tonumber(v)) <= oldCleared then n = k end
+		end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Floor48Key(string oldFloor)
+		-- 옛 층 번호 → 그 층이 들어간 새 층 번호 (문양처럼 층별로 저장된 값 옮기기).
+		local f = math.floor(tonumber(oldFloor) or 0)
+		local k = 0
+		for v in string.gmatch(self.Floor48Bounds, "%d+") do
+			k = k + 1
+			if f <= math.floor(tonumber(v)) then return tostring(k) end
+		end
+		return tostring(k)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void LoadData()
 		-- 저장된 각인을 읽는다. 처음이면 예전 최고 도달 층에서 클리어 층(도달 층 - 1)을 옮겨 온다.
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
@@ -486,6 +512,13 @@ script PlayerEngrave extends Component
 			if t ~= nil then
 				cleared = math.floor(t["c"] or 0)
 				if t["lv"] ~= nil then lv = t["lv"] end
+				if t["f48"] == nil then
+					local nc = self:Floor48Of(cleared)
+					log("[VRF] floor48 migrate cleared " .. tostring(cleared) .. " -> " .. tostring(nc))
+					cleared = nc
+					self._T.migrate48 = true
+					self:MarkDirty()
+				end
 			end
 		elseif errorCode == 0 or errorCode == 1000002 then
 			-- 아직 각인 저장이 없음 (빈 값 또는 NotFound)
@@ -540,8 +573,8 @@ script PlayerEngrave extends Component
 			end
 		end
 		-- 빈 테이블은 JSONEncode가 지원하지 않으므로 찍은 각인이 없으면 lv를 뺀다
-		if not any then return _HttpService:JSONEncode({ c = self.ClearedFloor }) end
-		return _HttpService:JSONEncode({ c = self.ClearedFloor, lv = lv })
+		if not any then return _HttpService:JSONEncode({ c = self.ClearedFloor, f48 = 1 }) end
+		return _HttpService:JSONEncode({ c = self.ClearedFloor, lv = lv, f48 = 1 })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -641,6 +674,16 @@ script PlayerEngrave extends Component
 		-- 서버 계산용 일반 테이블(_T.sym)과 클라이언트 표시용 SyncTable(SymbolLv)을 함께 채운다
 		self._T.sym = {}
 		local count = 0
+		-- 층 개편: 옛 층 번호 문양은 새 층(지역)으로 옮기고 같은 지역은 가장 높은 단계만 남긴다
+		if self._T.migrate48 == true then
+			local ns = {}
+			for floor, tier in pairs(s) do
+				local key = self:Floor48Key(tostring(floor))
+				ns[key] = math.max(ns[key] or 0, math.floor(tonumber(tier) or 0))
+			end
+			s = ns
+			self._T.symMigrate48 = true
+		end
 		for floor, tier in pairs(s) do
 			local v = math.max(0, math.min(3, math.floor(tonumber(tier) or 0)))
 			if v > 0 then
@@ -651,6 +694,10 @@ script PlayerEngrave extends Component
 		end
 		self.SymbolCount = count
 		self.SymbolLoaded = true
+		if self._T.symMigrate48 == true then
+			self._T.symMigrate48 = nil
+			self.SymbolDirty = true
+		end
 		log("[VRF] symbols loaded count=" .. tostring(count))
 	end
 
@@ -1871,6 +1918,11 @@ script PlayerEngrave extends Component
 			self.StarRetryTimer = self.LoadRetryDelay
 			return
 		end
+		-- 층 개편: 옛 층 번호 별은 버리고 새 클리어 층까지 클리어 별만 다시 채운다 (구간 수령 기록은 그대로)
+		if self._T.migrate48 == true then
+			self._T.stars = {}
+			self._T.starMigrate48 = true
+		end
 		-- 별 기능 이전에 깬 층은 '클리어' 별 1개를 채워 준다 (한 번만, 저장)
 		local migrated = 0
 		for f = 1, self.ClearedFloor do
@@ -1881,7 +1933,8 @@ script PlayerEngrave extends Component
 		end
 		self.StarLoaded = true
 		self:SyncStars()
-		if migrated > 0 then
+		if migrated > 0 or self._T.starMigrate48 == true then
+			self._T.starMigrate48 = nil
 			self:SaveStars()
 			log("[VRF] stars migrated cleared floors=" .. tostring(migrated))
 		end

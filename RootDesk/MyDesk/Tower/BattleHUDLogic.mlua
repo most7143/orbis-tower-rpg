@@ -13,6 +13,7 @@ script BattleHUDLogic extends Logic
 	property TextGUIRendererComponent floorMulText = "59ab7b6b-96a3-49a3-9e4a-2c175ceae431"
 	-- [AUTO] 위치: 중단 버튼(MainPanel GiveUp, 왼쪽 위 16 + 폭 68) 오른쪽 12px, 같은 높이 가운데
 	property number AutoBtnX = 96
+	property number RuleBadgeX = 50
 	-- 2026-12-01 [AUTO] 알약 토글 그림 (원본 StoryUI.img/directionskipUI/0/button_auto checked / normal, 3배 업로드 · output/ui/auto_button/manifest.json)
 	property string AutoPillOn = "cfdd8ec9bb0b44baaa550f1c47d8cdc0"
 	property string AutoPillOff = "a7f5b9cf3825428fa4d1f52d47321345"
@@ -60,7 +61,7 @@ script BattleHUDLogic extends Logic
 	property number BossWarningFrame = 0.1
 	property string BossPortraitRUIDs = "머쉬맘=c9a9386c74d74ce787bb74062775125c|주니어 발록=a11cfa63768c4724b8d37def44fc1755|피아누스=0fb45995f5c34bd3b82996f5ac9fdef0|그리프=a1bdaa53afae47718ca0d2988cd7cdcb|마뇽=ba5f59bcb40c43718b77deeb3bd2eb23"
 	-- 카드 HP·MP 채움 최대 폭(홈 안쪽 162 − 좌우 1px), 보스 HP 채움 최대 폭(홈 880 − 좌우 4px), 예고 띠 폭
-	property number MemberBarWidth = 224
+	property number MemberBarWidth = 190
 	property number BossBarWidth = 872
 	property number WarnBarWidth = 580
 	property number BarWidth = 62
@@ -516,10 +517,10 @@ script BattleHUDLogic extends Logic
 		local n = tonumber(nRaw) or 0
 		local total = math.max(1, tonumber(totalRaw) or 1)
 		self._T.stageText = "스테이지 " .. tostring(n) .. "/" .. tostring(total)
-		-- F9 스테이지 진행 띠: 1~20칸(마지막 = 보스 칸 빨강). 지난 칸 = 초록(정예는 주황), 지금 칸 = 깜빡임, 남은 칸 = 흐림(정예는 흐린 주황)
+		-- F9 스테이지 진행 띠: 1~30칸(층 개편: 맵 3개 × 10칸, 맵 사이 틈. 마지막 = 보스 칸 빨강). 지난 칸 = 초록(정예는 주황), 지금 칸 = 깜빡임, 남은 칸 = 흐림(정예는 흐린 주황)
 		local blink = 0.55 + 0.45 * math.abs(math.sin(_UtilLogic.ElapsedSeconds * 4))
 		local every = 5
-		for i = 1, 20 do
+		for i = 1, 30 do
 			local cell = self._T.stripCells and self._T.stripCells[i] or nil
 			if cell == nil then
 				self._T.stripCells = self._T.stripCells or {}
@@ -997,6 +998,21 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void UpdateRestBar(Component mgr)
+		-- 스테이지 사이 상점 휴식: 위쪽 스테이지 정보 아래 게이지가 남은 시간만큼 줄어든다.
+		local bar = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Rest")
+		if not isvalid(bar) then return end
+		local on = mgr ~= nil and mgr.RunState == "SHOPREST" and mgr.RestMax > 0
+		if bar.Enable ~= on then bar:SetEnable(on) end
+		if not on then return end
+		local fill = bar:GetChildByName("Fill")
+		if isvalid(fill) then
+			local r = math.max(0, math.min(1, mgr.RestLeft / mgr.RestMax))
+			fill.UITransformComponent.RectSize = Vector2(math.max(1, 596 * r), 8)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void UpdateFloorRule(Component mgr)
 		-- 층의 기운: 왼쪽 위 아이콘(누르면 툴팁) + 첫 전투 때 배너. 붉은 길 스테이지 시작 때도 배너.
 		local badge = _EntityService:GetEntityByPath("/ui/BattleHUD/RuleBadge")
@@ -1004,12 +1020,21 @@ script BattleHUDLogic extends Logic
 		local raw = mgr.FloorRule or ""
 		local show = raw ~= "" and mgr.RunState ~= "RESULT"
 		if badge.Enable ~= show then badge:SetEnable(show) end
+		-- 2026-12-05 사용자 요청: 중단 버튼(왼쪽 위 16, 폭 68·높이 74) 바로 아래 가운데
+		local bx = self.RuleBadgeX + _MainPanelLogic:EdgeShift()
+		local brt = badge.UITransformComponent
+		if math.abs(brt.anchoredPosition.x - bx) > 0.5 then brt.anchoredPosition = Vector2(bx, brt.anchoredPosition.y) end
 		if self._T.ruleTip == nil then
 			self._T.ruleTip = badge
-			_TooltipLogic:Register(badge, function()
+			local function tip()
 				local r = self._T.ruleParts
 				if r == nil then _TooltipLogic:Hide() return end
 				_TooltipLogic:ShowText(badge, r.name, r.desc)
+			end
+			_TooltipLogic:Register(badge, tip)
+			-- 누르면 효과를 툴팁으로 다시 보여 준다 (다시 누르면 닫힘)
+			badge:ConnectEvent(ButtonClickEvent, function()
+				if _TooltipLogic:IsShowing(badge) then _TooltipLogic:Hide() else tip() end
 			end)
 		end
 		if raw ~= self._T.ruleRaw then
@@ -1458,6 +1483,7 @@ script BattleHUDLogic extends Logic
 		self:UpdateAuto(mgr)
 		self:UpdateBossWarning(mgr, delta)
 		self:UpdateFloorRule(mgr)
+		self:UpdateRestBar(mgr)
 		self:UpdateMission(mgr, delta)
 		self:UpdateStageAlert(mgr)
 		self:UpdateSymbolBanner(mgr, delta)
@@ -1717,6 +1743,15 @@ script BattleHUDLogic extends Logic
 		local useMana = (cc.CostMode or "both") ~= "cd"
 		local mpBg = get("MpBg")
 		if isvalid(mpBg) and mpBg.Enable ~= useMana then mpBg:SetEnable(useMana) end
+		-- A안(2026-12-05): 오른쪽 줄은 위에서부터 쌓는다. MP 줄이 없으면 자원 줄·쓰러짐 글자를 MP 자리로 올린다.
+		local resY = useMana and -11 or 6
+		for _, n in ipairs({ "Res", "State" }) do
+			local e = get(n)
+			if isvalid(e) then
+				local ap = e.UITransformComponent.anchoredPosition
+				if math.abs(ap.y - resY) > 0.5 then e.UITransformComponent.anchoredPosition = Vector2(ap.x, resY) end
+			end
+		end
 		if useMana then
 			setBar("MpFill", cc.Mana / math.max(1, cc.ManaMax or 100), self.MemberBarWidth)
 		else
@@ -1840,7 +1875,7 @@ script BattleHUDLogic extends Logic
 	method table PassiveDef(string job)
 		-- 직업 고유 패시브 이름·아이콘·설명 (캐릭터 화면 CharacterUILogic.PassiveDef 와 같은 값).
 		if job == "Hero" then return { name = "콤보 어택", icon = "7328c199a3494a2ab0c12335f637c762", desc = "콤보를 소비하지 않는 직접 공격이 맞으면 확률로 콤보 1 획득 (자연 감소 없음). 콤보당 기본 공격력 증가" } end
-		if job == "Bishop" then return { name = "성수", icon = "7bb47f821c4541e2aea1359865193fe2", desc = "직접 공격이 맞을 때 확률로 성수 1개 획득. 성수 1개당 기본 공격력 증가. 샤이닝 레이·빅뱅·디바인 퍼니시먼트가 성수를 써서 강해진다" } end
+		if job == "Bishop" then return { name = "성수", icon = "76770391ff1d4424acd5bee07d81c4f5", desc = "직접 공격이 맞을 때 확률로 성수 1개 획득. 성수 1개당 기본 공격력 증가. 샤이닝 레이·빅뱅·디바인 퍼니시먼트가 성수를 써서 강해진다" } end
 		if job == "NightLord" then return { name = "마크 오브 나이트로드", icon = "cdbd9959dee2488b923d01636d71327c", desc = "직접 공격 타수마다 확률로 맞은 몬스터에게 표식 1. 표식 1개당 그 몬스터가 나이트로드에게 받는 피해 증가. 가득 차면 약점 노출: 파티 치명타 증가, 표창 추가" } end
 		if job == "Bowmaster" then return { name = "퀴버 카트리지", icon = "b98c590c48bc4456be86af5f5ec25777", desc = "직접 공격 타수마다 확률로 강화 화살 1개. 화살 1개당 기본 공격력 증가. 가득 차면 다음 공격에 화살 폭풍" } end
 		if job == "Viper" then return { name = "에너지 차지", icon = "06ea89f3087349e39587db13f7f82a49", desc = "직접 공격 타수마다 에너지 획득 (최대 100). 50 이상이면 받는 피해 감소, 100이면 기본 공격력 증가와 충전 완료(직접 공격마다 체력 회복)" } end
@@ -1849,22 +1884,22 @@ script BattleHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void UpdateResRow(string base, boolean show, integer cur, integer maxVal, boolean energy)
-		-- 구성원 자원 줄: 최대 10 이하는 원본 칸(skillGauge 0 + gauge)을 폭 168 안에 같은 간격(2px)으로 나눠 그리고,
+		-- 구성원 자원 줄: 최대 16 이하는 원본 칸(skillGauge 0 + gauge)을 폭 194(HP 게이지와 같은 폭, 2026-12-05 1.2배) 안에 2px 간격, 6칸 이상은 두 줄로 그리고,
 		-- 그 이상이거나 에너지면 원본 보라 게이지(df layer_2)를 칸 테두리 안쪽(좌우·위아래 1px)에 채운다.
 		local row = _EntityService:GetEntityByPath(base .. "/Res")
 		if not isvalid(row) then return end
 		if row.Enable ~= show then row:SetEnable(show) end
 		if not show then return end
-		local useBar = energy or maxVal > 10
+		local useBar = energy or maxVal > 16
 		local bar = _EntityService:GetEntityByPath(base .. "/Res/Bar")
 		if isvalid(bar) and bar.Enable ~= useBar then bar:SetEnable(useBar) end
 		local key = (useBar and "B" or "C") .. tostring(maxVal) .. ":" .. tostring(cur)
 		if self._T.resKey == nil then self._T.resKey = {} end
 		if self._T.resKey[base] == key then return end
 		self._T.resKey[base] = key
-		local total = 168
+		local total = 194
 		if useBar then
-			for i = 1, 10 do
+			for i = 1, 16 do
 				local c = _EntityService:GetEntityByPath(base .. "/Res/C" .. tostring(i))
 				if isvalid(c) and c.Enable then c:SetEnable(false) end
 			end
@@ -1873,7 +1908,7 @@ script BattleHUDLogic extends Logic
 				local w = math.floor((total - 2) * math.max(0, math.min(1, cur / math.max(1, maxVal))) + 0.5)
 				local on = w >= 4
 				if f.Enable ~= on then f:SetEnable(on) end
-				if on then f.UITransformComponent.RectSize = Vector2(w, 8) end
+				if on then f.UITransformComponent.RectSize = Vector2(w, 10) end
 			end
 			local num = _EntityService:GetEntityByPath(base .. "/Res/Bar/Num")
 			if isvalid(num) then
@@ -1882,24 +1917,31 @@ script BattleHUDLogic extends Logic
 			end
 			return
 		end
-		local n = math.max(1, math.min(10, maxVal))
+		-- A안: 6칸 이상이면 두 줄(히어로 콤보 10 = 5×2, 15 = 8×2), 5칸 이하는 한 줄
+		local n = math.max(1, math.min(16, maxVal))
+		local rows = n > 5 and 2 or 1
+		local per = math.ceil(n / rows)
 		local gap = 2
-		local w = math.floor((total - gap * (n - 1)) / n)
-		local used = w * n + gap * (n - 1)
+		local w = math.floor((total - gap * (per - 1)) / per)
+		local used = w * per + gap * (per - 1)
 		local left = -math.floor(total / 2) + math.floor((total - used) / 2)
-		for i = 1, 10 do
+		local h = rows == 2 and 7 or 12
+		for i = 1, 16 do
 			local c = _EntityService:GetEntityByPath(base .. "/Res/C" .. tostring(i))
 			if isvalid(c) then
 				local on = i <= n
 				if c.Enable ~= on then c:SetEnable(on) end
 				if on then
-					c.UITransformComponent.anchoredPosition = Vector2(left + (w + gap) * (i - 1), 0)
-					c.UITransformComponent.RectSize = Vector2(w, 6)
+					local r = (i - 1) // per
+					local col = (i - 1) % per
+					local y = rows == 2 and (r == 0 and 5 or -5) or 0
+					c.UITransformComponent.anchoredPosition = Vector2(left + (w + gap) * col, y)
+					c.UITransformComponent.RectSize = Vector2(w, h)
 					local f = c:GetChildByName("F")
 					if isvalid(f) then
 						local filled = i <= cur
 						if f.Enable ~= filled then f:SetEnable(filled) end
-						f.UITransformComponent.RectSize = Vector2(w - 2, 4)
+						f.UITransformComponent.RectSize = Vector2(w - 2, h - 2)
 					end
 				end
 			end

@@ -36,6 +36,14 @@ script RunShopUILogic extends Logic
 	-- 카드 구매음 (동전 짤랑)
 	property string BuySoundRUID = "541944fd38bb4e2c9a2d04a1282706b9"
 	property number BuyVolume = 0.9
+	-- 미보유 스킬 카드 테두리 빛: 한 바퀴 걸리는 초, 꼬리 점 간격(둘레 비율), 흰 테두리 맥동 알파 범위
+	property number GlowLapSec = 2.4
+	property number GlowTrail = 0.018
+	property number GlowHaloMin = 0.25
+	property number GlowHaloMax = 0.85
+	-- 구매 연출 (2026-12-05 사용자 요청 2차: 크기 변화 없이 위로 올라가며 빠르게 페이드아웃): 초, 떠오르는 px
+	property number BuyAnimDur = 0.24
+	property number BuyRise = 60
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -46,6 +54,8 @@ script RunShopUILogic extends Logic
 		self._T.suppress = {}
 		self._T.cardData = {}
 		self._T.hover = {}
+		self._T.newCard = {}
+		self._T.buyAnim = {}
 		self._T.atlas = {}
 		local n = 0
 		for k in string.gmatch(self.AtlasKeys, "[^,]+") do
@@ -74,6 +84,19 @@ script RunShopUILogic extends Logic
 				_TooltipLogic:Register(card, function() self:ShowTip(idx) end)
 			end
 		end
+		-- 단축키 (2026-12-05 사용자 요청): F = 레벨업, D = 리롤 (상점 띠가 보이고 버튼을 쓸 수 있을 때만)
+		self._T.keyH = _InputService:ConnectEvent(KeyDownEvent, function(e)
+			if not isvalid(self.root) or not self.root.Enable then return end
+			local m = self:Mgr()
+			if m == nil then return end
+			if e.key == KeyboardKey.F and isvalid(self.btnLevel) and self.btnLevel.Enable then
+				m:RequestShopLevelUp()
+				log("[VRF] shop hotkey F levelup")
+			elseif e.key == KeyboardKey.D and isvalid(self.btnReroll) and self.btnReroll.Enable then
+				m:RequestShopReroll()
+				log("[VRF] shop hotkey D reroll")
+			end
+		end)
 		log("[VRF] RunShopUILogic begin (client) atlas=" .. tostring(n))
 	end
 
@@ -84,6 +107,10 @@ script RunShopUILogic extends Logic
 			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
 		end
 		self._T.handlers = {}
+		if self._T.keyH ~= nil then
+			_InputService:DisconnectEvent(KeyDownEvent, self._T.keyH)
+			self._T.keyH = nil
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -138,7 +165,7 @@ script RunShopUILogic extends Logic
 		if c == nil or c == "" then return nil end
 		local f = {}
 		for x in string.gmatch(c .. "|", "([^|]*)|") do table.insert(f, x) end
-		return { kind = f[1] or "", ref = f[2] or "", tier = math.floor(tonumber(f[3]) or 1), cost = math.floor(tonumber(f[4]) or 0), icon = f[5] or "", value = tonumber(f[6]) or 0, target = math.floor(tonumber(f[7]) or 0), name = f[8] or "", desc = f[9] or "", art = f[10] or "", tags = f[11] or "" }
+		return { kind = f[1] or "", ref = f[2] or "", tier = math.floor(tonumber(f[3]) or 1), cost = math.floor(tonumber(f[4]) or 0), icon = f[5] or "", value = tonumber(f[6]) or 0, target = math.floor(tonumber(f[7]) or 0), name = f[8] or "", desc = f[9] or "", art = f[10] or "", tags = f[11] or "", jobName = f[12] or "", job = f[13] or "" }
 	end
 
 	@ExecSpace("ClientOnly")
@@ -171,6 +198,77 @@ script RunShopUILogic extends Logic
 			self._T.suppress[p.i] = true
 			self:ShowTip(p.i)
 		end
+		self:AnimNewGlow()
+		self:UpdateBuyAnim(m, delta)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBuyAnim(Component m, number delta)
+		-- 산 카드: 크기는 그대로, 위로 BuyRise px 올라가며 빠르게 사라진다. 끝나면 제자리로 되돌리고 그 칸을 새 값으로 다시 그린다.
+		for i = 1, 5 do
+			local a = self._T.buyAnim[i]
+			if a ~= nil then
+				a.t = a.t + delta
+				local p = math.max(0, math.min(1, a.t / self.BuyAnimDur))
+				local card = self:Card(i)
+				if isvalid(card) then
+					local rt = card.UITransformComponent
+					local cg = card.CanvasGroupComponent
+					rt.anchoredPosition = Vector2(a.base.x, a.base.y + self.BuyRise * (1 - (1 - p) ^ 2))
+					if cg ~= nil then cg.GroupAlpha = (1 - p) ^ 2 end
+					if p >= 1 then
+						rt.anchoredPosition = a.base
+						if cg ~= nil then cg.GroupAlpha = 1 end
+					end
+				end
+				if p >= 1 then
+					self._T.buyAnim[i] = nil
+					if m ~= nil then self:DrawCard(m, i) end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AnimNewGlow()
+		-- 아직 없는 스킬 카드: 흰 빛 점이 테두리를 따라 계속 돌고, 흰 테두리가 은은하게 맥동한다.
+		local t = _UtilLogic.ElapsedSeconds
+		local hw, hh = 158, 84
+		local per = 2 * (hw + hh) * 2
+		local function at(u)
+			u = u - math.floor(u)
+			local d = u * per
+			if d < 2 * hw then return Vector2(-hw + d, hh) end
+			d = d - 2 * hw
+			if d < 2 * hh then return Vector2(hw, hh - d) end
+			d = d - 2 * hh
+			if d < 2 * hw then return Vector2(hw - d, -hh) end
+			d = d - 2 * hw
+			return Vector2(-hw, -hh + d)
+		end
+		local halo = self.GlowHaloMin + (self.GlowHaloMax - self.GlowHaloMin) * (0.5 + 0.5 * math.sin(t * 3.2))
+		for i = 1, 5 do
+			if self._T.newCard[i] then
+				local g = self:Card(i):GetChildByName("New")
+				if isvalid(g) then
+					-- 2026-12-05 사용자 요청: 카드마다 빛 점 시작 위치가 달라 어지러움 → 모든 카드가 같은 위치·같은 박자로 돈다
+					local base = t / self.GlowLapSec
+					local h = g:GetChildByName("Halo")
+					if isvalid(h) then h.SpriteGUIRendererComponent.Color = Color(1, 1, 1, halo) end
+					for k = 1, 4 do
+						local d = g:GetChildByName("Dot" .. tostring(k))
+						if isvalid(d) then d.UITransformComponent.anchoredPosition = at(base - (k - 1) * self.GlowTrail) end
+					end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method Color JobColor(string job)
+		-- 직업 칩 글자 색: 카드 틀 색 계열(전사 빨강·마법사 파랑·궁수 초록·도적 보라·해적 금)의 밝은 색.
+		local map = { Hero = Color(1, 0.55, 0.5, 1), Bishop = Color(0.55, 0.8, 1, 1), Bowmaster = Color(0.6, 0.95, 0.5, 1), NightLord = Color(0.85, 0.65, 1, 1), Viper = Color(1, 0.85, 0.4, 1) }
+		return map[job] or Color(1, 1, 1, 1)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -285,12 +383,24 @@ script RunShopUILogic extends Logic
 		-- 카드 1장: 빈 칸이면 숨기고, 아니면 등급 색·그림 칸·배지·별·키워드·이름·가격.
 		local card = self:Card(i)
 		if not isvalid(card) then return end
+		-- 구매 연출 중인 칸은 연출이 끝난 뒤 다시 그린다
+		if self._T.buyAnim[i] ~= nil then return end
 		local c = self:Parse(m.ShopCards[tostring(i)] or "")
 		self._T.cardData[i] = c
 		local has = c ~= nil
 		local function child(n) return card:GetChildByName(n) end
 		for _, n in ipairs({ "Gold", "Grad", "Art", "Shade", "Badge", "Tags", "Band", "Line", "Name", "CIc", "Cost" }) do self:Show(child(n), has) end
 		self:Show(child("Stars"), has and c.kind == "skill")
+		-- 직업 칩(2026-12-05 사용자 요청): 스킬·능력치 카드 위 가운데, 어두운 알약 + 직업 색 글자 (설명 글자와 다른 모양)
+		local jobChip = child("Job")
+		local showJob = has and (c.jobName or "") ~= ""
+		self:Show(jobChip, showJob)
+		if showJob and isvalid(jobChip) then
+			self:SetText(jobChip.TextGUIRendererComponent, c.jobName)
+			jobChip.TextGUIRendererComponent.FontColor = self:JobColor(c.job)
+		end
+		self._T.newCard[i] = false
+		self:Show(child("New"), false)
 		if not has then
 			self:Show(child("Rim"), false)
 			card.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
@@ -337,6 +447,8 @@ script RunShopUILogic extends Logic
 			local n = owned % 3
 			local stars = child("Stars")
 			for k = 1, 3 do self:SetImg(stars:GetChildByName("S" .. tostring(k)), (k <= n) and self.StarFull or self.StarEmpty) end
+			self._T.newCard[i] = owned == 0
+			self:Show(child("New"), owned == 0)
 		end
 		self:Show(child("Rim"), can and self._T.hover[i] == true)
 	end
@@ -361,6 +473,11 @@ script RunShopUILogic extends Logic
 		local m = self:Mgr()
 		local card = self:Card(i)
 		if m == nil or self._T.cardData[i] == nil or not isvalid(card) or not card.ButtonComponent.Enable then return end
+		if self._T.buyAnim[i] ~= nil then return end
+		local pos = card.UITransformComponent.anchoredPosition
+		self._T.buyAnim[i] = { t = 0, base = Vector2(pos.x, pos.y) }
+		self:Show(card:GetChildByName("Rim"), false)
+		card.ButtonComponent.Enable = false
 		if self.BuySoundRUID ~= "" then _SoundService:PlaySound(self.BuySoundRUID, self.BuyVolume) end
 		log("[VRF] shop buy sound card=" .. tostring(i))
 		_TooltipLogic:Hide()

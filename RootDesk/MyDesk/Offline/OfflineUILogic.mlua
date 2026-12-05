@@ -4,7 +4,7 @@ script OfflineUILogic extends Logic
 	-- 방치 보상 화면 (ui/OfflineUI, 그룹 정렬 26) + 로비 왼쪽 위 상자 버튼 (ui/LobbyUI Root/BtnOffline).
 	-- 서버 PlayerOffline의 Sync 값을 읽어 표시만 한다. 받기는 PlayerOffline:RequestClaim() 요청 → OfflineSeq 변화로 결과 처리.
 	-- 화면 글자는 아이콘+수량+시간뿐이고 설명은 _TooltipLogic 툴팁으로 보여 준다.
-	-- 자동 팝업: 접속 후 로비에 처음 들어왔을 때 1회만, 최고 층 1 이상이고 AutoPopupSec 이상 쌓였으면 (레벨업 연출이 닫힌 뒤).
+	-- 자동 팝업은 끔(사용자 확정 2026-12-05). 대신 보상이 가득 차면 로비 왼쪽 버튼이 강조된다(파르미가 말하는 동작 + 맥동 + 빨간 점).
 
 	-- OfflineUI 바인딩
 	property Entity root = "5cb77423-bd44-4e27-bb80-3ae59d920bf6"
@@ -16,6 +16,8 @@ script OfflineUILogic extends Logic
 	property ButtonComponent btnClaim = "4bd622cd-e930-44ff-8eb2-07b2593dca53"
 	property ButtonComponent btnClose = "68ae1091-f16b-4d36-b3d3-6944f7b69958"
 	property TextGUIRendererComponent noticeText = "9086e88d-8a1b-4da5-b068-59810c00aafc"
+	-- 제목 옆 파견 층수 (현재 스테이지 = 층)
+	property TextGUIRendererComponent floorText = "bbd5e0d3-b519-40ed-bbeb-c9c36433e232"
 	-- LobbyUI 바인딩 (상자 버튼, 층·지역 선택 창이 열리면 버튼을 숨긴다)
 	property ButtonComponent btnOffline = "adfa29a7-861a-44d2-8c20-b45a69a9aa22"
 	property Entity lobbyStage = "7349262b-7dfe-4296-87a2-479c8c772bdf"
@@ -28,17 +30,23 @@ script OfflineUILogic extends Logic
 	property string BookMIcon = "452037cbd8f04bdf810657263aff002b"
 	property string BookLIcon = "67933b35ef074d58893c1710edeed7f6"
 	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
-	-- 상자 열림 10프레임 (output/animations/chest_open_glow/runtime_manifest.json)
-	property string ChestFrames = "35d6753b40ab48bf93f7c734b4634de3,edc2129dec8e40d4b66b01f229e7e8ea,3dbb94192dea4a19b2ea60800e1a47a9,ef1f24aad19d464587f3c4539b825adf,c1f89dc6e6414f328aad16ab91127148,5849943f535d4433b0feceec2aec0b8d,f84d9d094a54405586250dd1131b9d35,d937666f27e54dbdbf9b6bdcb881245c,bdea221cd6a14c4780391ae85c2b3af1,09f299e5e7c54fd1adcd1925bde00a7a"
-	property string ChestFrameMs = "100,80,60,60,90,110,130,130,150,290"
-	-- 닫힌 상자 여백 자른 그림 (chest_open_01의 (52,94)~(136,178) 84px 영역, output/ui/offline/chest_closed_crop.png)
-	property string ChestIdleRUID = "69df9102d27a495bbd4a003f9668bf3f"
-	-- 팝업 상자 칸 크기·위치, 자른 영역 크기(원본 픽셀)와 192 캔버스 중심 - 자른 영역 중심 (원본 픽셀, UI 위쪽 +)
-	property number ChestBox = 160
+	-- 상자 = 원본 NPC 파르미(npc/1013304, 상자 옆 보라 새). 모든 프레임이 100×60 같은 캔버스라 그림만 바꿔 끼운다.
+	-- 대기(팝업): blink 애니메이션 클립 / 받기: say 4프레임 2번 → stand / 로비 버튼: 평소 stand, 가득 차면 say 클립
+	property string ChestFrames = "135c22476fd5481a8d4a943abb702d4d,e4e6f0330ded46cfa9a8694c6006defb,de30c19328204ae381ad3283ffca2177,4ada414632454bfe877590133742ea84,135c22476fd5481a8d4a943abb702d4d,e4e6f0330ded46cfa9a8694c6006defb,de30c19328204ae381ad3283ffca2177,4ada414632454bfe877590133742ea84,c4aaa09c49c445baaf71226d3c4fc662"
+	property string ChestFrameMs = "130,130,130,130,130,130,130,130,300"
+	property string ChestIdleRUID = "9ef9a3e1a6cc4a5a8227d22dce265b97"
+	property string ChestStandRUID = "c4aaa09c49c445baaf71226d3c4fc662"
+	property string ChestFullRUID = "7b1459bc93a449538cf084d0c0aa7b54"
+	-- 팝업 그림 폭(높이 = 폭×0.6)·위치. 그림 내용 중심이 캔버스 중심보다 왼쪽 5%·아래 10%라 그만큼 보정해 가운데 맞춘다.
+	property number ChestWidth = 300
 	property Vector2 ChestPos = Vector2(0, 160)
-	property number ChestCropPx = 84
-	property number ChestCanvasPx = 192
-	property Vector2 ChestCanvasOffset = Vector2(2, 40)
+	property Vector2 ChestContentShift = Vector2(0.05, 0.1)
+	-- 로비 버튼 그림 폭과 가득 찼을 때 맥동(배율 폭, 주기 초)
+	property number ButtonIconWidth = 128
+	property Vector2 ButtonIconPos = Vector2(0, 10)
+	property Vector2 ButtonDotOffset = Vector2(0.34, 0.12)
+	property number FullPulseScale = 0.08
+	property number FullPulsePeriod = 1.1
 	-- 보상 등장 연출: 상자가 열리기 시작한 뒤 RevealStart초부터 RevealGap 간격으로 한 칸씩 상자에서 튀어나와 자리로 날아간다
 	property number RevealStart = 0.35
 	property number RevealGap = 0.2
@@ -227,23 +235,27 @@ script OfflineUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SetChestIdle()
-		-- 대기: 여백을 자른 닫힌 상자를 칸 크기 그대로 표시.
+		-- 대기: 파르미 깜빡임 클립(반복)을 내용 중심 보정해 표시.
 		if not isvalid(self.chest) then return end
 		self.chest.ImageRUID = DataRef(self.ChestIdleRUID)
+		self:PlaceChest()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlaceChest()
+		-- 100×60 캔버스 비율 그대로, 그림 내용이 ChestPos 가운데 오게 놓는다.
+		local w = self.ChestWidth
+		local h = w * 0.6
 		local tr = self.chest.Entity.UITransformComponent
-		tr.RectSize = Vector2(self.ChestBox, self.ChestBox)
-		tr.anchoredPosition = self.ChestPos
+		tr.RectSize = Vector2(w, h)
+		tr.anchoredPosition = self.ChestPos + Vector2(self.ChestContentShift.x * w, self.ChestContentShift.y * h)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void SetChestAnim()
 		-- 열림 연출: 192 캔버스 프레임을 닫힌 상자와 같은 배율·위치로 맞춘다 (상자가 튀지 않게).
 		if not isvalid(self.chest) or #self._T.frames == 0 then return end
-		local k = self.ChestBox / self.ChestCropPx
-		local size = self.ChestCanvasPx * k
-		local tr = self.chest.Entity.UITransformComponent
-		tr.RectSize = Vector2(size, size)
-		tr.anchoredPosition = self.ChestPos + self.ChestCanvasOffset * k
+		self:PlaceChest()
 		self.chest.ImageRUID = DataRef(self._T.frames[1])
 	end
 
@@ -302,7 +314,7 @@ script OfflineUILogic extends Logic
 			return
 		end
 		local texts = {
-			short = "아직 받을 보상이 없습니다",
+			short = "1분 이상 쌓이면 받을 수 있습니다",
 			notready = "불러오는 중입니다",
 			lobby = "로비에서만 받을 수 있습니다",
 			locked = "1층 클리어 시 열립니다",
@@ -365,6 +377,9 @@ script OfflineUILogic extends Logic
 			if full then self.gaugeFill.SpriteGUIRendererComponent.Color = self.GaugeFullColor else self.gaugeFill.SpriteGUIRendererComponent.Color = self.GaugeColor end
 		end
 		if isvalid(self.timeText) then self.timeText.Text = self:Hm(sec) .. " / " .. self:Hm(maxSec) end
+		if isvalid(self.floorText) then
+			if comp.OfflineFloor >= 1 then self.floorText.Text = tostring(comp.OfflineFloor) .. "층" else self.floorText.Text = "" end
+		end
 		local n = self:Nums(comp.OfflinePreview)
 		self:ShowRewards(n[1] or 0, n[2] or 0, n[3] or 0, n[4] or 0, n[5] or 0)
 		local canClaim = comp.OfflineLoaded and comp.OfflineFloor >= 1 and sec >= math.floor(self:Cfg("MinClaimSec", 60)) and not self._T.waiting
@@ -537,15 +552,29 @@ script OfflineUILogic extends Logic
 			if locked then t.TextGUIRendererComponent.Text = "" else t.TextGUIRendererComponent.Text = self:Hm(sec) end
 		end
 		local icon = e:GetChildByName("Icon")
+		local hot = (not locked) and full
+		self._T.btnHot = hot
 		if isvalid(icon) then
 			local c = 1
 			if locked then c = 0.55 end
 			icon.SpriteGUIRendererComponent.Color = Color(c, c, c, 1)
+			if hot then icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self.ChestFullRUID) else icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self.ChestStandRUID) end
+			local w = self.ButtonIconWidth
+			icon.UITransformComponent.RectSize = Vector2(w, w * 0.6)
+			icon.UITransformComponent.anchoredPosition = self.ButtonIconPos + Vector2(self.ChestContentShift.x * w, self.ChestContentShift.y * w * 0.6)
+			icon.UITransformComponent.UIScale = Vector3(1, 1, 1)
 		end
+		-- 빨간 점은 가득 찼을 때만
 		local dot = e:GetChildByName("Dot")
 		if isvalid(dot) then
-			local on = (not locked) and (sec >= 3600 or full)
-			if dot.Enable ~= on then dot:SetEnable(on) end
+			if dot.Enable ~= hot then dot:SetEnable(hot) end
+			-- 점은 아이콘(상자) 오른쪽 위 모서리에 붙인다
+			local w = self.ButtonIconWidth
+			-- Dot 은 버튼 오른쪽 위(앵커·피벗 1,1) 기준이라 버튼 중심 좌표에서 반 크기를 빼고 점 반 크기를 더한다
+			local bs = e.UITransformComponent.RectSize
+			local ds = dot.UITransformComponent.RectSize
+			local c = self.ButtonIconPos + self.ButtonDotOffset * w
+			dot.UITransformComponent.anchoredPosition = Vector2(c.x - bs.x * 0.5 + ds.x * 0.5, c.y - bs.y * 0.5 + ds.y * 0.5)
 		end
 		log("[VRF] offline lobby button locked=" .. tostring(locked) .. " sec=" .. tostring(sec) .. " full=" .. tostring(full))
 	end
@@ -574,7 +603,7 @@ script OfflineUILogic extends Logic
 	method void ShowLockTip()
 		-- 잠금 툴팁.
 		if not isvalid(self.btnOffline) then return end
-		_TooltipLogic:ShowText(self.btnOffline.Entity, "방치 보상", "1층 클리어 시 열림")
+		_TooltipLogic:ShowText(self.btnOffline.Entity, "파견 보상", "1층 클리어 시 열림")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -584,8 +613,8 @@ script OfflineUILogic extends Logic
 		if comp == nil then return end
 		local r = self:Nums(comp.OfflineRate)
 		local hours = math.floor(math.max(1, comp.OfflineMaxSec) / 3600)
-		local body = "최고 " .. tostring(comp.OfflineFloor) .. "층 기준 · 최대 " .. tostring(hours) .. "시간\n시간당 금색 메소 " .. self:Comma(r[1] or 0) .. "\n시간당 경험치 " .. self:Comma(r[2] or 0) .. "\n1시간마다 다이아 " .. tostring(r[3] or 0)
-		_TooltipLogic:ShowText(target, "방치 보상", body)
+		local body = "현재 " .. tostring(comp.OfflineFloor) .. "층 기준 · 1분마다 쌓임 · 최대 " .. tostring(hours) .. "시간\n시간당 금색 메소 " .. self:Comma(r[1] or 0) .. "\n시간당 경험치 " .. self:Comma(r[2] or 0) .. "\n1시간마다 다이아 " .. tostring(r[3] or 0)
+		_TooltipLogic:ShowText(target, "파견 보상", body)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -604,7 +633,7 @@ script OfflineUILogic extends Logic
 			local names = { BookS = "경험의 서", BookM = "경험의 서", BookL = "경험의 서" }
 			local per = { BookS = self:Cfg("BookExpS", 100), BookM = self:Cfg("BookExpM", 500), BookL = self:Cfg("BookExpL", 2000) }
 			title = names[key]
-			body = "캐릭터 경험치 +" .. self:Comma(per[key]) .. " (권당)\n방치 경험치 시간당 " .. self:Comma(r[2] or 0)
+			body = "캐릭터 경험치 +" .. self:Comma(per[key]) .. " (권당)\n파견 경험치 시간당 " .. self:Comma(r[2] or 0)
 		end
 		_TooltipLogic:ShowText(cell, title, body)
 	end
@@ -639,6 +668,13 @@ script OfflineUILogic extends Logic
 			if self._T.noticeT > 0 then
 				self._T.noticeT = self._T.noticeT - delta
 				if self._T.noticeT <= 0 and isvalid(self.noticeText) then self.noticeText.Entity:SetEnable(false) end
+			end
+		end
+		if inLobby and self._T.btnHot and isvalid(self.btnOffline) then
+			local icon = self.btnOffline.Entity:GetChildByName("Icon")
+			if isvalid(icon) then
+				local k = 1 + self.FullPulseScale * (0.5 + 0.5 * math.sin(_UtilLogic.ElapsedSeconds * 6.283 / self.FullPulsePeriod))
+				icon.UITransformComponent.UIScale = Vector3(k, k, 1)
 			end
 		end
 		if inLobby then
@@ -692,7 +728,7 @@ script OfflineUILogic extends Logic
 		local need = math.floor(self:Cfg("AutoPopupSec", 600))
 		local open = comp.OfflineFloor >= 1 and comp.OfflineSec >= need
 		log("[VRF] offline auto popup check floor=" .. tostring(comp.OfflineFloor) .. " sec=" .. tostring(comp.OfflineSec) .. " need=" .. tostring(need) .. " open=" .. tostring(open))
-		if open then self:Open() end
+		-- 자동으로 열지 않는다 (로비 버튼 강조로 대신)
 	end
 
 end
