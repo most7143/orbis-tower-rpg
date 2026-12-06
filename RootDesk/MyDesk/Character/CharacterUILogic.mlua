@@ -6,6 +6,8 @@ script CharacterUILogic extends Logic
 	-- 편성 변경: 편성 칸을 누르면 그 칸이 선택되고 나머지 두 칸 오른쪽 위에 누르기 표시가 깜박인다 → 그 칸을 누르면 두 칸이 자리를 바꾼다.
 	-- 목록에서 편성 밖(해금된) 직업을 누르면 세 칸 모두에 같은 표시 → 누른 칸의 직업과 교체. 칸끼리 자리 바꾸기는 칸 안에서만 한다.
 	-- 계산은 PlayerRoster의 실행 공간 지정 없는 함수(CharStat·PlanBooksFor·CapLevel 등)를 그대로 쓰고, 변경은 Request* 서버 요청으로만 한다.
+	-- 배치 순서 숫자 그림 (원본 UIWindow7 pvp_eff resultNum 1~5, output/ui/order_badge). 바탕 차콜 원 = b2a55b4d…
+	property string OrderDigitRUIDs = "1=c36f1dc56c3b4a12b5c19f5255d3cf51,2=d1b822f96f294fd2acf439ccfe3f6244,3=0a96b5b3a1fe422cac5d79089dc177b5,4=7bfdc6b7457c465e9dd80f5e906c5ec3,5=a211437988264153a60ed36e97e360af"
 	property string RootPath = "/ui/CharacterUI/Root"
 	property string LobbyMapName = "Lobby"
 	property integer MaxJobCards = 5
@@ -21,9 +23,9 @@ script CharacterUILogic extends Logic
 	-- 미리보기에서 두손 무기 대기 자세(stand2)를 쓰는 직업 (쉼표 구분)
 	property string PreviewStand2Jobs = "Hero"
 	property string HintIdle = ""
-	-- 누르기 표시: 두 이미지(눌림·안 눌림)를 HintFlipTime초마다 번갈아 보여 준다
-	property string HintPressedRUID = "79819392249746f88952f3b2321f2f17"
-	property string HintIdleRUID = "3930c5d2e85b4bff8467aada64fda7f5"
+	-- 교환 가능 표시: 카드 바탕(Card_Slot_02) 파란 테두리 모양 그대로 초록으로 바꾼 그림, 알파 깜박임(UiPulse) (2026-12-06)
+	property string HintPressedRUID = "dda79fa5b9754a6bb0605b2a80ce88e4"
+	property string HintIdleRUID = "dda79fa5b9754a6bb0605b2a80ce88e4"
 	property number HintFlipTime = 0.5
 	-- 스킬 칸 배경: 해금 = 키트 slot_normal, 미해금 = 키트 slot_disabled (3-D 키트 교체)
 	property string SkillCellRUID = "530fe3f3426d4dac956ce77e4a3fa17f"
@@ -40,6 +42,11 @@ script CharacterUILogic extends Logic
 	property string AccSlotLabelRUIDs = "Ring=972bd85aeea94d09a66bd5865064d57c,Pendant=4bdcd7d3ac524b25a3ef6b68c0284faf,Earring=abebacec24be42e9be72c9a5caf64770"
 	property string ChaosIconRUID = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
 	property integer AccPerPage = 21
+	-- 2026-12-06 배치 탭 무대: 원본 캐릭터 선택창(Login.img/CharSelect) 발밑 빛기둥 effect/1 0~8 (150ms)
+	property string BurstRUIDs = "fcaaab3f7a5b48e8acdeca7e5ec55262,5add93fc2dce405ab598c3a1873633e1,094f7e6a31e842ffbb1c84da33f96c82,9eb58cc471274f50b5e58bd807d5d72b,388cc57abda8489c9c5cfc33523bc4a7,07b2eff670e04ff4a21df3576975ba8c,1ffab3cea37640fa888cf1eb375e2e0e,de37f036ed56430ab4cfddcc3bbc895e,c82a53c6629c40aea7e4d3ab97a22744"
+	property number BurstFrameTime = 0.15
+	property Color TagNameColor = Color(0.14, 0.17, 0.21, 1)
+	property Color TagSubColor = Color(0.36, 0.40, 0.46, 1)
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -83,6 +90,9 @@ script CharacterUILogic extends Logic
 		self._T.hintPhase = false
 		self._T.hintClock = 0
 		self._T.slotKey = {}
+		self._T.slotPose = {}
+		self._T.burstT = 0
+		self._T.burstF = 0
 		for k = 1, 3 do
 			local slot = k
 			local b = self:E("Party/Slot" .. tostring(k))
@@ -178,6 +188,7 @@ script CharacterUILogic extends Logic
 			return
 		end
 		self:TickHints(delta)
+		self:TickBurst(delta)
 		if self._T.msgUntil ~= nil and self._T.clock >= self._T.msgUntil then
 			self._T.msgUntil = nil
 			self:SetText("Detail/Msg", "", nil)
@@ -213,6 +224,33 @@ script CharacterUILogic extends Logic
 			if isvalid(bg) then
 				if _UILogic:GetSiblingIndex(bg.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(bg.UITransformComponent, 0) end
 				count = count + 1
+			end
+		end
+		-- 정보·스킬·장신구 바탕 카드(CardL·CardR)는 글자·그림 뒤에 둔다 (직렬화 순서상 위에 그려져 내용을 흐리게 덮던 문제).
+		for i, n in ipairs({ "Detail/CardL", "Detail/CardR" }) do
+			local card = self:E(n)
+			if isvalid(card) and _UILogic:GetSiblingIndex(card.UITransformComponent) ~= i - 1 then _UILogic:SetSiblingIndex(card.UITransformComponent, i - 1) end
+		end
+		-- 정보 탭 발밑 그림자는 아바타 뒤에.
+		local infoShadow = self:E("Detail/AvatarBg/Shadow")
+		if isvalid(infoShadow) and _UILogic:GetSiblingIndex(infoShadow.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(infoShadow.UITransformComponent, 0) end
+		-- 배치 탭의 편성 칸(Party)은 본문 판(Detail) 위에 그린다.
+		local detail = self:E("Detail")
+		local party = self:E("Party")
+		if isvalid(detail) and isvalid(party) then
+			local di = _UILogic:GetSiblingIndex(detail.UITransformComponent)
+			if _UILogic:GetSiblingIndex(party.UITransformComponent) < di then _UILogic:SetSiblingIndex(party.UITransformComponent, di) end
+		end
+		-- 배치 카드 안: 아바타 칸 → 발밑 그림자 → 빛기둥 → 실루엣 → 아바타 → 선택·교환 테두리 → 번호·글자 순.
+		-- 목록 순서대로 하나씩 맨 뒤(마지막 형제)로 보내면, 목록에 없는 자식과 관계없이 이 순서가 된다.
+		for k = 1, 3 do
+			local slot = self:E("Party/Slot" .. tostring(k))
+			if isvalid(slot) then
+				local last = #slot.Children - 1
+				for _, n in ipairs({ "DisplayBg", "Shadow", "Burst", "Empty", "Avatar", "Sel", "SwapHint", "Num", "Name", "Sub" }) do
+					local c = self:E("Party/Slot" .. tostring(k) .. "/" .. n)
+					if isvalid(c) then _UILogic:SetSiblingIndex(c.UITransformComponent, last) end
+				end
 			end
 		end
 		if self._T.displayBgCount ~= count then
@@ -542,7 +580,12 @@ script CharacterUILogic extends Logic
 						if party[k] == j.id then slot = k end
 					end
 					self:SetShown(cardRel .. "/PartyMark", slot > 0)
-					if slot > 0 then self:SetText(cardRel .. "/PartyMark/Num", tostring(slot), nil) end
+					if slot > 0 then
+						-- 배치 순서 = 차콜 원 + 원본 숫자 그림(UIWindow7 pvp_eff resultNum), 배치 카드와 같은 배지
+						local dg = self:E(cardRel .. "/PartyMark/Digit")
+						local ruid = string.match("," .. self.OrderDigitRUIDs .. ",", "," .. tostring(slot) .. "=([%w]+),") or ""
+						if isvalid(dg) and ruid ~= "" then _IconLogic:Set(dg, ruid) end
+					end
 					if prefix == "List" then
 						local selId = self._T.sel
 						if self._T.page == "place" then selId = self._T.placeJob end
@@ -709,28 +752,35 @@ script CharacterUILogic extends Logic
 		if not isvalid(slot) then return end
 		local j = self:JobById(job)
 		local av = self:E(rel .. "/Avatar")
+		local active = self._T.partySel == k and j ~= nil
+		self:SetShown(rel .. "/Empty", j == nil)
+		self:SetShown(rel .. "/Shadow", j ~= nil) -- 발밑 그림자는 캐릭터가 있을 때만
+		self:SetBurst(k, false) -- 2026-12-06: 칸을 눌렀을 때 빛기둥 연출 없앰 (사용자 요청)
 		if j == nil then
 			self:SetTierBadge(rel .. "/TierBadge", 1, false)
-			self:SetText(rel .. "/Name", "비어 있음", self.SubColor)
+			self:SetText(rel .. "/Name", "비어 있음", self.TagSubColor)
 			self:SetText(rel .. "/Sub", "", nil)
 			if isvalid(av) and av.Enable then av:SetEnable(false) end
 		else
 			local c = self:CharOf(chars, job)
 			local tier = c.tier
 			self:SetTierBadge(rel .. "/TierBadge", tier, false)
-			self:SetText(rel .. "/Name", self:PlainName(roster:TierName(job, tier)), self.TextColor)
-			self:SetText(rel .. "/Sub", "Lv." .. tostring(c.level), self.SubColor)
+			self:SetText(rel .. "/Name", self:PlainName(roster:TierName(job, tier)), self.TagNameColor)
+			self:SetText(rel .. "/Sub", "Lv." .. tostring(c.level), self.TagSubColor)
 			if isvalid(av) then
 				if not av.Enable then av:SetEnable(true) end
 				self:ShowSlotAvatar(roster, av, k, job, tier)
+				self:SetSlotPose(roster, av, k, job, active)
 			end
 		end
-		_UIButtonLogic:SetSelected(slot, self._T.partySel == k)
-		self:Pulse(rel .. "/Sel", self._T.partySel == k)
+		_UIButtonLogic:SetSelected(slot, false) -- 선택 표시는 Sel 테두리·걷기·빛으로만 (카드 바탕 그림은 바꾸지 않음)
+		self:SetShown(rel .. "/Sel", false) -- 파란 테두리는 카드 바탕 호버 그림(Card_Slot_02)이 맡는다
 		self:SetButton(rel, not busy)
-		local hint = (self._T.partySel > 0 and self._T.partySel ~= k) or self._T.placeJob ~= ""
-		self:SetHint(k, hint and not busy)
+		-- 옮길 수 있는 칸: 고른 칸을 뺀 나머지 칸(자리 바꾸기) 또는 목록에서 직업을 골랐을 때 세 칸 모두 → 카드 테두리 모양 초록 테두리 깜박임
+		local movable = (self._T.partySel > 0 and self._T.partySel ~= k) or self._T.placeJob ~= ""
+		self:SetHint(k, movable and not busy)
 	end
+
 
 	@ExecSpace("ClientOnly")
 	method void SetHint(integer k, boolean on)
@@ -739,7 +789,7 @@ script CharacterUILogic extends Logic
 		if not isvalid(e) then return end
 		self._T.hintOn[k] = on
 		if on then self:ApplyHintImage(e) end
-		if e.Enable ~= on then e:SetEnable(on) end
+		self:Pulse("Party/Slot" .. tostring(k) .. "/SwapHint", on) -- 옮길 수 있는 칸 테두리 깜박임
 	end
 
 	@ExecSpace("ClientOnly")
@@ -779,12 +829,73 @@ script CharacterUILogic extends Logic
 			cm:SetEquip(roster:OutfitCategory(slotName), set[slotName] or "")
 		end
 		cm:SetEquip(MapleAvatarItemCategory.SubWeapon, "")
-		local stand = "stand1"
+		roster:ApplySkin(cm)
+		self._T.slotPose[k] = nil
+		log("[VRF] charui slot" .. tostring(k) .. " avatar job=" .. job .. " tier=" .. tostring(tier))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetSlotPose(any roster, Entity av, integer k, string job, boolean active)
+		-- 편성 칸 자세: 모두 대기 자세 (선택 표시는 빛·테두리로만). 같은 자세면 다시 보내지 않는다.
+		-- 두손 무기 직업은 stand2·walk2, 나머지는 stand1·walk1
+		local two = false
 		for _, sj in ipairs(roster:Split(self.PreviewStand2Jobs, ",")) do
-			if sj == job then stand = "stand2" end
+			if sj == job then two = true end
 		end
-		av:SendEvent(BodyActionTypeChangeEvent(true, stand))
-		log("[VRF] charui slot" .. tostring(k) .. " avatar job=" .. job .. " tier=" .. tostring(tier) .. " stand=" .. stand)
+		local pose = two and "stand2" or "stand1"
+		if self._T.slotPose[k] == pose then return end
+		self._T.slotPose[k] = pose
+		av:SendEvent(BodyActionTypeChangeEvent(true, pose))
+		log("[VRF] charui slot" .. tostring(k) .. " pose=" .. pose)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBurst(integer k, boolean on)
+		-- 선택된 칸 발밑 빛기둥 켜기/끄기. 새로 켜질 때는 첫 프레임부터.
+		local e = self:E("Party/Slot" .. tostring(k) .. "/Burst")
+		if not isvalid(e) then return end
+		if on and not e.Enable then
+			self._T.burstF = 0
+			self._T.burstT = 0
+			self:ApplyBurstFrame(e)
+		end
+		if e.Enable ~= on then e:SetEnable(on) end
+		-- 켠 뒤에 아바타 바로 뒤로 보낸다 (꺼진 상태에서는 순서 지정이 반영되지 않음).
+		if on then
+			local av = self:E("Party/Slot" .. tostring(k) .. "/Avatar")
+			if isvalid(av) then
+				local ai = _UILogic:GetSiblingIndex(av.UITransformComponent)
+				local bi = _UILogic:GetSiblingIndex(e.UITransformComponent)
+				if bi > ai then _UILogic:SetSiblingIndex(e.UITransformComponent, ai) end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyBurstFrame(Entity e)
+		-- 지금 프레임 번호의 빛기둥 그림을 넣는다.
+		if self._T.burstList == nil then self._T.burstList = {} end
+		if #self._T.burstList == 0 then
+			for id in string.gmatch(self.BurstRUIDs, "[^,]+") do table.insert(self._T.burstList, id) end
+		end
+		local n = #self._T.burstList
+		if n == 0 then return end
+		local id = self._T.burstList[(self._T.burstF % n) + 1]
+		local r = e.SpriteGUIRendererComponent
+		if r.ImageRUID.DataId ~= id then r.ImageRUID = DataRef(id) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickBurst(number delta)
+		-- 켜진 빛기둥을 BurstFrameTime 마다 다음 프레임으로 (9장 반복).
+		if self._T.partySel == nil or self._T.partySel <= 0 then return end
+		self._T.burstT = (self._T.burstT or 0) + delta
+		if self._T.burstT < self.BurstFrameTime then return end
+		self._T.burstT = self._T.burstT - self.BurstFrameTime
+		if self._T.burstT >= self.BurstFrameTime then self._T.burstT = 0 end
+		self._T.burstF = (self._T.burstF or 0) + 1
+		local e = self:E("Party/Slot" .. tostring(self._T.partySel) .. "/Burst")
+		if isvalid(e) and e.Enable then self:ApplyBurstFrame(e) end
 	end
 
 	-- ───────────────────────── 스킬 칸 ─────────────────────────
@@ -1443,12 +1554,16 @@ script CharacterUILogic extends Logic
 		local pg = self._T.page or "info"
 		local place, info, level, skill, acc = pg == "place", pg == "info", pg == "level", pg == "skill", pg == "acc"
 		self:SetShown("Party", place)
+		-- 꺼져 있을 때 정한 그리기 순서는 반영되지 않으므로, 배치 탭을 켤 때 다시 맞춘다.
+		if place then self:ArrangePartyDisplay() end
 		self:SetShown("PlaceList", false)
 		self:SetShown("List", true)
-		self:SetShown("Detail", not place)
+		-- 본문 판은 모든 탭에서 켠다 (배치 탭도 탭이 판에 붙어 보이게). 배치 탭에서는 판 안의 내용만 끈다.
+		self:SetShown("Detail", true)
+		self:SetShown("Detail/Msg", not place)
 		self:SetShown("Detail/CardL", info or skill or acc)
 		self:SetShown("Detail/CardR", info or skill or acc)
-		for _, r in ipairs({ "AvatarBg", "TierName", "LevelText", "ExpBg", "ExpFill", "ExpText", "Book1", "BtnLv1", "NeedText", "PromoteTitle", "PromoteInfo", "PInfo" }) do
+		for _, r in ipairs({ "CardL/InfoCard", "AvatarBg", "TierName", "LevelText", "ExpBg", "ExpFill", "ExpText", "Book1", "BtnLv1", "NeedText", "PromoteTitle", "PromoteInfo", "PInfo" }) do
 			self:SetShown("Detail/" .. r, info and (r ~= "ExpFill" or self._T.expFillOn ~= false))
 		end
 		if not info then self:SetShown("Detail/BtnUnlock", false) end
