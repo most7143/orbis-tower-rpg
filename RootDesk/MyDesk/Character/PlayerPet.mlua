@@ -368,7 +368,8 @@ script PlayerPet extends Component
 			self.PetLoaded = false
 			return
 		end
-		if not self._T.gift then
+		-- 처음 뽑기권은 펫 해금(층수) 뒤에 준다 (해금 전이면 CheckPetRewards에서 열릴 때 지급)
+		if not self._T.gift and _UnlockRules:IsOpen(self.Entity, "Pet") then
 			self._T.tickets = self._T.tickets + math.floor(self:Cfg("StartTickets", 10))
 			self._T.gift = true
 			needSave = true
@@ -551,7 +552,7 @@ script PlayerPet extends Component
 	method void RequestPetDraw(integer n)
 		-- 클라이언트 요청: 펫 뽑기 1회·10회 (로비 전용, 뽑기권 n장).
 		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
-		-- 계정 레벨 해금(UnlockTable Pet) 전에는 뽑기·뽑기권 구매·장착을 막는다.
+		-- 층수 해금(UnlockTable Pet) 전에는 뽑기·뽑기권 구매·장착을 막는다.
 		if not _UnlockRules:IsOpen(self.Entity, "Pet") then self:Reply("err_locked", "draw:" .. tostring(n)) return end
 		self:DoDraw(n)
 	end
@@ -678,6 +679,14 @@ script PlayerPet extends Component
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng == nil then return end
 		local changed = false
+		-- 2026-12-06: 펫 뽑기권은 펫 해금(층수) 뒤부터. 해금 전에는 기록만 앞으로 옮겨 소급 지급하지 않는다.
+		local open = _UnlockRules:IsOpen(self.Entity, "Pet")
+		if open and not self._T.gift then
+			self._T.tickets = (self._T.tickets or 0) + math.floor(self:Cfg("StartTickets", 10))
+			self._T.gift = true
+			changed = true
+			log("[VRF] pet unlock gift tickets=" .. tostring(self._T.tickets))
+		end
 		if eng.Loaded then
 			local cleared = math.floor(eng.ClearedFloor or 0)
 			local bf = math.floor(self._T.bf or 0)
@@ -695,6 +704,7 @@ script PlayerPet extends Component
 					if f % every == 0 then n = n + per end
 				end
 				self._T.bf = cleared
+				if not open then n = 0 end
 				self._T.tickets = (self._T.tickets or 0) + n
 				changed = true
 				log("[VRF] pet ticket first clear floors " .. tostring(bf + 1) .. "-" .. tostring(cleared) .. " +" .. tostring(n))
@@ -709,6 +719,7 @@ script PlayerPet extends Component
 				local bits = self:ToInt(f[2])
 				if sec > 0 and (bits & bit) ~= 0 and not self._T.bs[sec] then
 					self._T.bs[sec] = true
+					if not open then per = 0 end
 					self._T.tickets = (self._T.tickets or 0) + per
 					changed = true
 					log("[VRF] pet ticket section s=" .. tostring(sec) .. " +" .. tostring(per))

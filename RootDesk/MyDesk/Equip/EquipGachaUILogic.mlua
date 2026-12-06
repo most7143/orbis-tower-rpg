@@ -16,6 +16,9 @@ script EquipGachaUILogic extends Logic
 	property Entity tab4 = "4ed6d6f2-410e-4c30-9236-ec7e521fbdd5"
 	property Entity skillPanel = "21b5d936-82bd-4225-8f01-50e56158e38d"
 	property string RootPath = "/ui/CharGachaUI/Root"
+	-- 위 탭 첫 칸 X와 칸 간격 (숨긴 탭을 빼고 붙여 놓을 때)
+	property number TabX0 = -776
+	property number TabGap = 320
 	property number RevealStart = 0.25
 	property number RevealInterval = 0.12
 	property number BusyTimeout = 5
@@ -129,19 +132,43 @@ script EquipGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SetTab(integer tab)
-		-- 탭 바꾸기 (연출 중에도 허용). 펫·유물은 계정 레벨 해금 전이면 잠금 글자만 툴팁으로.
+		-- 탭 바꾸기 (연출 중에도 허용). 펫·유물은 층수 해금 전이면 잠금 글자만 툴팁으로.
 		if self._T.tab == tab then return end
 		local lockId = ""
 		if tab == 2 then lockId = "Pet" elseif tab == 3 then lockId = "Relic" end
-		if lockId ~= "" and not _UnlockRules:IsOpenLocal(lockId) then
-			local t = self.tab2
-			if tab == 3 then t = self.tab3 end
-			_TooltipLogic:ShowText(t, _UnlockRules:Name(lockId), _UnlockRules:LockText(lockId))
-			return
-		end
+		if lockId ~= "" and not _UnlockRules:IsOpenLocal(lockId) then return end
 		self._T.tab = tab
 		self:ApplyTab()
 		log("[VRF] gacha tab=" .. tostring(tab))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyTabVisibility()
+		-- 2026-12-06: 해금 전 탭(펫·유물)은 아예 숨기고, 보이는 탭만 왼쪽부터 붙여 놓는다. 열리면 다시 보인다.
+		local tabs = { { self.tab1, "" }, { self.tab2, "Pet" }, { self.tab3, "Relic" }, { self.tab4, "" } }
+		local key = ""
+		for _, t in ipairs(tabs) do
+			local on = t[2] == "" or _UnlockRules:IsOpenLocal(t[2])
+			key = key .. (on and "1" or "0")
+		end
+		if self._T.tabVisKey == key then return end
+		self._T.tabVisKey = key
+		local k = 0
+		for i, t in ipairs(tabs) do
+			local e = t[1]
+			if isvalid(e) then
+				local on = string.sub(key, i, i) == "1"
+				if e.Enable ~= on then e:SetEnable(on) end
+				if on then
+					e.UITransformComponent.anchoredPosition = Vector2(self.TabX0 + k * self.TabGap, e.UITransformComponent.anchoredPosition.y)
+					k = k + 1
+				end
+			end
+		end
+		-- 지금 탭이 숨겨졌으면 첫 탭으로
+		local cur = self._T.tab or 1
+		if string.sub(key, cur, cur) == "0" and self._T.open then self:SetTab(1) end
+		log("[VRF] gacha tabs visible=" .. key)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -375,6 +402,7 @@ script EquipGachaUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
 		-- 서버 결과 처리, 차례 공개 진행, 다이아·보유 변화 시 다시 그리기.
+		self:ApplyTabVisibility()
 		if not self._T.open then return end
 		local gear = self:Gear()
 		if gear == nil then return end
