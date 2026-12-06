@@ -497,6 +497,11 @@ script PlayerRoster extends Component
 		return math.floor((r + expS - 1) // expS)
 	end
 
+	method integer LevelMesoFor(integer potions)
+		-- 레벨업 메소 비용 (2026-12-06): 필요한 성장의 비약 수 × LevelMesoPerPotion.
+		return math.max(0, potions) * math.floor(self:Cfg("LevelMesoPerPotion", 500))
+	end
+
 	method table PlanBooks(string jobId, integer targetLevel)
 		-- 현재 Sync 값(CharData, 보유 책)으로 PlanBooksFor를 계산한다.
 		local c = self:ParseCharData(self.CharData)[jobId]
@@ -880,13 +885,19 @@ script PlayerRoster extends Component
 		if need <= 0 or self.BookS < need then return self:Reply("err_books", "level:" .. jobId) end
 		local plan = self:PlanBooksFor(c.level, c.exp, c.tier, self.BookS, self.BookM, self.BookL, targetLevel)
 		if plan.s + plan.m + plan.l == 0 then return self:Reply("err_books", "level:" .. jobId) end
+		-- 2026-12-06: 레벨업 = 성장의 비약(예전 경험의 서 BookS) + 금색 메소
+		local meso = self:LevelMesoFor(need)
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		if gear == nil or not gear.GearLoaded or gear.GoldMeso < meso then return self:Reply("err_meso", "level:" .. jobId) end
+		if not gear:SpendGoldMeso(meso) then return self:Reply("err_meso", "level:" .. jobId) end
 		local before = c.level
 		self.BookS = self.BookS - plan.s
 		self.BookM = self.BookM - plan.m
 		self.BookL = self.BookL - plan.l
 		self:AddExp(jobId, plan.gain)
 		self:SaveRoster()
-		log("[VRF] roster books job=" .. jobId .. " used=" .. tostring(plan.s) .. "," .. tostring(plan.m) .. "," .. tostring(plan.l) .. " lv " .. tostring(before) .. "->" .. tostring(c.level) .. " exp=" .. tostring(c.exp))
+		log("[VRF] roster books job=" .. jobId .. " meso=" .. tostring(meso) .. " used=" .. tostring(plan.s) .. "," .. tostring(plan.m) .. "," .. tostring(plan.l) .. " lv " .. tostring(before) .. "->" .. tostring(c.level) .. " exp=" .. tostring(c.exp))
 		local target = math.min(targetLevel, self:CapLevel(c.tier))
 		return self:Reply("ok_level", "level:" .. jobId .. ":" .. tostring(before) .. ":" .. tostring(c.level) .. ":" .. tostring(target))
 	end

@@ -24,12 +24,16 @@ script OfflineUILogic extends Logic
 	property Entity lobbyRegion = "978f4f66-bf4a-48aa-bb6d-f9678a9d4bd3"
 
 	property string LobbyMapName = "Lobby"
-	-- 보상 칸 순서와 아이콘 (금색 메소 · 경험의 서 대·중·소 · 다이아)
+	-- 보상 칸 순서와 아이콘 (금색 메소 · 성장의 비약(예전 경험의 서, 대·중·소 칸 모두 비약 그림) · 다이아)
 	property string GoldIcon = "02a489cccff24a139a6c3582a5871f58"
-	property string BookSIcon = "36ba7694f9444257837ff68207fff885"
-	property string BookMIcon = "452037cbd8f04bdf810657263aff002b"
-	property string BookLIcon = "67933b35ef074d58893c1710edeed7f6"
+	property string BookSIcon = "77c887f29c5841e7a24f2b7d9b95769f"
+	-- 2026-12-06: BookM 칸 = 혼돈의 주문서 (원본 혼돈의 주문서 그림), BookL 칸은 쓰지 않음
+	property string BookMIcon = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
+	property string BookLIcon = "77c887f29c5841e7a24f2b7d9b95769f"
 	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
+	-- 게이지 위 4·8·12시간 보너스 상자 표시 (지역 별 보상 상자 그림: 채움 / 아직)
+	property string BonusChestOn = "7269636979ec41ebaf1828601e572c30"
+	property string BonusChestOff = "1cc85aefbfdb4f07b2b9d4da3e3a4fd2"
 	-- 상자 = 원본 NPC 파르미(npc/1013304, 상자 옆 보라 새). 모든 프레임이 100×60 같은 캔버스라 그림만 바꿔 끼운다.
 	-- 대기(팝업): blink 애니메이션 클립 / 받기: say 4프레임 2번 → stand / 로비 버튼: 평소 stand, 가득 차면 say 클립
 	property string ChestFrames = "135c22476fd5481a8d4a943abb702d4d,e4e6f0330ded46cfa9a8694c6006defb,de30c19328204ae381ad3283ffca2177,4ada414632454bfe877590133742ea84,135c22476fd5481a8d4a943abb702d4d,e4e6f0330ded46cfa9a8694c6006defb,de30c19328204ae381ad3283ffca2177,4ada414632454bfe877590133742ea84,c4aaa09c49c445baaf71226d3c4fc662"
@@ -98,6 +102,19 @@ script OfflineUILogic extends Logic
 			-- 잠긴 버튼은 클릭 대신 누름으로 툴팁을 띄운다
 			self:On(self.btnOffline.Entity, UITouchDownEvent, function() self:OnLobbyButtonDown() end)
 			_TooltipLogic:Register(self.btnOffline.Entity, function() self:OnLobbyButtonTip() end)
+		end
+		-- 혼돈의 주문서 칸 그림
+		local mCell = self:Cell("BookM")
+		if isvalid(mCell) and isvalid(mCell:GetChildByName("Icon")) then _IconLogic:Set(mCell:GetChildByName("Icon"), self.BookMIcon) end
+		-- 게이지 위 보너스 상자 3개 툴팁
+		for k = 1, 3 do
+			local kk = k
+			local ch = self:BonusChest(k)
+			if isvalid(ch) then
+				local show = function() self:ShowChestTip(kk) end
+				self:On(ch, UITouchDownEvent, show)
+				_TooltipLogic:Register(ch, show)
+			end
 		end
 		-- 보상 칸·진행 막대 툴팁
 		for _, key in ipairs({ "Gold", "BookL", "BookM", "BookS", "Dia" }) do
@@ -184,6 +201,39 @@ script OfflineUILogic extends Logic
 		-- 보상 칸 엔티티.
 		if not isvalid(self.rewards) then return nil end
 		return self.rewards:GetChildByName(key)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity BonusChest(integer k)
+		-- 게이지 위 보너스 상자 k번(4·8·12시간).
+		if not isvalid(self.gauge) then return nil end
+		return self.gauge:GetChildByName("Chest" .. tostring(k))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshBonusChests(integer sec)
+		-- 채운 시간만큼 상자를 밝은 그림으로, 아직이면 잠긴 그림으로.
+		local step = math.max(60, math.floor(self:Cfg("ChestHours", 4) * 3600))
+		for k = 1, 3 do
+			local ch = self:BonusChest(k)
+			if isvalid(ch) then
+				local on = sec >= step * k
+				if self._T["chestOn" .. tostring(k)] ~= on then
+					self._T["chestOn" .. tostring(k)] = on
+					_IconLogic:Set(ch, on and self.BonusChestOn or self.BonusChestOff)
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowChestTip(integer k)
+		-- 보너스 상자 툴팁: 필요한 시간과 내용.
+		local ch = self:BonusChest(k)
+		if not isvalid(ch) then return end
+		local h = math.floor(self:Cfg("ChestHours", 4) * k)
+		local body = "혼돈의 주문서 " .. tostring(math.floor(self:Cfg("ChestScroll", 1))) .. "장\n" .. tostring(math.floor(self:Cfg("ChestBonusHours", 1))) .. "시간치 금색 메소·성장의 비약 추가"
+		_TooltipLogic:ShowText(ch, tostring(h) .. "시간 보너스 상자", body)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -372,7 +422,7 @@ script OfflineUILogic extends Logic
 	method void ShowRewards(integer gold, integer s, integer m, integer l, integer dia)
 		-- 보상 칸 채우기: 0인 칸은 숨기고 보이는 칸을 가운데 정렬.
 		if not isvalid(self.rewards) then return end
-		local list = { { "Gold", gold }, { "BookL", l }, { "BookM", m }, { "BookS", s }, { "Dia", dia } }
+		local list = { { "Gold", gold }, { "BookS", s }, { "BookM", m }, { "Dia", dia }, { "BookL", 0 } }
 		local shown = {}
 		for _, it in ipairs(list) do
 			local cell = self:Cell(it[1])
@@ -413,6 +463,7 @@ script OfflineUILogic extends Logic
 		if isvalid(self.floorText) then
 			if comp.OfflineFloor >= 1 then self.floorText.Text = tostring(comp.OfflineFloor) .. "층" else self.floorText.Text = "" end
 		end
+		self:RefreshBonusChests(sec)
 		local n = self:Nums(comp.OfflinePreview)
 		self:ShowRewards(n[1] or 0, n[2] or 0, n[3] or 0, n[4] or 0, n[5] or 0)
 		local canClaim = comp.OfflineLoaded and comp.OfflineFloor >= 1 and sec >= math.floor(self:Cfg("MinClaimSec", 60)) and not self._T.waiting
@@ -440,7 +491,7 @@ script OfflineUILogic extends Logic
 	method void PrepareReveal(integer gold, integer s, integer m, integer l, integer dia)
 		-- 받은 보상 칸만 순서대로 기록하고, 처음에는 상자 위치에 작고 투명하게 숨겨 둔다.
 		self:ResetReveal()
-		local list = { { "Gold", gold }, { "BookL", l }, { "BookM", m }, { "BookS", s }, { "Dia", dia } }
+		local list = { { "Gold", gold }, { "BookS", s }, { "BookM", m }, { "Dia", dia }, { "BookL", 0 } }
 		local recs = {}
 		for _, it in ipairs(list) do
 			local cell = self:Cell(it[1])
@@ -646,7 +697,7 @@ script OfflineUILogic extends Logic
 		if comp == nil then return end
 		local r = self:Nums(comp.OfflineRate)
 		local hours = math.floor(math.max(1, comp.OfflineMaxSec) / 3600)
-		local body = "현재 " .. tostring(comp.OfflineFloor) .. "층 기준 · 1분마다 쌓임 · 최대 " .. tostring(hours) .. "시간\n시간당 금색 메소 " .. self:Comma(r[1] or 0) .. "\n시간당 경험치 " .. self:Comma(r[2] or 0) .. "\n1시간마다 다이아 " .. tostring(r[3] or 0)
+		local body = "현재 " .. tostring(comp.OfflineFloor) .. "층 기준 · 1분마다 쌓임 · 최대 " .. tostring(hours) .. "시간\n시간당 금색 메소 " .. self:Comma(r[1] or 0) .. "\n시간당 경험치 " .. self:Comma(r[2] or 0) .. "\n1시간마다 다이아 " .. tostring(r[3] or 0) .. "\n" .. tostring(math.floor(self:Cfg("ChestHours", 4))) .. "시간마다 보너스 상자"
 		_TooltipLogic:ShowText(target, "파견 보상", body)
 	end
 
@@ -662,11 +713,14 @@ script OfflineUILogic extends Logic
 		if key == "Dia" then
 			title = "다이아"
 			body = "꽉 찬 1시간마다 " .. tostring(r[3] or 0)
-		elseif key == "BookL" or key == "BookM" or key == "BookS" then
-			local names = { BookS = "경험의 서", BookM = "경험의 서", BookL = "경험의 서" }
+		elseif key == "BookM" then
+			title = "혼돈의 주문서"
+			body = tostring(math.floor(self:Cfg("ChestHours", 4))) .. "시간마다 보너스 상자에서 " .. tostring(math.floor(self:Cfg("ChestScroll", 1))) .. "장\n장신구 옵션 수치를 다시 굴림"
+		elseif key == "BookL" or key == "BookS" then
+			local names = { BookS = "성장의 비약", BookM = "성장의 비약", BookL = "성장의 비약" }
 			local per = { BookS = self:Cfg("BookExpS", 100), BookM = self:Cfg("BookExpM", 500), BookL = self:Cfg("BookExpL", 2000) }
 			title = names[key]
-			body = "캐릭터 경험치 +" .. self:Comma(per[key]) .. " (권당)\n파견 경험치 시간당 " .. self:Comma(r[2] or 0)
+			body = "캐릭터 경험치 +" .. self:Comma(per[key]) .. " (1개당)\n파견 경험치 시간당 " .. self:Comma(r[2] or 0)
 		end
 		_TooltipLogic:ShowText(cell, title, body)
 	end

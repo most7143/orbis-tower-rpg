@@ -4,7 +4,9 @@ script PlayerOffline extends Component
 	-- 파견 보상(옛 이름 오프라인 보상, Docs/Offline/Offline-Reward-Spec.md, 저장 키 OrbisOfflineV1).
 	-- 2026-12-05 사용자 확정: 1분 단위로 계산(남은 초는 다음으로 넘김), 1분 이상부터 수령, 양은 현재 스테이지(클리어 층 + 1, 마지막 스테이지까지) 기준.
 	-- 마지막 수령(또는 시작) 서버 UTC 초부터 최대 MaxHours시간까지 쌓이고, 수령 순간의 PlayerEngrave.ClearedFloor로 양을 계산한다.
-	-- 보상: 금색 메소(PlayerGear) · 경험의 서 소·중·대(PlayerRoster) · 다이아(PlayerRoster, 꽉 찬 시간만).
+	-- 보상: 금색 메소(PlayerGear) · 성장의 비약(PlayerRoster, 예전 경험의 서 소) · 혼돈의 주문서(PlayerGear) · 다이아(PlayerRoster, 꽉 찬 시간만).
+	-- 2026-12-06 권장안: 4·8·12시간을 채울 때마다 보너스 상자 1개 = 혼돈의 주문서 1장 + 1시간치 메소·비약 (OfflineConfig ChestHours·ChestScroll·ChestBonusHours).
+	-- 미리보기·결과 문자열의 세 번째 칸(옛 경험의 서 중)은 혼돈의 주문서 장수, 네 번째 칸(옛 대)은 보너스 상자 개수다.
 	-- 모든 계산·지급은 서버에서 한다. 클라이언트는 RequestClaim()으로 요청만 보내고 Sync 값으로 결과를 읽는다(OfflineUILogic).
 	-- 수령 순서: 검사 → 계산 → last=now 먼저 저장(SetAndWait) → 성공 시에만 지급 → 결과 Sync (중복 지급 방지 우선).
 	property string OfflineKey = "OrbisOfflineV1"
@@ -147,28 +149,22 @@ script PlayerOffline extends Component
 	end
 
 	method table Calc(integer floor, integer sec)
-		-- 보상 계산 → { gold, s, m, l, dia, exp }. 금색 메소·경험치는 실수 시간 비례, 다이아는 꽉 찬 시간만. 경험치는 큰 책부터 나누고 100 미만은 버린다.
+		-- 보상 계산 → { gold, s, m = 혼돈의 주문서, l = 보너스 상자 수, dia, exp }. 금색 메소·경험치는 시간 비례(1분 단위), 다이아는 꽉 찬 시간만.
+		-- 보너스 상자: ChestHours(4)시간마다 1개(상한 시간까지) → 상자마다 주문서 ChestScroll장 + ChestBonusHours시간치 메소·경험치.
 		local out = { gold = 0, s = 0, m = 0, l = 0, dia = 0, exp = 0 }
 		if floor <= 0 or sec <= 0 then return out end
 		local r = self:Rate(floor)
-		-- 1분 단위: 다 채운 분만 센다
 		local h = math.floor(sec / 60) * 60 / 3600
-		out.gold = math.floor(r.gold * h)
-		out.exp = math.floor(r.exp * h)
+		local chestSec = math.max(60, math.floor(self:Cfg("ChestHours", 4) * 3600))
+		local chests = math.floor(sec / chestSec)
+		local bonusH = chests * self:Cfg("ChestBonusHours", 1)
+		out.l = chests
+		out.m = chests * math.floor(self:Cfg("ChestScroll", 1))
+		out.gold = math.floor(r.gold * (h + bonusH))
+		out.exp = math.floor(r.exp * (h + bonusH))
 		out.dia = r.dia * math.floor(sec / 3600)
-		local rem = out.exp
-		local expL = math.max(1, math.floor(self:Cfg("BookExpL", 2000)))
-		local expM = math.max(1, math.floor(self:Cfg("BookExpM", 500)))
 		local expS = math.max(1, math.floor(self:Cfg("BookExpS", 100)))
-		if floor >= math.floor(self:Cfg("BookLFloor", 30)) then
-			out.l = math.floor(rem / expL)
-			rem = rem - out.l * expL
-		end
-		if floor >= math.floor(self:Cfg("BookMFloor", 10)) then
-			out.m = math.floor(rem / expM)
-			rem = rem - out.m * expM
-		end
-		out.s = math.floor(rem / expS)
+		out.s = math.floor(out.exp / expS)
 		return out
 	end
 
@@ -293,7 +289,8 @@ script PlayerOffline extends Component
 			gear:AddGoldMeso(c.gold)
 			gear:Flush()
 		end
-		if c.s > 0 or c.m > 0 or c.l > 0 then roster:GiveBooks(c.s, c.m, c.l) end
+		if c.s > 0 then roster:GiveBooks(c.s, 0, 0) end
+		if c.m > 0 then gear:AddChaos(c.m) end
 		if c.dia > 0 then roster:GiveDiamonds(c.dia) end
 		self._T.busy = false
 		self:RefreshPreview()
@@ -348,7 +345,7 @@ script PlayerOffline extends Component
 		-- 테스트: 지급 없이 공식 결과만 로그.
 		if not self:DebugAllowed() then return end
 		local c = self:Calc(floor, sec)
-		log("[VRF] offline calc floor=" .. tostring(floor) .. " sec=" .. tostring(sec) .. " gold=" .. tostring(c.gold) .. " exp=" .. tostring(c.exp) .. " s=" .. tostring(c.s) .. " m=" .. tostring(c.m) .. " l=" .. tostring(c.l) .. " dia=" .. tostring(c.dia))
+		log("[VRF] offline calc floor=" .. tostring(floor) .. " sec=" .. tostring(sec) .. " gold=" .. tostring(c.gold) .. " exp=" .. tostring(c.exp) .. " potion=" .. tostring(c.s) .. " chaos=" .. tostring(c.m) .. " chests=" .. tostring(c.l) .. " dia=" .. tostring(c.dia))
 	end
 
 end

@@ -151,27 +151,56 @@ script AccGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method string EffectLines(any d, any it)
-		-- 툴팁 본문: 기본 옵션(등급 배율 적용) + 부가 옵션.
+		-- 툴팁 본문: 아이템이 있으면 옵션 줄(첫 줄 = 대표 효과, 나머지 = 무작위 옵션, PlayerGear.AccOptLabel), 없으면 종류 기본값.
 		if d == nil then return "" end
-		local mul = 1
-		if it ~= nil then mul = it.mul end
-		local v = math.floor(d.value * mul * 10 + 0.5) / 10
-		local lines = { (string.gsub(d.label or "", "{v}", tostring(v))) }
-		if it ~= nil then
-			-- 부가 옵션: 내부 키(EliteDmg 등) 대신 AccessorySubTable 한국어 문구 (밤샘 3차: 툴팁에 영어 키가 보이던 문제)
-			if self._T.subLabels == nil then
-				self._T.subLabels = {}
-				local st = _DataService:GetTable("AccessorySubTable")
-				if st ~= nil then
-					for r = 1, st:GetRowCount() do self._T.subLabels[st:GetCell(r, "Effect")] = st:GetCell(r, "Label") end
-				end
-			end
-			for _, s in ipairs(it.subs or {}) do
-				local label = self._T.subLabels[s[1]] or s[1]
-				table.insert(lines, "<color=#9BF07A>+ " .. (string.gsub(label, "{v}", tostring(s[2]))) .. "</color>")
-			end
+		local gear = self:Gear()
+		if it == nil or gear == nil then
+			return (string.gsub(d.label or "", "{v}", tostring(d.value)))
+		end
+		local lines = {}
+		for i, o in ipairs(it.opts or {}) do
+			local t = gear:AccOptLabel(o[1], o[2])
+			if i == 1 then table.insert(lines, t) else table.insert(lines, "<color=#9BF07A>+ " .. t .. "</color>") end
 		end
 		return table.concat(lines, "\n")
+	end
+
+	@ExecSpace("ClientOnly")
+	method string LeaderJob()
+		-- 2026-12-06: 이 탭의 장착 3칸은 파티 1번 직업(PlayerEngrave.MainJob) 기준으로 보여 주고 낀다.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return "" end
+		local eng = player:GetComponent("script.PlayerEngrave")
+		if eng == nil then return "" end
+		return eng.MainJob or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method number ItemScore(any x)
+		-- 비교 점수: 등급 → 옵션 수치 합.
+		local sum = 0
+		for _, o in ipairs(x.opts or {}) do sum = sum + (tonumber(o[2]) or 0) end
+		return x.grade * 100000 + sum
+	end
+
+	@ExecSpace("ClientOnly")
+	method table BestById(Component gear)
+		-- 보유 장신구 중 종류(Id)마다 가장 좋은 1개 (등급 → 옵션 합 → uid 큰 것). { [Id] = 아이템 }.
+		local best = {}
+		for _, it in ipairs(gear:ParseAccItems(gear.AccData)) do
+			local cur = best[it.id]
+			if cur == nil or self:ItemScore(it) > self:ItemScore(cur) or (self:ItemScore(it) == self:ItemScore(cur) and it.uid > cur.uid) then best[it.id] = it end
+		end
+		return best
+	end
+
+	@ExecSpace("ClientOnly")
+	method any ItemByUid(Component gear, integer uid)
+		-- uid 로 보유 장신구 찾기 (없으면 nil).
+		for _, it in ipairs(gear:ParseAccItems(gear.AccData)) do
+			if it.uid == uid then return it end
+		end
+		return nil
 	end
 
 	@ExecSpace("ClientOnly")
@@ -207,8 +236,10 @@ script AccGachaUILogic extends Logic
 		local roster = self:Roster()
 		if gear == nil or roster == nil then return end
 		gear:EnsureAcc()
-		local owned = gear:ParseAccData(gear.AccData)
-		local eq = gear:ParseAccEquip(gear.AccEquip)
+		local owned = self:BestById(gear)
+		local eq = gear:ParseAccEquip(gear.AccEquip)[self:LeaderJob()] or {}
+		local byUid = {}
+		for _, it in ipairs(gear:ParseAccItems(gear.AccData)) do byUid[it.uid] = it end
 		-- 천장
 		local pityMax = math.max(1, math.floor(gear:Cfg("AccPityMax", 10)))
 		local pity = gear.AccPity
@@ -217,11 +248,9 @@ script AccGachaUILogic extends Logic
 		-- 장착 3칸
 		for _, s in ipairs({ "Ring", "Pendant", "Earring" }) do
 			local base = "/Info/Slot_" .. s
-			local id = eq[s]
+			local it = byUid[eq[s] or 0]
 			local d = nil
-			if id ~= nil then d = gear:AccDef(id) end
-			local it = nil
-			if id ~= nil then it = owned[id] end
+			if it ~= nil then d = gear:AccDef(it.id) end
 			if d ~= nil and it ~= nil then
 				self:SetIcon(self:E(base .. "/Icon"), d, 1)
 				self:SetGrade(self:E(base .. "/Grade"), it.grade)
@@ -254,7 +283,8 @@ script AccGachaUILogic extends Logic
 					if it ~= nil then g = it.grade end
 					self:SetGrade(c:GetChildByName("Grade"), g)
 					local on = c:GetChildByName("On")
-					if isvalid(on) then on:SetEnable(eq[self._T.slot] == d.id) end
+					local cur = byUid[eq[self._T.slot] or 0]
+					if isvalid(on) then on:SetEnable(cur ~= nil and cur.id == d.id) end
 				end
 			end
 		end
@@ -274,18 +304,19 @@ script AccGachaUILogic extends Logic
 		local gear = self:Gear()
 		local d = self._T.list[i]
 		if gear == nil or d == nil then return end
-		local owned = gear:ParseAccData(gear.AccData)
+		local owned = self:BestById(gear)
 		local it = owned[d.id]
 		local cell = self:E("/Info/Own" .. tostring(i))
 		if it == nil then
 			_TooltipLogic:ShowText(cell, d.name, self:EffectLines(d, nil) .. "\n<color=#9E9E9E>미보유</color>")
 			return
 		end
-		local eq = gear:ParseAccEquip(gear.AccEquip)
+		local job = self:LeaderJob()
+		local eq = gear:ParseAccEquip(gear.AccEquip)[job] or {}
 		_TooltipLogic:ShowText(cell, "<color=" .. self:Hex(it.grade) .. ">" .. d.name .. "</color>", self:EffectLines(d, it))
-		if eq[d.slot] ~= d.id then
-			gear:RequestAccEquip(d.slot, d.id)
-			log("[VRF] acc ui equip " .. d.slot .. "=" .. d.id)
+		if job ~= "" and eq[d.slot] ~= it.uid then
+			gear:RequestAccEquip(job, d.slot, it.uid)
+			log("[VRF] acc ui equip " .. job .. "." .. d.slot .. "=" .. tostring(it.uid))
 		end
 	end
 
@@ -322,12 +353,12 @@ script AccGachaUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void HandleResult(Component gear)
-		-- "agacha:n:Id.등급.표시,...:천장".
+		-- "agacha:n:Id.등급.N.uid,...:천장" (2026-12-06: 중복도 새 아이템, 환급 없음).
 		self._T.busy = 0
 		local code = gear.GearMsg or ""
 		if code ~= "ok" then
 			local t = "뽑을 수 없습니다"
-			if code == "err_dia" then t = "다이아 부족" elseif code == "err_lobby" then t = "로비에서만 가능" end
+			if code == "err_dia" then t = "다이아 부족" elseif code == "err_lobby" then t = "로비에서만 가능" elseif code == "err_full" then t = "보유 칸 가득" end
 			_CharGachaUILogic:GxFail(self._T.btn, self:E("/Result"), t)
 			self:Refresh()
 			return
@@ -348,7 +379,7 @@ script AccGachaUILogic extends Logic
 				local mark = p[3] or "N"
 				if string.sub(mark, 1, 1) == "D" then refund = refund + (tonumber(string.sub(mark, 2)) or 0) end
 				local g = math.floor(tonumber(p[2]) or 1)
-				self._T.items[i] = { d = d, grade = g, mark = mark }
+				self._T.items[i] = { d = d, grade = g, mark = mark, uid = math.floor(tonumber(p[4] or "0") or 0) }
 				if g > best then best = g end
 			end
 		end
@@ -416,7 +447,7 @@ script AccGachaUILogic extends Logic
 		if rec == nil then return end
 		local gear = self:Gear()
 		local it = nil
-		if gear ~= nil then it = gear:ParseAccData(gear.AccData)[rec.d.id] end
+		if gear ~= nil then it = self:ItemByUid(gear, rec.uid or 0) end
 		_TooltipLogic:ShowText(self:E("/Result/Cell" .. tostring(i)), "<color=" .. self:Hex(rec.grade) .. ">" .. rec.d.name .. "</color>", self:EffectLines(rec.d, it))
 	end
 

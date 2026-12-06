@@ -497,6 +497,9 @@ script TowerRunManager extends Component
 	property integer RunCubes = 0
 	@Sync
 	property integer RunFreeCubes = 0
+	-- 2026-12-06: 이번 판에 얻은 혼돈의 주문서 (보스 클리어 1장, 결과 팝업 표시용)
+	@Sync
+	property integer RunChaos = 0
 	@Sync
 	property integer RunBooks = 0
 	-- 이번 판에 얻은 금색 메소 (결과 팝업 표시용, 계정 보유는 PlayerGear.GoldMeso)
@@ -578,6 +581,9 @@ script TowerRunManager extends Component
 	-- 스테이지 난이도: 몬스터 능력치 레벨 = (스테이지 안 몇 번째 층의 기본 레벨) + (스테이지-1) × StageLevelStep
 	-- 판은 어느 스테이지든 레벨 1부터라, 스테이지 안 성장(경험치·메소)은 1~5층과 같고 스테이지마다 몬스터만 조금씩 강해진다
 	property number StageLevelStep = 0.5
+	-- 층 난이도 배율: 2층 = 1층 × FloorDiffFirst, 이후 FloorDiffDouble층마다 2배 (FloorDiffMul)
+	property number FloorDiffFirst = 1.5
+	property number FloorDiffDouble = 5
 	-- 스테이지 클리어 임시 보상: 스킬북 = 기본 + 스테이지 × 증가, 여신의 깃털 = 기본 + 스테이지 × 증가
 	property number StageBookBase = 10
 	property number StageBookPerStage = 2
@@ -1627,6 +1633,8 @@ script TowerRunManager extends Component
 		self.EliteEvery = math.max(1, i("EliteEvery", self.EliteEvery))
 		self.LastStageStatMul = n("LastStageStatMul", self.LastStageStatMul)
 		self.StageLevelStep = n("StageLevelStep", self.StageLevelStep)
+		self.FloorDiffFirst = n("FloorDiffFirst", self.FloorDiffFirst)
+		self.FloorDiffDouble = n("FloorDiffDouble", self.FloorDiffDouble)
 		self.FloorsPerStage = math.max(1, i("FloorsPerStage", self.FloorsPerStage))
 		self.SectionsPerFloor = math.max(1, i("SectionsPerFloor", self.SectionsPerFloor))
 		self.WaveSizeBase = math.max(1, i("WaveSizeBase", self.WaveSizeBase))
@@ -4113,6 +4121,7 @@ script TowerRunManager extends Component
 		self.RunScrollExp = 0
 		self.RunCubes = 0
 		self.RunFreeCubes = 0
+		self.RunChaos = 0
 		self.RunBooks = 0
 		self.RunGoldMeso = 0
 		self.RunDiamonds = 0
@@ -4964,6 +4973,16 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method number FloorDiffMul()
+		-- 층 난이도 배율 (2026-12-06 사용자 확정): 1층 = 1, 2층 = FloorDiffFirst(1.5배), 그 뒤 FloorDiffDouble층마다 2배.
+		-- 몬스터 체력·공격력에 곱한다. 보스전(RunMode boss)은 따로 정한 단계 배율을 쓰므로 1.
+		if self.RunMode == "boss" then return 1 end
+		local n = self.StageNo
+		if n <= 1 then return 1 end
+		return self.FloorDiffFirst * (2 ^ ((n - 2) / math.max(1, self.FloorDiffDouble)))
+	end
+
+	@ExecSpace("ServerOnly")
 	method void StageClear()
 		-- 스테이지 마지막 층 클리어: 임시 보상(스킬북·깃털) 지급·저장 후 결과 팝업(스테이지 클리어).
 		-- 같은 판에서 두 번 정산하지 않는다 (이미 결과 화면이면 무시)
@@ -5076,7 +5095,8 @@ script TowerRunManager extends Component
 		if self.StagesPerFloor > 1 then
 			stageMul = 1 + (self.LastStageStatMul - 1) * (self.Stage - 1) / (self.StagesPerFloor - 1)
 		end
-		local atk = (self.MonsterAtkBase + self.MonsterAtkPerLevel * statLv) * mul.atk * stageMul
+		local floorMul = self:FloorDiffMul()
+		local atk = (self.MonsterAtkBase + self.MonsterAtkPerLevel * statLv) * mul.atk * stageMul * floorMul
 		local evade = mul.evade
 		local def = 0
 		local defMAdd = 0
@@ -5151,7 +5171,7 @@ script TowerRunManager extends Component
 		self._T.monsterInterval = interval
 		local rankHp = 1
 		if willBoss then rankHp = self.BossHpMul elseif self.MonsterElite then rankHp = self.EliteHpMul * (1 + self:RuleVal("EliteHp") / 100) end
-		self.MonsterMaxHp = math.max(1, math.floor((self.MonsterHpBase + self.MonsterHpPerLevel * statLv) * mul.hp * stageMul * rankHp * trialMul + 0.5))
+		self.MonsterMaxHp = math.max(1, math.floor((self.MonsterHpBase + self.MonsterHpPerLevel * statLv) * mul.hp * stageMul * rankHp * trialMul * floorMul + 0.5))
 		self.MonsterHp = self.MonsterMaxHp
 		self.MonsterAtk = math.max(1, math.floor(atk + 0.5))
 		-- 행동 접두사 '보호막의': 최대 체력의 일정 %를 먼저 막는 보호막 (몬스터마다 한 번, 대상이 바뀌어도 남은 양 유지)
@@ -5237,7 +5257,7 @@ script TowerRunManager extends Component
 			local fx = isvalid(monster) and monster.TransformComponent.WorldPosition.x or 0
 			log("[VRF] new front monster=" .. (isvalid(monster) and monster.Name or "nil") .. " x=" .. string.format("%.2f", fx) .. " cell=" .. tostring(self:CellAt(fx)) .. " hp=" .. tostring(self.MonsterHp) .. "/" .. tostring(self.MonsterMaxHp) .. " burn=" .. tostring(self._T.burn ~= nil) .. " stun=" .. tostring(self:IsStunned()) .. " vuln=" .. tostring(_UtilLogic.ElapsedSeconds < (self._T.vulnUntil or 0)))
 		end
-		log("[VRF] " .. self.FloorTitle .. " wave left=" .. tostring(self._T.waveLeft) .. " queue=" .. tostring(#(self._T.queue or {})) .. " monster " .. self.MonsterLabel .. " lv=" .. tostring(info.level) .. " statLv=" .. string.format("%.1f", statLv) .. " (" .. info.type .. ") elite=" .. tostring(self.MonsterElite) .. " hp=" .. tostring(self.MonsterMaxHp) .. " atk=" .. tostring(self.MonsterAtk) .. " def=" .. tostring(def) .. " defM=" .. tostring(defM) .. " elem=" .. self:ElemTableText(info.elem) .. " crit=" .. tostring(crit) .. " interval=" .. tostring(interval) .. " evade=" .. tostring(evade))
+		log("[VRF] " .. self.FloorTitle .. " wave left=" .. tostring(self._T.waveLeft) .. " queue=" .. tostring(#(self._T.queue or {})) .. " monster " .. self.MonsterLabel .. " lv=" .. tostring(info.level) .. " statLv=" .. string.format("%.1f", statLv) .. " floorMul=" .. string.format("%.2f", floorMul) .. " (" .. info.type .. ") elite=" .. tostring(self.MonsterElite) .. " hp=" .. tostring(self.MonsterMaxHp) .. " atk=" .. tostring(self.MonsterAtk) .. " def=" .. tostring(def) .. " defM=" .. tostring(defM) .. " elem=" .. self:ElemTableText(info.elem) .. " crit=" .. tostring(crit) .. " interval=" .. tostring(interval) .. " evade=" .. tostring(evade))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7075,7 +7095,7 @@ script TowerRunManager extends Component
 		if self.StagesPerFloor > 1 then stageMul = 1 + (self.LastStageStatMul - 1) * (self.Stage - 1) / (self.StagesPerFloor - 1) end
 		local trialMul = 1
 		if self.TrialStage then trialMul = self.TrialMul end
-		return math.max(1, math.floor((self.MonsterHpBase + self.MonsterHpPerLevel * self:StageMonsterLevel()) * mul.hp * stageMul * trialMul + 0.5))
+		return math.max(1, math.floor((self.MonsterHpBase + self.MonsterHpPerLevel * self:StageMonsterLevel()) * mul.hp * stageMul * trialMul * self:FloorDiffMul() + 0.5))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7379,15 +7399,82 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method string MemberJob(integer no)
+		-- 판 시작 편성의 구성원 번호(1 = 직접 조작, 2·3 = 동료) → 직업 Id (모르면 "").
+		if no == 1 then return self._T.mainJob or "" end
+		return (self._T.mateJobs or {})[no - 1] or ""
+	end
+
+	@ExecSpace("ServerOnly")
 	method void LoadAccountAccessories()
-		-- 2026-12-03: 장신구는 아웃게임 뽑기 → 판 시작 때 계정에 장착한 3칸(PlayerGear)을 그대로 쓴다.
+		-- 2026-12-06 개편: 판 시작 때 구성원마다 그 직업이 낀 장신구 3칸(PlayerGear.AccEquippedFor)만 그 구성원에게 적용한다.
+		-- _T.acc[구성원번호][칸] = { uid, id, slot, grade, opts }. 레벨 효과(CharLevelEffectTable)도 여기서 읽는다.
 		self:LoadAccessoryTables()
-		self._T.acc = {}
+		self._T.acc = { {}, {}, {} }
 		local gear = self:GetGear()
-		if gear == nil then return end
-		for slot, it in pairs(gear:AccEquippedItems()) do
-			if self._T.accDefs[it.id] ~= nil then self._T.acc[slot] = it end
+		for no = 1, 3 do
+			local job = self:MemberJob(no)
+			if gear ~= nil and job ~= "" then
+				for slot, it in pairs(gear:AccEquippedFor(job)) do
+					if self._T.accDefs[it.id] ~= nil then self._T.acc[no][slot] = it end
+				end
+			end
 		end
+		self:LoadLevelEffects()
+		for no = 1, 3 do
+			local accSum = {}
+			for _, item in pairs(self._T.acc[no]) do
+				for _, o in ipairs(item.opts or {}) do accSum[o[1]] = (accSum[o[1]] or 0) + (tonumber(o[2]) or 0) end
+			end
+			local a, l = {}, {}
+			for k, v in pairs(accSum) do table.insert(a, k .. "=" .. tostring(v)) end
+			for k, v in pairs(self._T.lvFx[no] or {}) do table.insert(l, k .. "=" .. tostring(v)) end
+			for k, v in pairs(self._T.lvSkill[no] or {}) do table.insert(l, "[" .. k .. "]=" .. tostring(v)) end
+			table.sort(a)
+			table.sort(l)
+			log("[VRF] member fx no=" .. tostring(no) .. " job=" .. self:MemberJob(no) .. " acc=" .. table.concat(a, ",") .. " lv=" .. table.concat(l, ","))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadLevelEffects()
+		-- 2026-12-06: 구성원 직업 레벨 이하 CharLevelEffectTable 줄을 모두 그 구성원에게. _T.lvFx[번호][효과] / _T.lvSkill[번호][스킬Id] (SkillPct).
+		self._T.lvFx = { {}, {}, {} }
+		self._T.lvSkill = { {}, {}, {} }
+		local t = _DataService:GetTable("CharLevelEffectTable")
+		if t == nil then
+			log_warning("[VRF] CharLevelEffectTable missing")
+			return
+		end
+		for no = 1, 3 do
+			local job = self:MemberJob(no)
+			local d = self:RunDataFor(job)
+			local lv = 0
+			if d ~= nil and d.level ~= nil then lv = math.floor(d.level) end
+			if job ~= "" and lv > 0 then
+				for i = 1, t:GetRowCount() do
+					if t:GetCell(i, "JobId") == job and (tonumber(t:GetCell(i, "Level")) or 999) <= lv then
+						local eff = t:GetCell(i, "Effect")
+						local v = tonumber(t:GetCell(i, "Value")) or 0
+						if eff == "SkillPct" then
+							local sid = t:GetCell(i, "SkillId")
+							if sid ~= nil and sid ~= "" then self._T.lvSkill[no][sid] = (self._T.lvSkill[no][sid] or 0) + v end
+						elseif eff ~= nil and eff ~= "" then
+							self._T.lvFx[no][eff] = (self._T.lvFx[no][eff] or 0) + v
+						end
+					end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method number LevelSkillPct(Entity actor, string skillId)
+		-- 2026-12-06: 구성원 레벨 효과 '[스킬] 피해 +%' (없으면 0). 직업 전투 컴포넌트의 SlotPotPct 가 더한다.
+		if not isvalid(actor) or skillId == nil or skillId == "" then return 0 end
+		local t = (self._T.lvSkill or {})[self:ActorSlotNo(actor)]
+		if t == nil then return 0 end
+		return t[skillId] or 0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7437,9 +7524,15 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number AccessoryValue(table item, string effect)
-		-- 장신구 1개가 주는 효과 값: 기본 옵션(× 등급 배율) + 부가 옵션.
-		local d = self._T.accDefs[item.id]
+		-- 장신구 1개가 주는 효과 값. 2026-12-06 계정 장신구는 opts 줄 합계, 판 안 뽑기(옛 형식)는 기본 옵션(× 등급 배율) + 부가 옵션.
 		local v = 0
+		if item.opts ~= nil then
+			for _, o in ipairs(item.opts) do
+				if o[1] == effect then v = v + (tonumber(o[2]) or 0) end
+			end
+			return v
+		end
+		local d = self._T.accDefs[item.id]
 		if d ~= nil and d.effect == effect then v = v + math.floor(d.value * item.mul * 10 + 0.5) / 10 end
 		for _, s in ipairs(item.subs or {}) do
 			if s[1] == effect then v = v + s[2] end
@@ -7460,15 +7553,22 @@ script TowerRunManager extends Component
 		if key ~= "MesoPct" and isvalid(actor) then pot = pot + self:PetActorBonus(key) end
 		-- 각인 가속 루트: 쿨타임 감소는 전투 컴포넌트가 이 경로(CdReduce)로만 읽으므로 여기서 더한다 (구성원 전원)
 		if key == "CdReduce" and isvalid(actor) then pot = pot + self:TalentValue("CdReduce") end
-		-- 장신구 개편(2026-12-02): 파티 공용 3칸 → 모든 구성원에게 같은 값 + 같은 등급 2·3개 세트 효과.
+		-- 장신구 개편(2026-12-06): 구성원마다 자기 직업이 낀 3칸만 + 같은 등급 2·3개 세트 효과 + 캐릭터 레벨 효과(CharLevelEffectTable).
+		-- 처치 메소(MesoPct)는 파티 효과라 모든 구성원의 장신구를 더한다 (2026-12-06 표에서 삭제되어 보통 0).
 		local acc = self._T.acc
 		if acc == nil or self._T.accDefs == nil then return pot * sign end
-		local total = self:AccSetBonus(key)
-		for _, item in pairs(acc) do total = total + self:AccessoryValue(item, key) end
 		if key == "MesoPct" or not isvalid(actor) then
 			if key ~= "MesoPct" then return 0 end
-			return total
+			local meso = 0
+			for no = 1, 3 do
+				for _, item in pairs(acc[no] or {}) do meso = meso + self:AccessoryValue(item, key) end
+			end
+			return meso
 		end
+		local no = self:ActorSlotNo(actor)
+		local total = self:AccSetBonus(key, no)
+		for _, item in pairs(acc[no] or {}) do total = total + self:AccessoryValue(item, key) end
+		total = total + (((self._T.lvFx or {})[no] or {})[key] or 0)
 		return (total + pot) * sign
 	end
 
@@ -7484,10 +7584,10 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method number AccSetBonus(string effect)
-		-- 공용 3칸 중 같은 등급 개수로 세트 효과 합계.
+	method number AccSetBonus(string effect, integer no)
+		-- 구성원(no) 3칸 중 같은 등급 개수로 세트 효과 합계.
 		local counts = {}
-		for _, item in pairs(self._T.acc or {}) do
+		for _, item in pairs((self._T.acc or {})[no] or {}) do
 			local g = tonumber(item.grade) or 1
 			counts[g] = (counts[g] or 0) + 1
 		end
@@ -7526,19 +7626,32 @@ script TowerRunManager extends Component
 	method string EncodeAccessory(table item)
 		-- 장신구 1개를 문자열로: 종류,Id,등급,배율,가격,부가(효과:값;효과:값).
 		-- (빈 표는 JSON 변환이 안 되므로 직접 만든 형식을 쓴다: 메이커 실측)
+		-- 2026-12-06 계정 장신구(opts): 배율 = 대표 값 / 종류 기본값, 부가 = opts 2줄째부터 (HUD 툴팁 형식 유지)
 		local subs = {}
-		for _, sub in ipairs(item.subs or {}) do table.insert(subs, sub[1] .. ":" .. tostring(sub[2])) end
-		return item.slot .. "," .. item.id .. "," .. tostring(item.grade) .. "," .. tostring(item.mul) .. "," .. tostring(item.price or 0) .. "," .. table.concat(subs, ";")
+		local mul = item.mul or 1
+		if item.opts ~= nil then
+			local d = self._T.accDefs[item.id]
+			local main = item.opts[1]
+			if d ~= nil and main ~= nil and d.value > 0 then mul = (tonumber(main[2]) or 0) / d.value end
+			for i, o in ipairs(item.opts) do
+				if i > 1 then table.insert(subs, o[1] .. ":" .. tostring(o[2])) end
+			end
+		else
+			for _, sub in ipairs(item.subs or {}) do table.insert(subs, sub[1] .. ":" .. tostring(sub[2])) end
+		end
+		return item.slot .. "," .. item.id .. "," .. tostring(item.grade) .. "," .. tostring(mul) .. "," .. tostring(item.price or 0) .. "," .. table.concat(subs, ";")
 	end
 
 	@ExecSpace("ServerOnly")
 	method void SyncAccessories()
 		-- 장착 상태를 클라이언트로: "구성원번호=장신구" 를 / 로 이어 붙인다.
-		-- 파티 공용 3칸: "0=장신구" 를 / 로 이어 붙인다.
+		-- 2026-12-06: 구성원별 3칸 "번호(1~3)=장신구" 를 / 로 이어 붙인다.
 		local parts = {}
-		for _, slot in ipairs({ "Ring", "Pendant", "Earring" }) do
-			local item = (self._T.acc or {})[slot]
-			if item ~= nil then table.insert(parts, "0=" .. self:EncodeAccessory(item)) end
+		for no = 1, 3 do
+			for _, slot in ipairs({ "Ring", "Pendant", "Earring" }) do
+				local item = ((self._T.acc or {})[no] or {})[slot]
+				if item ~= nil then table.insert(parts, tostring(no) .. "=" .. self:EncodeAccessory(item)) end
+			end
 		end
 		self.AccessoryJson = table.concat(parts, "/")
 		self:RecalcStats()
@@ -7623,8 +7736,9 @@ script TowerRunManager extends Component
 	method void DoGachaEquip()
 		local it = self._T.pull
 		if it == nil then return end
-		self._T.acc = self._T.acc or {}
-		self._T.acc[it.slot] = { id = it.id, slot = it.slot, grade = it.grade, mul = it.mul, subs = it.subs, price = it.price }
+		self._T.acc = self._T.acc or { {}, {}, {} }
+		if self._T.acc[1] == nil then self._T.acc[1] = {} end
+		self._T.acc[1][it.slot] = { id = it.id, slot = it.slot, grade = it.grade, mul = it.mul, subs = it.subs, price = it.price }
 		self._T.pull = nil
 		self:SyncShop()
 		self:SyncAccessories()
@@ -7757,7 +7871,7 @@ script TowerRunManager extends Component
 		local got = "none"
 		if self:DoGachaPull() then
 			local it = self._T.pull
-			local cur = (self._T.acc or {})[it.slot]
+			local cur = ((self._T.acc or {})[1] or {})[it.slot]
 			if cur == nil or (tonumber(it.grade) or 0) > (tonumber(cur.grade) or 0) then
 				self:DoGachaEquip()
 				got = it.id
@@ -9680,6 +9794,11 @@ script TowerRunManager extends Component
 		local function rx(t) return gearCfg ~= nil and math.floor(gearCfg:Cfg("ScrollToGachaExp" .. tostring(t), t)) or t end
 		self.RunScrollExp = n(8) * rx(1) + n(9) * rx(2) + n(10) * rx(3)
 		self.RunDiamonds = n(11)
+		-- 2026-12-06: 보스 클리어 보상 혼돈의 주문서 1장 (정산 성공 + 디버그 판 아님)
+		if gearCfg ~= nil and res ~= "" and self._T.debugRun ~= true then
+			gearCfg:AddChaos(1)
+			self.RunChaos = 1
+		end
 		self:SettleAccount(true)
 		local elapsed = _UtilLogic.ElapsedSeconds - (self._T.runStartAt or _UtilLogic.ElapsedSeconds)
 		local hpRatio = self.PlayerMaxHp > 0 and self.PlayerHp / self.PlayerMaxHp or 0

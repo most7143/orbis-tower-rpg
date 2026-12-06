@@ -188,10 +188,22 @@ script PlayerEngrave extends Component
 	-- 별 미션 (층마다 3개: 1=클리어, 2=제한 시간 안 클리어, 4=체력 50% 이상 클리어, 영구 누적)
 	-- 구간 보상 (SectionSize층마다 별 합계가 기준을 넘으면 상자 직접 수령, 서버가 판정·지급·저장)
 	property string StarKey = "OrbisStar"
-	property integer SectionSize = 10
-	property string SectionThresholds = "10|20|30"
+	-- 2026-12-06 탑 개편: 구역 = 5층, 상자 기준 별 5·10·15. 수령 기록 키 = SectionKeyBase + 구역 번호
+	-- (옛 10층 구역 기록 1~5번은 그대로 남아 섞이지 않는다. 다른 보상 시스템이 구역 번호로 지급 여부를 기억하므로 번호가 겹치면 안 됨)
+	property integer SectionSize = 5
+	property string SectionThresholds = "5|10|15"
+	property integer SectionKeyBase = 100
 	property string SectionBooks = "20|40|80"
 	property string SectionFeathers = "5|10|20"
+	-- 2026-12-06 누적 별 보상(사용자 확정): 구역 구분 없이 전체 별 StarChestStars개마다 상자 1개. 받은 개수 = 수령 기록 StarChestKey 값.
+	-- 상자 하나 = 옛 구역 상자 3개 합(깃털 5+10+20) + 옛 3번째 상자 보너스(다이아·큐브·펫 티켓). 보너스는 SectionData에 StarChestSectionBase+n:4 를
+	-- 남겨 기존 지급 시스템(PlayerRoster·PlayerGear·PlayerPet)이 한 번씩 지급한다.
+	property integer StarChestStars = 15
+	property integer StarChestFeathers = 35
+	property integer StarChestKey = 900
+	property integer StarChestSectionBase = 1000
+	@Sync
+	property integer StarChestClaimed = 0
 	@Sync
 	property boolean StarLoaded = false
 	-- "층:비트,층:비트" (클라이언트 표시용)
@@ -1931,6 +1943,19 @@ script PlayerEngrave extends Component
 				migrated = migrated + 1
 			end
 		end
+		-- 누적 별 보상 이전: 옛 구역 상자로 받은 별(구역마다 받은 최고 기준 5·10·15)을 더해 15개마다 이미 받은 상자 1개로 센다 (내림 = 손해 없음)
+		if self._T.claims[self.StarChestKey] == nil then
+			local covered = 0
+			for k, v in pairs(self._T.claims) do
+				if k > self.SectionKeyBase and k < self.StarChestKey then
+					local top = 0
+					for tier = 1, 3 do if v & (1 << (tier - 1)) ~= 0 then top = self:ListValue(self.SectionThresholds, tier) end end
+					covered = covered + top
+				end
+			end
+			self._T.claims[self.StarChestKey] = math.floor(covered / math.max(1, self.StarChestStars))
+			log("[VRF] star chest migrate covered=" .. tostring(covered) .. " claimed=" .. tostring(self._T.claims[self.StarChestKey]))
+		end
 		self.StarLoaded = true
 		self:SyncStars()
 		if migrated > 0 or self._T.starMigrate48 == true then
@@ -1967,7 +1992,8 @@ script PlayerEngrave extends Component
 		local a = {}
 		for k, v in pairs(self._T.stars or {}) do if k > 0 and v > 0 then table.insert(a, tostring(k) .. ":" .. tostring(v)) end end
 		local b = {}
-		for k, v in pairs(self._T.claims or {}) do if k > 0 and v > 0 then table.insert(b, tostring(k) .. ":" .. tostring(v)) end end
+		for k, v in pairs(self._T.claims or {}) do if k > 0 and v > 0 and k ~= self.StarChestKey then table.insert(b, tostring(k) .. ":" .. tostring(v)) end end
+		self.StarChestClaimed = (self._T.claims or {})[self.StarChestKey] or 0
 		self.StarData = table.concat(a, ",")
 		self.SectionData = table.concat(b, ",")
 		self.StarSeq = self.StarSeq + 1
@@ -2044,14 +2070,17 @@ script PlayerEngrave extends Component
 			self.ClaimSeq = self.ClaimSeq + 1
 			log("[VRF] section claim " .. tostring(section) .. "-" .. tostring(tier) .. ": " .. msg)
 		end
+		-- 2026-12-06 누적 별 보상으로 바뀌어 구역 상자는 더 받을 수 없다 (RequestClaimStarChest 사용, 이중 지급 방지)
+		if true then reply("누적 별 보상으로 바뀌었습니다") return end
 		if not self.StarLoaded or not self.SkillLoaded or not self.GraceLoaded then reply("보상 정보를 불러오는 중입니다") return end
 		if section < 1 or tier < 1 or tier > 3 then reply("잘못된 요청입니다") return end
 		local need = self:ListValue(self.SectionThresholds, tier)
 		if self:SectionStars(section) < need then reply("별이 부족합니다") return end
 		local bit = 1 << (tier - 1)
-		local claimed = (self._T.claims or {})[section] or 0
+		local key = self.SectionKeyBase + section
+		local claimed = (self._T.claims or {})[key] or 0
 		if claimed & bit ~= 0 then reply("이미 받은 보상입니다") return end
-		self._T.claims[section] = claimed | bit
+		self._T.claims[key] = claimed | bit
 		-- 스킬북은 게임에서 제거됨(2026-11-22): 구간 상자는 깃털만 지급한다.
 		local feathers = self:ListValue(self.SectionFeathers, tier)
 		if feathers > 0 then self:AddFeathers(feathers) end
@@ -2059,6 +2088,45 @@ script PlayerEngrave extends Component
 		self:SaveStars()
 		self:FlushGrace()
 		reply("보상 획득! 여신의 깃털 +" .. tostring(feathers))
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer TotalStars()
+		-- 모든 층 별 합계.
+		local total = 0
+		for k, b in pairs(self._T.stars or {}) do
+			if k > 0 then
+				if b & 1 ~= 0 then total = total + 1 end
+				if b & 2 ~= 0 then total = total + 1 end
+				if b & 4 ~= 0 then total = total + 1 end
+			end
+		end
+		return total
+	end
+
+	@ExecSpace("Server")
+	method void RequestClaimStarChest()
+		-- 누적 별 상자 수령: 전체 별이 (받은 개수 + 1) × StarChestStars 이상이면 1개 지급하고 바로 저장 (중복 수령 차단).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		local function reply(msg)
+			self.ClaimMsg = msg
+			self.ClaimSeq = self.ClaimSeq + 1
+			log("[VRF] star chest claim: " .. msg)
+		end
+		if not self.StarLoaded or not self.SkillLoaded or not self.GraceLoaded then reply("보상 정보를 불러오는 중입니다") return end
+		local claimed = self._T.claims[self.StarChestKey] or 0
+		local need = (claimed + 1) * self.StarChestStars
+		local total = self:TotalStars()
+		if total < need then reply("별이 부족합니다") return end
+		local n = claimed + 1
+		self._T.claims[self.StarChestKey] = n
+		self._T.claims[self.StarChestSectionBase + n] = 4
+		if self.StarChestFeathers > 0 then self:AddFeathers(self.StarChestFeathers) end
+		self:SyncStars()
+		self:SaveStars()
+		self:FlushGrace()
+		log("[VRF] star chest n=" .. tostring(n) .. " total=" .. tostring(total) .. " need=" .. tostring(need))
+		reply("보상 획득! 여신의 깃털 +" .. tostring(self.StarChestFeathers))
 	end
 
 
