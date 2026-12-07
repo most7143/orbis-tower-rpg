@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 현재 유효 — 파견(오프라인) 보상의 기준. 문서 안 캐릭터 뽑기·슬롯 강화 비용 언급은 옛 참고값(두 기능 폐지)
+
 # 방치(오프라인) 보상 설계서
 
 > **2026-12-05 사용자 확정 변경 (이 문서보다 우선)**
@@ -7,7 +9,7 @@
 > - 양은 **현재 스테이지**(클리어 층 + 1, 마지막 스테이지까지) 기준. 첫 클리어 전에는 잠김.
 
 > 작성: 2026-11-24 · 상태: **설계 초안 (사용자 확정 전)** · 게임 코드 미수정
-> 먼저 읽을 문서: `CLAUDE.md`, `AGENTS.md`, `Docs/Job-Redesign/01-Agent-Rules.md`, `Docs/Job-Redesign/00-Master-Spec.md`, `Docs/UI-Design-System.md`
+> 먼저 읽을 문서: `CLAUDE.md`, `AGENTS.md`, `Archive/Docs-20261208/Job-Redesign/01-Agent-Rules.md`, `Archive/Docs-20261208/Job-Redesign/00-Master-Spec.md`, `Docs/UI-Design-System.md`
 > 구현 담당은 이 문서만 보고 작업할 수 있도록 썼다. §9의 "확정 필요" 항목은 구현 전에 메인 세션이 사용자에게 확인한다.
 
 ---
@@ -288,7 +290,7 @@ Sync 속성 (클라이언트 표시용, 서버가 1초마다 갱신):
 
 ## 10. 테스트 방법 (기능만 짧게, 밸런스 측정 안 함)
 
-메이커 요령은 `Docs/Job-Redesign/01-Agent-Rules.md` "메이커 사용 요령"을 따른다. 사용자가 시작한 플레이는 멈추지 않는다.
+메이커 요령은 `Archive/Docs-20261208/Job-Redesign/01-Agent-Rules.md` "메이커 사용 요령"을 따른다. 사용자가 시작한 플레이는 멈추지 않는다.
 
 서버 스크립트 예 (`maker_execute_script`, context `server_main`):
 

@@ -98,8 +98,8 @@ script TowerRunManager extends Component
 	property string DevilDealFxRUID = "14169cb232eb415b82e8fbd777b80856"
 	-- 거래 이펙트를 보여 주는 시간(초): 이 시간 뒤 다음 진행
 	property number DealFxWait = 2.5
-	-- 층 안 갈림길 (Docs/Stage-Route-Portal-Design.md): 전투 스테이지 10개(보스 포함), 스테이지마다 웨이브 수
-	property integer WavesPerStage = 2
+	-- 층 안 갈림길 (Docs/Stage-Route-Portal-Design.md): 스테이지마다 웨이브 수 (층당 스테이지 수는 StagesPerFloor)
+	property integer WavesPerStage = 4
 	property string PortalModelId = "towerportal"
 	property string PortalRUIDs = "normal:764d78c31de04255aefda10e0a4d1979,elite:b33aeed90361495a860ddc5c494bd45f,boss:81d5dd4353604d938fb0a8ae85e8fb4a,shop:34cf6163162741aaa58b921acd6b075e,deal:6f715a766ef84b44a5da9d4a0d3305d1,mystery:33346643ce454feab2add4c90b1f0223,trial:81d5dd4353604d938fb0a8ae85e8fb4a"
 	property string PortalLabels = "normal:일반 전투,elite:정예 전투,boss:보스,shop:마법의 서,deal:거래,mystery:물음표,trial:붉은 길"
@@ -109,7 +109,7 @@ script TowerRunManager extends Component
 	property number MysteryChance = 25
 	property number DealChance = 10
 	property string ShopAfterStages = "2,5"
-	-- 2단계 개편(2026-12-03): 한 층 = 스테이지 20개. EliteEvery 배수 스테이지 = 정예(5·10·15), 마지막 = 보스. 갈림길은 정예 뒤에만
+	-- 한 층 = 스테이지 30개(맵 3개 × 10, StagesPerFloor). EliteEvery 배수 스테이지 = 정예(5·10·15·20·25), 마지막(30) = 보스
 	property integer EliteEvery = 5
 	-- 다음 스테이지로 넘어갈 때 포탈 없이 화면 오른쪽 밖으로 걸어 나간다 (사용자 확정 2026-12-03). 걷기 시작 후 OffscreenFadeDelay초에 페이드아웃
 	property number OffscreenWalkX = 8
@@ -193,8 +193,9 @@ script TowerRunManager extends Component
 	property number TreasureOpenSec = 3.0
 	property number TreasureMesoMul = 15
 	property integer TreasureShopMeso = 8
-	property integer TreasureFeatherMin = 4
-	property integer TreasureFeatherMax = 6
+	-- 보물 방 깃털 상자 (2026-12-08 1년 설계: 4~6 → 2~3)
+	property integer TreasureFeatherMin = 2
+	property integer TreasureFeatherMax = 3
 	-- 보물 상자 연 칸(1~3)과 신호. 클라이언트가 TreasureSeq 변화를 보고 연출
 	@Sync
 	property integer TreasureAtStage = 0
@@ -259,7 +260,7 @@ script TowerRunManager extends Component
 	property string StageRewardElite = "meso:8,feather:2-3,scroll:1-1"
 	-- 금색 메소(아웃게임 재화): 전투 스테이지 클리어마다 (기본 + 층 × 증가) × 배율(정예·보스). RunConfig로 덮어씀
 	property number GoldMesoStageBase = 20
-	property number GoldMesoPerFloor = 3
+	property number GoldMesoPerFloor = 5
 	property number GoldMesoEliteMul = 2
 	property number GoldMesoBossMul = 5
 	-- 물음표 사건 (초안 3종): 지금 사건 Id·표시 문구 (클라이언트로)
@@ -272,13 +273,14 @@ script TowerRunManager extends Component
 	property string DealTableName = "DealTable"
 	-- 몬스터 처치 후 다음 몬스터 등장까지 대기(초)
 	property number NextSpawnDelay = 0.3
-	-- 여신의 깃털: 일반 몬스터 확률(%)로 1개, 층 보스는 최소~최대 확정
-	property number FeatherChance = 8
-	property integer BossFeatherMin = 2
-	property integer BossFeatherMax = 4
+	-- 여신의 깃털: 일반 몬스터 확률(%)로 1개, 정예·보스 처치는 최소~최대 확정 (2026-12-08: 8 → 1.5)
+	property number FeatherChance = 1.5
+	-- 정예·보스 처치 깃털 (2026-12-08 1년 설계: 2~4 → 0~1)
+	property integer BossFeatherMin = 0
+	property integer BossFeatherMax = 1
 	-- 슬롯 강화 주문서 드랍 (RunConfig / ScrollDropTable)
 	property number ScrollChance = 4
-	property number ScrollChancePerFloor = 0.01
+	property number ScrollChancePerFloor = 0.04
 	property number ScrollChancePerStage = 0.1
 	property integer ScrollBossMin = 2
 	property integer ScrollBossMax = 3
@@ -505,15 +507,17 @@ script TowerRunManager extends Component
 	-- 이번 판에 얻은 금색 메소 (결과 팝업 표시용, 계정 보유는 PlayerGear.GoldMeso)
 	@Sync
 	property integer RunGoldMeso = 0
-	-- 2026-12-07: 스테이지 클리어 성장의 비약 (판 합계, 결과 창 표시). 일반 1 · 정예 2 · 보스 4 × 보상 배수
+	-- 스테이지 클리어 성장의 비약 (판 합계, 결과 창 표시). 2026-12-08: 일반 0 · 정예 2 · 보스 6 × 보상 배수 (RunConfig ElixirStage·ElixirElite·ElixirBoss)
 	@Sync
 	property integer RunElixirs = 0
-	-- 이번 판에 얻은 스킬 포인트 (결과 창 표시)
+	-- (사용 안 함, 늘 0) 2026-12-08 판 보상 스킬 포인트 폐지. 결과 창 호환용으로만 남김
 	@Sync
 	property integer RunSkillPoints = 0
-	property integer ElixirStage = 1
+	property integer ElixirStage = 0
 	property integer ElixirElite = 2
-	property integer ElixirBoss = 4
+	property integer ElixirBoss = 6
+	-- 일반·정예 스테이지 클리어 미라클 큐브(F) 1개 확률(%). 2026-12-08: 50 → 15 (RunConfig StageFreeChance. GearConfig의 같은 키는 삭제됨)
+	property number StageFreeChance = 15
 	-- 이번 판에 받은 다이아 (층 첫 클리어, 결과 팝업 표시용)
 	@Sync
 	property integer RunDiamonds = 0
@@ -531,9 +535,9 @@ script TowerRunManager extends Component
 	-- 로비 층 선택 단위: 1 = 층 하나가 한 판 (층을 깨면 스테이지 클리어 = 층 클리어). RunConfig FloorsPerStage로 덮어씀
 	property integer FloorsPerStage = 1
 	-- 층 안 구조: 15스테이지 = 3구간 × 5 (구간마다 일반 웨이브 4 + 강화 몬스터 1). 스테이지 = 몬스터 여러 마리 웨이브
-	property integer SectionsPerFloor = 3
-	property integer WaveSizeBase = 3
-	property number WaveSizePerSection = 1
+	property integer SectionsPerFloor = 4
+	property integer WaveSizeBase = 10
+	property number WaveSizePerSection = 0
 	-- 웨이브: 화면 오른쪽 SpawnOffsetX에서 몰려와 각자 자리에서 공격. 근거리는 맨 앞 자리부터 MeleeGap 간격,
 	-- 원거리는 근거리 자리보다 RangedOffset(1 = 100px) 뒤에서 RangedGap 간격. 웨이브의 RangedRatio 비율이 원거리
 	property number MeleeGap = 0.22
@@ -574,7 +578,8 @@ script TowerRunManager extends Component
     @Sync
     property boolean ResultDebugRun = false
 
-	property number StarTimeLimit = 600
+	-- 별 2 제한 시간(초). 2026-12-08: 스테이지 30개·한 판 15분 기준 1200 (RunConfig와 맞춤)
+	property number StarTimeLimit = 1200
 	property number StarHpRatio = 0.5
 	-- 결과 화면 표시용 (판 결과): 전투 시간(초), 남은 체력 %, 이 층의 이전·이번 별 비트, 층 번호
 	@Sync
@@ -589,15 +594,20 @@ script TowerRunManager extends Component
 	property integer ResultFloor = 0
 	-- 스테이지 난이도: 몬스터 능력치 레벨 = (스테이지 안 몇 번째 층의 기본 레벨) + (스테이지-1) × StageLevelStep
 	-- 판은 어느 스테이지든 레벨 1부터라, 스테이지 안 성장(경험치·메소)은 1~5층과 같고 스테이지마다 몬스터만 조금씩 강해진다
-	property number StageLevelStep = 0.5
-	-- 층 난이도 배율: 2층 = 1층 × FloorDiffFirst, 이후 FloorDiffDouble층마다 2배 (FloorDiffMul)
+	property number StageLevelStep = 0
+	-- 층 난이도 배율 옛 공식: 2층 = 1층 × FloorDiffFirst, 이후 FloorDiffDouble층마다 2배 (FloorDiffList가 있으면 안 씀)
 	property number FloorDiffFirst = 1.5
 	property number FloorDiffDouble = 5
+	-- 층 난이도 표 (2026-12-08 1년 25층 설계): 1층부터 n층 배율을 | 로 구분. 배율 = 표값 ^ FloorDiffPow, 표보다 높은 층은 마지막 값 × FloorDiffTailMul ^ (넘은 층 수)
+	property string FloorDiffList = "1|1.2|1.45|1.7|2|2.6|3.1|3.6|4.2|5|5.8|6.8|8|9.2|11.2|13.2|15.6|18.5|22|26|37|46|56|68|84|96|108|121|135|150"
+	property number FloorDiffTailMul = 1.11
+	property number FloorDiffPow = 1.0
 	-- 스테이지 클리어 임시 보상: 스킬북 = 기본 + 스테이지 × 증가, 여신의 깃털 = 기본 + 스테이지 × 증가
 	property number StageBookBase = 10
 	property number StageBookPerStage = 2
-	property number StageFeatherBase = 3
-	property number StageFeatherPerStage = 1
+	-- 층 클리어 깃털 = 내림(기본 + 층 × 증가) (2026-12-08 1년 설계: 3 + 1×층 → 0 + 0.25×층)
+	property number StageFeatherBase = 0
+	property number StageFeatherPerStage = 0.25
 	-- 층 모습: FloorTable의 원작 맵 배경 템플릿·바닥 타일셋 (비어 있으면 탑 맵 기본). 타일셋은 동기화되지 않아 클라이언트(BattleHUDLogic)가 바꾼다
 	@Sync
 	property string FloorTileSet = ""
@@ -1648,6 +1658,13 @@ script TowerRunManager extends Component
 		self.StageLevelStep = n("StageLevelStep", self.StageLevelStep)
 		self.FloorDiffFirst = n("FloorDiffFirst", self.FloorDiffFirst)
 		self.FloorDiffDouble = n("FloorDiffDouble", self.FloorDiffDouble)
+		self.FloorDiffTailMul = n("FloorDiffTailMul", self.FloorDiffTailMul)
+		self.FloorDiffPow = n("FloorDiffPow", self.FloorDiffPow)
+		-- 층 난이도 표는 문자열이라 숫자 cfg에 안 들어간다: 직접 읽고, 바뀌면 캐시를 비운다
+		for fi = 1, ds:GetRowCount() do
+			if ds:GetCell(fi, "Key") == "FloorDiffList" then self.FloorDiffList = ds:GetCell(fi, "Value") or self.FloorDiffList end
+		end
+		self._T.floorDiffArr = nil
 		self.FloorsPerStage = math.max(1, i("FloorsPerStage", self.FloorsPerStage))
 		self.SectionsPerFloor = math.max(1, i("SectionsPerFloor", self.SectionsPerFloor))
 		self.WaveSizeBase = math.max(1, i("WaveSizeBase", self.WaveSizeBase))
@@ -1709,6 +1726,10 @@ script TowerRunManager extends Component
 		self.ExpToNextGrowth = n("ExpToNextGrowth", self.ExpToNextGrowth)
 		self.MesoProcRatio = n("MesoProcRatio", self.MesoProcRatio)
 		self.FeatherChance = n("FeatherChance", self.FeatherChance)
+		self.ElixirStage = math.max(0, i("ElixirStage", self.ElixirStage))
+		self.ElixirElite = math.max(0, i("ElixirElite", self.ElixirElite))
+		self.ElixirBoss = math.max(0, i("ElixirBoss", self.ElixirBoss))
+		self.StageFreeChance = n("StageFreeChance", self.StageFreeChance)
 		self.BossFeatherMin = i("BossFeatherMin", self.BossFeatherMin)
 		self.BossFeatherMax = i("BossFeatherMax", self.BossFeatherMax)
 		self.ScrollChance = n("ScrollChance", self.ScrollChance)
@@ -4327,6 +4348,7 @@ script TowerRunManager extends Component
 		self.BookRerollCost = self.BookRerollStart
 		self.BookJob = ""
 		log("[VRF] run start stage=" .. tostring(self.StageNo) .. " floor=" .. tostring(self.Floor) .. " lv=" .. tostring(self.Level) .. " meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(self.Rerolls) .. " atk=" .. tostring(self.PlayerAtk) .. " hp=" .. tostring(self.PlayerHp) .. " stars=" .. tostring(self._T.startStars))
+		log("[VRF] floor diff mul=" .. string.format("%.2f", self:FloorDiffMul()) .. " stage=" .. tostring(self.StageNo) .. " mode=" .. tostring(self.RunMode) .. " pow=" .. tostring(self.FloorDiffPow) .. " list=" .. tostring(#self:FloorDiffArr()))
 		-- 2026-11-24: 탑 입장(판 시작) 화면이 검은 동안 이 층 배경·타일셋으로 바꿔 둔다
 		self:ApplyFloorLook()
 		-- 판 다양화: 층의 기운 1개, 붉은 길 해제
@@ -5020,12 +5042,38 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number FloorDiffMul()
-		-- 층 난이도 배율 (2026-12-06 사용자 확정): 1층 = 1, 2층 = FloorDiffFirst(1.5배), 그 뒤 FloorDiffDouble층마다 2배.
+		-- 층 난이도 배율 (2026-12-08 1년 25층 설계): FloorDiffList 표가 있으면 표값 ^ FloorDiffPow,
+		-- 표보다 높은 층은 마지막 표값 × FloorDiffTailMul ^ (넘은 층 수). 표가 비어 있으면 옛 공식(FloorDiffFirst·FloorDiffDouble).
 		-- 몬스터 체력·공격력에 곱한다. 보스전(RunMode boss)은 따로 정한 단계 배율을 쓰므로 1.
 		if self.RunMode == "boss" then return 1 end
 		local n = self.StageNo
+		if n <= 1 then n = 1 end
+		local arr = self:FloorDiffArr()
+		if #arr > 0 then
+			-- 표 안이면 그 층 값, 넘으면 꼬리 배율
+			local v = 1
+			if n <= #arr then
+				v = arr[n]
+			else
+				v = arr[#arr] * (self.FloorDiffTailMul ^ (n - #arr))
+			end
+			return math.max(0.01, v) ^ self.FloorDiffPow
+		end
 		if n <= 1 then return 1 end
 		return self.FloorDiffFirst * (2 ^ ((n - 2) / math.max(1, self.FloorDiffDouble)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table FloorDiffArr()
+		-- FloorDiffList("1|1.2|...")를 숫자 배열로 바꿔 캐시한다. 숫자가 아닌 칸은 건너뛴다.
+		if self._T.floorDiffArr ~= nil then return self._T.floorDiffArr end
+		local arr = {}
+		for part in string.gmatch(self.FloorDiffList or "", "[^|]+") do
+			local v = tonumber(part)
+			if v ~= nil and v > 0 then table.insert(arr, v) end
+		end
+		self._T.floorDiffArr = arr
+		return arr
 	end
 
 	@ExecSpace("ServerOnly")
@@ -5051,6 +5099,7 @@ script TowerRunManager extends Component
 			if feathers > 0 then eng:AddFeathers(feathers) end
 		end
 		self.RunFeathers = self.RunFeathers + feathers
+		log("[VRF] floor clear feather +" .. tostring(feathers) .. " runFeather=" .. tostring(self.RunFeathers) .. " elixir=" .. tostring(self.RunElixirs) .. " cubeF=" .. tostring(self.RunFreeCubes))
 		self.StageRewardBooks = books
 		self.StageRewardFeathers = feathers
 		self.IsStageClear = true
@@ -6769,18 +6818,18 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void DropCubes(string why)
-		-- 5-D 큐브 드랍(수치는 GearConfig): boss = 레드 BossCubeRed + 미라클 BossCubeFree, elite = EliteCubeRedChance% 레드 1, stage = StageFreeChance% 미라클 1. 저장은 판 끝 gear:Flush. 디버그 판은 지급 안 함.
+		-- 5-D 큐브 드랍(수치는 GearConfig): boss = 레드 BossCubeRed + 미라클 BossCubeFree, elite = EliteCubeRedChance% 레드 1, stage = StageFreeChance%(RunConfig) 미라클 1. 저장은 판 끝 gear:Flush. 디버그 판은 지급 안 함.
 		local gear = self:GetGear()
 		if gear == nil or not self:ContentOpen("Cube") then return end
 		local red = 0
 		local free = 0
 		if why == "boss" then
-			red = math.floor(gear:Cfg("BossCubeRed", 2))
-			free = math.floor(gear:Cfg("BossCubeFree", 3))
+			red = math.floor(gear:Cfg("BossCubeRed", 1))
+			free = math.floor(gear:Cfg("BossCubeFree", 0))
 		elseif why == "elite" then
-			if _UtilLogic:RandomDouble() * 100 < gear:Cfg("EliteCubeRedChance", 25) then red = 1 end
+			if _UtilLogic:RandomDouble() * 100 < gear:Cfg("EliteCubeRedChance", 2) then red = 1 end
 		elseif why == "stage" then
-			if _UtilLogic:RandomDouble() * 100 < gear:Cfg("StageFreeChance", 50) then free = 1 end
+			if _UtilLogic:RandomDouble() * 100 < self.StageFreeChance then free = 1 end
 		end
 		if red <= 0 and free <= 0 then return end
 		-- 보상 배수(3·5배 입장)
@@ -6814,7 +6863,7 @@ script TowerRunManager extends Component
 		if gear ~= nil and not self._T.debugRun then gear:AddGoldMeso(n) end
 		self.RunGoldMeso = self.RunGoldMeso + n
 		log("[VRF] gold meso +" .. tostring(n) .. " floor=" .. tostring(self.Floor) .. " kind=" .. tostring(self.StageKind) .. " boss=" .. tostring(isBoss) .. " run=" .. tostring(self.RunGoldMeso) .. " debugRun=" .. tostring(self._T.debugRun == true))
-		-- 2026-12-07: 성장의 비약 (스킬 뽑기 폐지 후 캐릭터 레벨업 재료를 판에서도 모은다)
+		-- 성장의 비약 (캐릭터 레벨업 재료). 2026-12-08: 일반 0 · 정예 2 · 보스 6 (RunConfig)
 		local ex = self.ElixirStage
 		if isBoss then ex = self.ElixirBoss elseif self.StageKind == "elite" then ex = self.ElixirElite end
 		ex = ex * self:RewardMulNow()
@@ -6825,12 +6874,7 @@ script TowerRunManager extends Component
 			self.RunElixirs = self.RunElixirs + ex
 			log("[VRF] elixir +" .. tostring(ex) .. " run=" .. tostring(self.RunElixirs))
 		end
-		-- 2026-12-07: 스킬 포인트 (계정 공용 재화, 비약과 같은 양)
-		local deck = isvalid(player) and player:GetComponent("script.PlayerSkillDeck") or nil
-		if ex > 0 and deck ~= nil then
-			if not self._T.debugRun then deck:AddSkillPoints(ex) end
-			self.RunSkillPoints = self.RunSkillPoints + ex
-		end
+		-- 2026-12-08: 판 보상 스킬 포인트 폐지 (하루 수급 정리, 사용자 확정). RunSkillPoints는 늘 0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6839,7 +6883,7 @@ script TowerRunManager extends Component
 		-- 풀 = 이번 판 파티 직업 장비 + 공용 망토. 단계 = 층 DropTierFloors 마다 +1, 정예 +1, 보스 +2. 더 좋으면 그 칸에 바로 장착(PlayerGear.DropItem).
 		local gear = self:GetGear()
 		if gear == nil or self._T.debugRun then return end
-		local pct = gear:Cfg("DropGearNormal", 3)
+		local pct = gear:Cfg("DropGearNormal", 1)
 		if boss then pct = gear:Cfg("DropGearBoss", 100) elseif elite then pct = gear:Cfg("DropGearElite", 35) end
 		pct = pct * (1 + self:RuleVal("GearDrop") / 100)
 		if self.TrialStage then pct = pct * 2 end
@@ -6850,7 +6894,7 @@ script TowerRunManager extends Component
 		for _, h in ipairs(self:Heroes()) do
 			if h.JobId ~= nil and h.JobId ~= "" then table.insert(jobs, h.JobId) end
 		end
-		local tier = 1 + math.floor((math.max(1, self.Floor) - 1) / math.max(1, gear:Cfg("DropTierFloors", 15)))
+		local tier = 1 + math.floor((math.max(1, self.Floor) - 1) / math.max(1, gear:Cfg("DropTierFloors", 2.47)))
 		if boss then tier = tier + 2 elseif elite then tier = tier + 1 end
 		local r = gear:DropItem(jobs, tier)
 		if r == nil then return end
@@ -6875,6 +6919,8 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void DropScrolls(boolean boss)
+		-- 2026-12-08 장비 뽑기 폐지로 주문서 드롭 중지 (AddScrolls가 폐지된 뽑기 경험치로만 바뀌어 쓸모가 없음). 아래는 되살릴 때를 위해 남겨 둔다.
+		if true then return end
 		-- 슬롯 강화 주문서: 보스는 ScrollBossMin~Max장 확정, 일반 몬스터는 층·스테이지가 오를수록 조금씩 높아지는 확률로 1장. 부위는 무작위. 슬롯 해금 전에는 없음.
 		if not self:ContentOpen("Slot") then return end
 		local n = 0
@@ -6909,7 +6955,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void DropFeathers(boolean boss)
-		-- 여신의 깃털: 보스는 2~4개 확정, 일반 몬스터는 확률로 1개. 판이 끝날 때 저장. 축복 해금 전에는 없음.
+		-- 여신의 깃털: 정예·보스는 BossFeatherMin~Max개(0~1), 일반 몬스터는 확률로 1개. 판이 끝날 때 저장. 축복 해금 전에는 없음.
 		if not self:ContentOpen("Grace") then return end
 		local n = 0
 		if boss then
@@ -8760,7 +8806,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("Server")
 	method void RequestRetry()
-		-- 결과 팝업 재도전도 입장 에너지 3개를 소모한다. 저장 중에는 중복 재도전을 막는다.
+		-- 결과 팝업 재도전도 입장 에너지 5개를 소모한다. 저장 중에는 중복 재도전을 막는다.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
 		if self.RunState ~= "RESULT" or not self.ResultAccountSaved then return end
@@ -9057,7 +9103,7 @@ script TowerRunManager extends Component
 				-- 금색 메소: 전투 스테이지 클리어마다 층 비례, 정예·보스 스테이지는 배율 (디버그 판은 지급 안 함, 저장은 판 끝 Flush)
 				self:GiveGoldMeso(isBoss)
 				-- 3인 파티: 전투 스테이지가 끝날 때마다 돌파 1번 (4단계: 레벨업 없음)
-				-- 2단계 개편: 스테이지가 20개로 늘어 돌파 카드는 짝수·정예 스테이지를 깼을 때만 (3단계 상점이 들어오면 대체)
+				-- 2단계 개편: 스테이지가 많아 돌파 카드는 짝수·정예 스테이지를 깼을 때만 (3단계 상점이 들어오면 대체)
 				if self:ShopOn() then
 					-- 3단계: 레벨업(돌파) 카드 대신 하단 상점 (고정 메소 + 이자, 상점 경험치, 강제 리롤)
 					self:ShopStageClear(isBoss)
@@ -9140,6 +9186,8 @@ script TowerRunManager extends Component
     method void SettleAccount(boolean clear)
         -- 판 종료 경로가 중복되어도 같은 판 정산은 한 번만 만든다.
         if self._T.accountSettled or self._T.accountSettlement ~= nil or self._T.accountRunId == nil then return end
+        -- 2026-12-08: 판 보상 합계 (층 클리어 깃털은 이 뒤 StageClear에서 더해진다)
+        log("[VRF] run reward sum floor=" .. tostring(self.StageStartFloor) .. " clear=" .. tostring(clear) .. " elixir=" .. tostring(self.RunElixirs) .. " feather=" .. tostring(self.RunFeathers) .. " cubeF=" .. tostring(self.RunFreeCubes) .. " cubeR=" .. tostring(self.RunCubes) .. " gold=" .. tostring(self.RunGoldMeso) .. " sp=" .. tostring(self.RunSkillPoints))
         local eng = self:GetEngrave()
         if eng == nil then return end
         -- 4-G 보완: 디버그 판은 계정 경험치를 정산·저장하지 않는다 (결과 화면은 "테스트 판: 저장 안 됨")

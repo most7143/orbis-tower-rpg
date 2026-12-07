@@ -138,6 +138,13 @@ script CharacterUILogic extends Logic
 		-- 돌파 효과 버튼 · 팝업
 		self:Bind(self:E("Detail/SkillInfo/BtnBreak"), function() self:OpenBreakPop() end)
 		self:Bind(self:E("Detail/SkillInfo/BtnUp"), function() self:OnSkillUp() end)
+		-- 강화 성공 확률 (2026-12-08): 누르면 보정 설명 툴팁
+		local rate = self:E("Detail/SkillInfo/Rate")
+		self:Bind(rate, function() self:ShowRateTip() end)
+		if isvalid(rate) then
+			_TooltipLogic:Register(rate, function() self:ShowRateTip() end)
+			table.insert(self._T.tipTargets, rate)
+		end
 		_UIButtonLogic:UseTheme(self:E("BreakPop/Close"), "close")
 		self:Bind(self:E("BreakPop/Close"), function() self:CloseBreakPop() end)
 		self:Bind(self:E("BreakPop/Dim"), function() self:CloseBreakPop() end)
@@ -217,6 +224,7 @@ script CharacterUILogic extends Logic
 		end
 		self:TickHints(delta)
 		self:TickBurst(delta)
+		self:TickUpFail(delta)
 		if self._T.msgUntil ~= nil and self._T.clock >= self._T.msgUntil then
 			self._T.msgUntil = nil
 			self:SetText("Detail/Msg", "", nil)
@@ -512,7 +520,7 @@ script CharacterUILogic extends Logic
 		local party = ""
 		if eng ~= nil then party = eng.MainJob .. "," .. eng.CompJob .. "," .. eng.Comp2Job .. "," .. tostring(eng.SkillLoaded) end
 		return tostring(roster.RosterLoaded) .. "|" .. roster.CharData .. "|" .. roster.JobCards .. "|" .. tostring(roster.BookS) .. "," .. tostring(roster.BookM) .. "," .. tostring(roster.BookL)
-			.. "|" .. tostring(roster.CommonCards) .. "|" .. tostring(roster.Diamonds) .. "|" .. party
+			.. "|" .. tostring(roster.Diamonds) .. "|" .. party
 			.. "|" .. self:DeckSig() .. "|" .. self:GearSig()
 	end
 
@@ -526,12 +534,10 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method string DeckSig()
-		-- 스킬 덱·스킬북 변화 감지용.
+		-- 스킬 덱 변화 감지용. (2026-12-08: 스킬북 폐지로 감지에서 뺐다)
 		local deck = self:Deck()
-		local eng = self:Engrave()
 		local s = ""
 		if deck ~= nil then s = tostring(deck.DeckSeq) .. ":" .. tostring(deck.DeckLoaded) end
-		if eng ~= nil then s = s .. ":" .. tostring(eng.SkillBooks) end
 		return s
 	end
 
@@ -627,8 +633,6 @@ script CharacterUILogic extends Logic
 							canLv = need > 0 and books >= need and lvMeso >= roster:LevelMesoFor(need)
 						end
 						if canLv then anyLevel = true end
-						-- 2026-12-07: 쓸 수 있는 스킬 포인트가 남아도 알림
-						if loaded and c.unlocked and not canLv and self:CanSpendSp(j.id, c.level) then canLv = true end
 						self:Notify(cardRel .. "/FxNotify", canLv)
 					else
 						-- 배치 줄: 넣으려고 고른 캐릭터만 선택 표시, 잠긴 캐릭터는 입력 차단
@@ -730,6 +734,8 @@ script CharacterUILogic extends Logic
 		local growable = c.unlocked and not atMax and level < cap
 		local needBooks = 0
 		if growable then needBooks = roster:BooksForNextLevel(level, c.exp, tier) end
+		-- 2026-12-08: 레벨 표 끝(Lv.30)이면 필요 비약이 0 → 게이지 "0 / 0"과 레벨업 버튼을 숨긴다
+		if needBooks <= 0 or level >= roster:MaxLevel() then growable = false end
 		local needMeso = roster:LevelMesoFor(needBooks)
 		local canOne = needBooks > 0 and have >= needBooks and mesoHave >= needMeso
 		self:SetShown("Detail/LvGauge", self._T.page == "info" and growable)
@@ -749,20 +755,16 @@ script CharacterUILogic extends Logic
 		self._T.skillLevel = level
 		if self._T.previewing then self._T.skillLevel = roster:StartLevel(pt) end
 		self:RefreshSkills(job, pt, maxTier)
-		self:RefreshSpRow(job, c.unlocked, busy)
 		-- 전직·해금
-		local jobCards = cards[job] or 0
-		local cc = roster.CommonCards
 		if not c.unlocked then
+			-- 2026-12-08: 공용 카드 폐지. 잠긴 캐릭터는 층 클리어로만 열리므로 해금 층만 짧게 보여 주고 해금 버튼은 숨긴다.
+			local uf = roster:JobUnlockFloor(job)
 			self:SetText("Detail/PromoteTitle", "잠긴 캐릭터", nil)
-			self:SetText("Detail/PromoteInfo", "공용 카드 " .. tostring(cc) .. "장", self.TextColor)
-			self:SetShown("Detail/BtnUnlock", self._T.page == "info")
+			self:SetText("Detail/PromoteInfo", uf > 0 and (tostring(uf) .. "층 클리어 시 해금") or "", self.TextColor)
+			self:SetShown("Detail/BtnUnlock", false)
 			self:SetShown("Detail/BtnLv1", false)
-			self:SetButton("Detail/BtnUnlock", cc >= 1 and not busy)
 		else
-			-- 전직 개편: 전직 대신 스킬 뽑기 (스킬북). 안내 문구는 숨기고 버튼 글자에 비용만.
-			local eng = self:Engrave()
-			local books = eng ~= nil and eng.SkillBooks or 0
+			-- 전직 개편: 안내 문구는 숨긴다.
 			self:SetText("Detail/PromoteTitle", "", nil)
 			self:SetText("Detail/PromoteInfo", "", nil)
 			self:SetShown("Detail/BtnUnlock", false)
@@ -1050,15 +1052,17 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method string PassiveLine(table row)
-		-- 패시브 한 차수 효과 문구: "Lv.5 · 콤보 인스팅트 · 콤보 최대 10".
+		-- 패시브 한 단계 효과 문구: "콤보 최대 10 · 콤보 획득 확률 +50%" (없으면 "기본 효과").
 		if row == nil then return "" end
 		local extraNames = { ComboCap10 = "콤보 최대 10", ComboGain50 = "콤보 획득 확률 +50%", HolyMax10 = "성수 최대 10", ResMax8 = "표식 최대 8", ResMax15 = "강화 화살 최대 15", EnergyPlus3 = "타격당 에너지 +3" }
-		local parts = { "Lv." .. tostring(row.lv) }
+		-- 2026-12-08: 고유 패시브는 1~3단계로 보여 준다. 내부 효과 레벨(PassiveLv 1·7·11)은 화면에 내지 않는다.
+		local parts = {}
 		for gid in string.gmatch(row.grant or "", "[^|]+") do
 			local sk = self._T.skills[gid]
 			if sk ~= nil then table.insert(parts, sk.name) else table.insert(parts, gid) end
 		end
 		for ex in string.gmatch(row.extra or "", "[^|]+") do table.insert(parts, extraNames[ex] or ex) end
+		if #parts == 0 then return "기본 효과" end
 		return table.concat(parts, " · ")
 	end
 
@@ -1323,67 +1327,27 @@ script CharacterUILogic extends Logic
 		self._T.breakInfo = info
 		-- 2026-12-07: 돌파는 아래 목록에 바로 보이므로 '돌파 효과' 버튼은 쓰지 않는다
 		self:SetShown("Detail/SkillInfo/BtnBreak", false)
-		-- 강화 버튼 (초록): 열린 칸의 스킬 · 최대 레벨 전. 아래 줄 = [SP] n + 메소 (모자라면 붉게)
+		-- 강화 버튼 (초록): 열린 칸의 스킬 · 최대 레벨 전. 아래 줄 = 메소 (모자라면 붉게), 왼쪽 = 성공 확률 (보정 있으면 초록)
 		local deck = self:Deck()
 		local lv = info.skillLv or 0
 		local canShow = deck ~= nil and info.deck == true and i ~= 1 and info.unlocked and lv > 0 and lv < deck.MaxSkillLv
 		self:SetShown("Detail/SkillInfo/BtnUp", canShow)
+		self:SetShown("Detail/SkillInfo/Rate", canShow)
 		if canShow then
-			local needSp = deck:UpPieces(lv)
+			local job = self._T.sel or ""
 			local needMeso = deck:UpMeso(lv)
-			local spOk = deck:SpHave() >= needSp
 			local gear = self:Gear()
 			local mesoOk = gear ~= nil and gear.GoldMeso >= needMeso
-			self:SetText("Detail/SkillInfo/BtnUp/Cost/PText", tostring(needSp), spOk and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
+			local pity = deck:PityOf(job, info.id)
+			local chance = deck:UpChance(job, info.id)
+			self._T.rateInfo = { base = deck:UpRate(lv), pity = pity, chance = chance, step = deck.PityStepPct }
 			self:SetText("Detail/SkillInfo/BtnUp/Cost/MText", self:Comma(needMeso), mesoOk and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
+			self:SetText("Detail/SkillInfo/Rate", tostring(chance) .. "%", pity > 0 and self.GoodColor or self.TextColor)
 			self:BtnLabel("Detail/SkillInfo/BtnUp", "강화")
-			self:SetButton("Detail/SkillInfo/BtnUp", spOk and mesoOk and self._T.upPending == nil and not self._T.previewing)
+			self:SetButton("Detail/SkillInfo/BtnUp", mesoOk and self._T.upPending == nil and not self._T.previewing)
 		end
 		self:SetShown("Detail/SkillInfo/BtnEquip", false)
 		self:SetShown("Detail/SkillInfo/BtnUnequip", false)
-	end
-
-	@ExecSpace("ClientOnly")
-	method boolean CanSpendSp(string job, integer level)
-		-- 가진 스킬 포인트·메소로 올릴 수 있는 열린 스킬이 있으면 true.
-		local deck = self:Deck()
-		if deck == nil or not deck.DeckLoaded then return false end
-		local have = deck:SpHave()
-		if have <= 0 then return false end
-		local gear = self:Gear()
-		local meso = gear ~= nil and gear.GoldMeso or 0
-		for _, sk in ipairs(deck:PoolOf(job)) do
-			local lv = deck:SkillLevel(job, sk.id)
-			if level >= deck:SlotLevel(sk.slot) and lv < deck.MaxSkillLv and have >= deck:UpPieces(lv) and meso >= deck:UpMeso(lv) then return true end
-		end
-		return false
-	end
-
-	@ExecSpace("ClientOnly")
-	method void RefreshSpRow(string job, boolean unlocked, boolean busy)
-		-- 스킬 탭 가운데 줄: 가진 스킬 포인트(계정 공용) · 초기화(회색, 쓴 포인트를 돌려받음 · 메소는 돌려받지 못함).
-		local deck = self:Deck()
-		local left = 0
-		local spent = 0
-		if deck ~= nil then left = deck:SpHave() end
-		if deck ~= nil and unlocked then spent = deck:SpSpent(job) end
-		self._T.spLeft = left
-		self:SetText("Detail/SpRow/Bg/Val", self:Comma(left), left > 0 and Color(0.55, 0.95, 0.45, 1) or Color(1, 1, 1, 1))
-		self:SetShown("Detail/SpRow/MesoIcon", false)
-		self:SetShown("Detail/SpRow/MesoText", false)
-		self:BtnLabel("Detail/SpRow/BtnReset", "초기화")
-		self:SetButton("Detail/SpRow/BtnReset", spent > 0 and not busy and not self._T.previewing and self._T.upPending == nil)
-	end
-
-	@ExecSpace("ClientOnly")
-	method void OnSkillReset()
-		-- '초기화': 그 캐릭터 스킬 레벨을 모두 1로 (쓴 포인트 × 메소). 결과는 SkillUpSeq 로 받는다.
-		local deck = self:Deck()
-		if deck == nil or self._T.upPending ~= nil then return end
-		self._T.upPending = self._T.clock
-		deck:RequestSkillReset(self._T.sel)
-		log("[VRF] charui skill reset req job=" .. tostring(self._T.sel))
-		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1466,8 +1430,47 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ShowRateTip()
+		-- 성공 확률 툴팁: 기본 확률 + 보정 설명.
+		local e = self:E("Detail/SkillInfo/Rate")
+		local r = self._T.rateInfo
+		if not isvalid(e) or r == nil then return end
+		local line = "기본 " .. tostring(r.base) .. "%"
+		if r.pity > 0 then line = line .. "  +보정 " .. tostring(r.pity) .. "%p" end
+		_TooltipLogic:ShowText(e, "성공 확률 " .. tostring(r.chance) .. "%", line .. "\n실패할 때마다 성공 확률 +" .. tostring(r.step) .. "%p, 성공하면 초기화")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowUpFail()
+		-- 실패 표시: 강화 버튼 위 빨간 "실패"가 위로 떠오르며 사라진다 (커졌다 작아졌다 없음).
+		local e = self:E("Detail/SkillInfo/UpFail")
+		if not isvalid(e) then return end
+		self._T.failFx = 0
+		e.UITransformComponent.anchoredPosition = Vector2(290, -60)
+		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = 1 end
+		if not e.Enable then e:SetEnable(true) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickUpFail(number delta)
+		-- 실패 표시 진행: 0.7초 동안 위로 36px, 0.25초 뒤부터 페이드.
+		if self._T.failFx == nil then return end
+		self._T.failFx = self._T.failFx + delta
+		local t = self._T.failFx
+		local e = self:E("Detail/SkillInfo/UpFail")
+		if not isvalid(e) or t >= 0.7 then
+			self._T.failFx = nil
+			if isvalid(e) and e.Enable then e:SetEnable(false) end
+			return
+		end
+		local k = t / 0.7
+		e.UITransformComponent.anchoredPosition = Vector2(290, -60 + 36 * (1 - (1 - k) * (1 - k)))
+		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = math.max(0, math.min(1, 1 - (t - 0.25) / 0.45)) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnSkillUp()
-		-- '강화': 고른 스킬 레벨 +1 요청 (스킬 포인트 1). 결과는 SkillUpSeq 로 받는다.
+		-- '강화': 고른 스킬 강화 시도 요청 (메소 소모, 확률). 결과는 SkillUpSeq 로 받는다.
 		local info = self._T.breakInfo
 		local deck = self:Deck()
 		if deck == nil or info == nil or (info.id or "") == "" or self._T.upPending ~= nil then return end
@@ -1497,9 +1500,9 @@ script CharacterUILogic extends Logic
 		self._T.upPending = nil
 		local r = deck.SkillUpMsg or ""
 		local id, lv = string.match(r, "^ok:([^:]+):(%d+)$")
-		local resetN = string.match(r, "^reset:(%d+)$")
+		local failId, failPity = string.match(r, "^fail:([^:]+):(%d+)$")
 		if id ~= nil then
-			_UISoundLogic:Play("unlock")
+			_UISoundLogic:Play("success")
 			local sk = self._T.skills[id]
 			-- 돌파가 열리는 레벨(3·5·7)이면 그 돌파 이름
 			local n = math.floor(tonumber(lv) or 0)
@@ -1508,11 +1511,13 @@ script CharacterUILogic extends Logic
 				if (b.ul or 1) == n and n > 1 then extra = "  ·  [" .. b.name .. "] 열림" end
 			end
 			self:ShowMsg(((sk ~= nil and sk.name) or id) .. " Lv." .. lv .. extra, self.GoodColor)
-		elseif resetN ~= nil then
-			_UISoundLogic:Play("click")
-			self:ShowMsg("스킬 포인트 " .. resetN .. " 돌려받음", self.GoodColor)
+			log("[VRF] charui skill up success id=" .. id .. " lv=" .. lv)
+		elseif failId ~= nil then
+			_UISoundLogic:Play("fail")
+			self:ShowUpFail()
+			log("[VRF] charui skill up fail id=" .. failId .. " pity=" .. failPity)
 		else
-			local why = { sp = "스킬 포인트가 부족합니다", meso = "메소가 부족합니다", max = "최대 레벨입니다", locked = "아직 열리지 않은 스킬입니다", none = "돌려받을 포인트가 없습니다" }
+			local why = { meso = "메소가 부족합니다", max = "최대 레벨입니다", locked = "아직 열리지 않은 스킬입니다" }
 			_UISoundLogic:Play("fail")
 			self:ShowMsg(why[r] or "강화할 수 없습니다", self.BadColor)
 		end
@@ -1659,7 +1664,6 @@ script CharacterUILogic extends Logic
 		local parts = {}
 		if newN > 0 then table.insert(parts, "새 스킬 " .. table.concat(names, ", ")) end
 		if brN > 0 then table.insert(parts, "돌파 +" .. tostring(brN)) end
-		if rfN > 0 then table.insert(parts, "스킬북 환급 " .. tostring(rfN)) end
 		self:ShowMsg(table.concat(parts, "  ·  "), self.GoodColor)
 		self:Fx("Detail/FxGet", "fx_levelup")
 		log("[VRF] charui deck draw result " .. deck.DrawResult)
@@ -1737,7 +1741,7 @@ script CharacterUILogic extends Logic
 			self:SetShown(rel .. "/Name", false)
 			-- 스킬 레벨 배지 (고유 패시브 = 패시브 레벨, 잠긴 칸은 숨김)
 			local lvTxt = ""
-			if i == 1 and info.row ~= nil then lvTxt = "Lv." .. tostring(info.row.lv)
+			if i == 1 and info.row ~= nil then lvTxt = "Lv." .. tostring(info.step or 1)
 			elseif info.unlocked and (info.skillLv or 0) > 0 then lvTxt = "Lv." .. tostring(info.skillLv) end
 			self:SetShown(rel .. "/LvBg", lvTxt ~= "")
 			if lvTxt ~= "" then self:SetText(rel .. "/LvBg/T", lvTxt, Color(1, 1, 1, 1)) end
@@ -1837,7 +1841,7 @@ script CharacterUILogic extends Logic
 		-- 다음 차수
 		local nextText = ""
 		if i == 1 and info.nextRow ~= nil then
-			nextText = tostring(info.nextTier) .. "차  →  " .. self:PassiveLine(info.nextRow)
+			nextText = tostring(info.nextTier) .. "단계  →  " .. self:PassiveLine(info.nextRow)
 		elseif (info.nextId or "") ~= "" then
 			local nx = self._T.skills[info.nextId]
 			nextText = tostring(info.nextTier) .. "차  →  " .. ((nx ~= nil and nx.name) or info.nextId)
@@ -1961,7 +1965,7 @@ script CharacterUILogic extends Logic
 		end
 		if not info then self:SetShown("Detail/BtnUnlock", false) end
 		self:SetShown("Detail/PLevel", false)
-		for _, r in ipairs({ "Skills", "SkillInfo", "SpRow", "BList" }) do self:SetShown("Detail/" .. r, skill) end
+		for _, r in ipairs({ "Skills", "SkillInfo", "BList" }) do self:SetShown("Detail/" .. r, skill) end
 		self:SetShown("Detail/Pool", false)
 		self:SetShown("Detail/PSkill", false)
 		self:SetShown("Detail/PAcc", acc)
@@ -2147,8 +2151,6 @@ script CharacterUILogic extends Logic
 		elseif code == "ok_promote" then
 			local name = roster:TierName(job, math.floor(tonumber(f[3]) or 1))
 			msg = name .. self:Euro(name) .. " 전직했습니다!"
-			local used = math.floor(tonumber(f[5]) or 0)
-			if used > 0 then msg = msg .. " (공용 카드 " .. tostring(used) .. "장 사용)" end
 		elseif code == "ok_unlock" then
 			msg = roster:TierName(job, 4) .. " 해금!"
 		elseif code == "ok_party" then
@@ -2179,7 +2181,7 @@ script CharacterUILogic extends Logic
 				msg = "이미 목표 레벨입니다"
 			end
 		elseif code == "err_cards" then
-			if action == "unlock" then msg = "공용 전직 카드가 부족합니다" else msg = "전직 카드가 부족합니다" end
+			msg = "전직 카드가 부족합니다"
 		elseif code == "err_party" then
 			msg = "편성할 수 없습니다 (중복 또는 잠긴 직업)"
 		end
@@ -2218,7 +2220,6 @@ script CharacterUILogic extends Logic
 			self:Bind(f, function() self._T.skillFilter = idx self._T.poolSel = "" self:Refresh() end)
 		end
 		self:Bind(self:E("Detail/PSkill/BtnDraw"), function() self:OnDraw(1) end)
-		self:Bind(self:E("Detail/SpRow/BtnReset"), function() self:OnSkillReset() end)
 		self:Bind(self:E("Detail/SkillInfo/BtnEquip"), function() self:OnSkillEquip() end)
 		self:Bind(self:E("Detail/SkillInfo/BtnUnequip"), function() self:OnSkillUnequip() end)
 		self._T.accFilter = 1

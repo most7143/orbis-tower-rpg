@@ -95,8 +95,8 @@ script PlayerEngrave extends Component
 	property integer GraceSlots = 5
 	property integer GracePresetCount = 3
 	property integer GraceMaxLocks = 4
-	property integer GraceBaseCost = 10
-	property integer GraceLockCost = 10
+	property integer GraceBaseCost = 20
+	property integer GraceLockCost = 20
 	@Sync
 	property boolean GraceLoaded = false
 	@Sync
@@ -224,8 +224,11 @@ script PlayerEngrave extends Component
 	property number StarRetryTimer = 0
 
 	property string EnergyKey = "OrbisEnergy"
+	-- 기본 최대치 30. 실제 최대치는 패키지에 따라 30/45/60 (EnergyCap). EnergyMax는 그 값을 클라이언트 표시용으로 Sync한다 (2026-12-08, 다른 스크립트는 EnergyMax를 그대로 읽어도 된다)
+	property integer EnergyBaseMax = 30
+	@Sync
 	property integer EnergyMax = 30
-	property integer EnergyCost = 3
+	property integer EnergyCost = 5
 	property integer EnergyInterval = 600
 	@Sync
 	property boolean EnergyLoaded = false
@@ -372,6 +375,13 @@ script PlayerEngrave extends Component
 	method void LoadEnergy()
 		-- 최초에는 30개. 기존 계정은 저장된 수량과 다음 충전 시각에서 미접속 충전도 복원한다.
 		if self._T.energyBusy then return end
+		-- 최대치가 패키지(로스터)에 달려 있으므로 로스터를 먼저 기다린다 (0.5초마다 다시)
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if roster == nil or not roster.RosterLoaded then
+			self.EnergyRetryTimer = 0.5
+			return
+		end
+		self:SyncEnergyCap()
 		self.EnergyRetryTimer = self.LoadRetryDelay
 		self._T.energyBusy = true
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
@@ -390,19 +400,40 @@ script PlayerEngrave extends Component
 			end
 			data = decoded
 		end
-		self.Energy = math.max(0, math.min(self.EnergyMax, math.floor(data["amount"] or self.EnergyMax)))
+		local cap = self:EnergyCap()
+		self.Energy = math.max(0, math.min(cap, math.floor(data["amount"] or self.EnergyBaseMax)))
 		self.EnergyNextAt = math.max(0, data["next"] or 0)
 		self.EnergyLoaded = true
 		self:RechargeEnergyAt(self:EnergyNow())
 		log("[VRF] energy loaded amount=" .. tostring(self.Energy) .. " remaining=" .. tostring(self.EnergyRemaining))
 	end
 
+	method integer EnergyCap()
+		-- 입장 에너지 최대치 하나로 모은 함수: 서버 = 기본 30 → 패키지(로스터 PkgLevel)로 45·60, 클라이언트 = Sync된 EnergyMax.
+		if not self:IsServer() then return self.EnergyMax end
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if roster == nil or not roster.RosterLoaded then return self.EnergyMax end
+		return roster:PkgEnergyCap(self.EnergyBaseMax)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncEnergyCap()
+		-- 최대치가 바뀌었으면 Sync 값(EnergyMax)을 갱신하고 충전 타이머를 다시 맞춘다 (패키지 구매·초기화·불러오기 때 로스터가 부른다).
+		local cap = self:EnergyCap()
+		if self.EnergyMax == cap then return end
+		local old = self.EnergyMax
+		self.EnergyMax = cap
+		if self.EnergyLoaded then self:RechargeEnergyAt(self:EnergyNow()) end
+		log("[VRF] energy cap " .. tostring(old) .. " -> " .. tostring(cap) .. " energy=" .. tostring(self.Energy))
+	end
+
 	@ExecSpace("ServerOnly")
 	method void RechargeEnergyAt(number now)
 		-- 누락된 충전 횟수를 한 번에 반영하고 잔여 시간을 보존한다. 가득 찬 뒤의 시간은 비축하지 않는다.
 		if not self.EnergyLoaded or self._T.energyBusy then return end
-		if self.Energy >= self.EnergyMax then
-			self.Energy = self.EnergyMax
+		local cap = self:EnergyCap()
+		if self.Energy >= cap then
+			self.Energy = cap
 			self.EnergyNextAt = 0
 			self.EnergyRemaining = 0
 			return
@@ -410,9 +441,9 @@ script PlayerEngrave extends Component
 		if self.EnergyNextAt <= 0 then self.EnergyNextAt = now + self.EnergyInterval end
 		if now >= self.EnergyNextAt then
 			local gained = math.floor((now - self.EnergyNextAt) / self.EnergyInterval) + 1
-			self.Energy = math.min(self.EnergyMax, self.Energy + gained)
+			self.Energy = math.min(cap, self.Energy + gained)
 			self.EnergyNextAt = self.EnergyNextAt + gained * self.EnergyInterval
-			if self.Energy >= self.EnergyMax then self.EnergyNextAt = 0 end
+			if self.Energy >= cap then self.EnergyNextAt = 0 end
 			log("[VRF] energy recharge amount=" .. tostring(self.Energy))
 		end
 		self.EnergyRemaining = self.EnergyNextAt > 0 and math.max(0, math.ceil(self.EnergyNextAt - now)) or 0
@@ -439,7 +470,7 @@ script PlayerEngrave extends Component
 		end
 		local amount = self.Energy - self.EnergyCost
 		local nextAt = self.EnergyNextAt
-		if self.Energy >= self.EnergyMax then nextAt = now + self.EnergyInterval end
+		if self.Energy >= self:EnergyCap() then nextAt = now + self.EnergyInterval end
 		self._T.energyBusy = true
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		local code = ds:SetAndWait(self.EnergyKey, _HttpService:JSONEncode({ amount = amount, next = nextAt }))
@@ -1039,6 +1070,35 @@ script PlayerEngrave extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method boolean GiveRelic(string id)
+		-- 일일 상점: 정해진 유물 1개 지급 (상점 칸에 미리 정해 둔 Id). 처음이면 Lv1 활성화, 이미 있으면 보유 개수 +1 (열쇠 뽑기와 같은 규칙). 바로 저장.
+		if not self.RelicLoaded or self._T.relicById == nil or self._T.relicById[id] == nil then return false end
+		local st = self._T.relicState[id]
+		if st == nil then
+			st = { lv = 0, cnt = 0, fail = 0 }
+			self._T.relicState[id] = st
+		end
+		if st.lv <= 0 then st.lv = 1 else st.cnt = st.cnt + 1 end
+		self:SyncRelics()
+		self:SaveRelics()
+		log("[VRF] relic give " .. id .. " lv=" .. tostring(st.lv) .. " cnt=" .. tostring(st.cnt))
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method string RandomShopRelic()
+		-- 일일 상점에 올릴 유물 하나 (만렙이 아닌 것 중 무작위). 없으면 "".
+		if not self.RelicLoaded then return "" end
+		local pool = {}
+		for _, r in ipairs(self._T.relics or {}) do
+			local st = self._T.relicState[r.id]
+			if st == nil or st.lv < self.RelicMaxLv then table.insert(pool, r.id) end
+		end
+		if #pool == 0 then return "" end
+		return pool[_UtilLogic:RandomIntegerRange(1, #pool)]
+	end
+
+	@ExecSpace("ServerOnly")
 	method void FlushRelics()
 		-- 바뀐 유물·열쇠가 있으면 저장.
 		if self.RelicLoaded and self.RelicDirty then self:SaveRelics() end
@@ -1602,10 +1662,9 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("ServerOnly")
 	method void AddSkillBooks(integer n)
-		-- 전투 중 스킬북 획득: 표시만 바꾸고 판이 끝날 때 저장.
-		if not self.SkillLoaded or n <= 0 then return end
-		self.SkillBooks = self.SkillBooks + n
-		self.SkillDirty = true
+		-- 전투 중 스킬북 획득 → 2026-12-08 스킬북 폐지. 호출이 남아 있어도 아무것도 주지 않는다 (저장값은 읽기만 유지).
+		if n <= 0 then return end
+		log("[VRF] skill books give ignored n=" .. tostring(n))
 	end
 
 	@ExecSpace("ServerOnly")

@@ -1,8 +1,10 @@
+> 최신 기준: 2026-12-08 · 상태: 일부 유효 — 물리/마법·속성·명중/회피 능력치 설계(구현됨). 스킬 칸·스킬 개편 관련 언급은 옛 기록이며 스킬은 `../Character-Skill-System.md`
+
 # 전투 능력치 개편 명세 — 물리/마법 · 속성 · 명중/회피
 
 - 작성일: 2026-11-24
 - 상태: **설계 문서 (코드 미변경)**. 사용자 확인 후 구현한다.
-- 함께 볼 문서: [../Boss/Boss-Stage-Spec.md](../Boss/Boss-Stage-Spec.md), [../Boss/Field-Boss-Map.md](../Boss/Field-Boss-Map.md), `Docs/Skills/Skill-Overhaul-Spec.md`(다른 담당 작성 중 — 스킬별 물리/마법·속성 태그), [../Job-Redesign/00-Master-Spec.md](../Job-Redesign/00-Master-Spec.md), [../UI-Design-System.md](../UI-Design-System.md)
+- 함께 볼 문서: [../Boss/Boss-Stage-Spec.md](../Boss/Boss-Stage-Spec.md), [../Boss/Field-Boss-Map.md](../Boss/Field-Boss-Map.md), `Archive/Docs-20261208/Skills/Skill-Overhaul-Spec.md`(다른 담당 작성 중 — 스킬별 물리/마법·속성 태그), [../../Archive/Docs-20261208/Job-Redesign/00-Master-Spec.md](../../Archive/Docs-20261208/Job-Redesign/00-Master-Spec.md), [../UI-Design-System.md](../UI-Design-System.md)
 
 ---
 

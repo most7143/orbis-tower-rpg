@@ -34,9 +34,10 @@ script PlayerQuest extends Component
 	property string QuestResult = ""
 
 	-- ───── 일일·주간 임무 (2026-12-03). 저장 키 OrbisMissionV1. 한국 시간 0시(일일)·월요일 0시(주간) 초기화.
-	-- 정의: Id,기간(d/w),종류,목표,보상종류,보상수량 ; 로 구분. bonus = 같은 기간 일반 임무 받은 개수, daily = 일일 보너스 받은 횟수.
+	-- 정의: Id,기간(d/w),종류,목표,보상종류,보상수량[,추가보상종류,추가보상수량] ; 로 구분. bonus = 같은 기간 일반 임무 받은 개수, daily = 일일 보너스 받은 횟수.
+	-- 추가 보상은 energy 만 지원 (2026-12-08 1년 설계: 일일 보너스 BD에 입장 에너지 15, 최대치까지만 채움).
 	property string MissionKey = "OrbisMissionV1"
-	property string MissionDefs = "D1,d,run,5,dia,30;D2,d,kill,500,meso,30000;D3,d,boss,1,dia,30;D4,d,offline,1,dia,20;D5,d,attend,1,meso,10000;BD,d,bonus,5,dia,100;W1,w,run,30,dia,100;W2,w,boss,10,dia,150;W3,w,draw,30,dia,100;W4,w,kill,3000,meso,200000;W5,w,daily,5,dia,150;BW,w,bonus,5,dia,300"
+	property string MissionDefs = "D1,d,run,5,dia,30;D2,d,kill,500,meso,30000;D3,d,boss,1,dia,30;D4,d,offline,1,dia,20;D5,d,attend,1,meso,10000;BD,d,bonus,5,dia,100,energy,15;W1,w,run,30,dia,100;W2,w,boss,10,dia,150;W3,w,draw,30,dia,100;W4,w,kill,3000,meso,200000;W5,w,daily,5,dia,150;BW,w,bonus,5,dia,300"
 	@Sync
 	property boolean MissionLoaded = false
 	-- "일키|주키|D1=3,D2=120,...|D1,BD" (진행|받은 Id)
@@ -386,7 +387,7 @@ script PlayerQuest extends Component
 			local f = {}
 			for v in string.gmatch(part, "[^,]+") do table.insert(f, v) end
 			if #f >= 6 then
-				table.insert(list, { id = f[1], per = f[2], kind = f[3], count = math.max(1, math.floor(tonumber(f[4]) or 1)), rtype = f[5], ramount = math.floor(tonumber(f[6]) or 0) })
+				table.insert(list, { id = f[1], per = f[2], kind = f[3], count = math.max(1, math.floor(tonumber(f[4]) or 1)), rtype = f[5], ramount = math.floor(tonumber(f[6]) or 0), r2type = f[7] or "", r2amount = math.floor(tonumber(f[8] or "") or 0) })
 			end
 		end
 		self._T.mdefs = list
@@ -594,6 +595,17 @@ script PlayerQuest extends Component
 		local roster = self.Entity:GetComponent("script.PlayerRoster")
 		if def.rtype == "meso" and (gear == nil or not gear.GearLoaded) then return self:MissionReply("notready", "") end
 		if def.rtype == "dia" and (roster == nil or not roster.RosterLoaded) then return self:MissionReply("notready", "") end
+		-- 추가 보상(입장 에너지): 에너지 저장이 겹치지 않게 미리 확인한다. 최대치면 넘치는 만큼은 버린다 (임무 수령은 막지 않음)
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		---@type PlayerAttendance
+		local att = self.Entity:GetComponent("script.PlayerAttendance")
+		local giveEnergy = def.r2type == "energy" and def.r2amount > 0
+		if giveEnergy then
+			if eng == nil or not eng.EnergyLoaded or att == nil then return self:MissionReply("notready", "") end
+			if eng._T.energyBusy == true then return self:MissionReply("busy", "") end
+			if roster ~= nil and roster._T.energyBuyBusy == true then return self:MissionReply("busy", "") end
+		end
 		self._T.mbusy = true
 		m.c[id] = true
 		local weeklyHit = false
@@ -628,9 +640,21 @@ script PlayerQuest extends Component
 		elseif def.rtype == "dia" then
 			roster:GiveDiamonds(def.ramount)
 		end
+		-- 결과 문자열 뒤에 붙일 추가 보상 표기
+		local extra = ""
+		if giveEnergy then
+			-- 에너지는 맨 뒤에 지급 (저장 실패해도 앞 보상·받음 표시는 유지, 경고만 남김)
+			local got = att:GiveEnergy(eng, def.r2amount, ds)
+			if got < 0 then
+				log_warning("[VRF] mission energy save failed id=" .. id)
+				got = 0
+			end
+			extra = ",energy:" .. tostring(got)
+			log("[VRF] mission bonus energy +" .. tostring(got) .. " id=" .. id)
+		end
 		self._T.mbusy = false
 		self:MissionSync()
-		return self:MissionReply("ok", id .. ":" .. def.rtype .. ":" .. tostring(def.ramount))
+		return self:MissionReply("ok", id .. ":" .. def.rtype .. ":" .. tostring(def.ramount) .. extra)
 	end
 
 	@ExecSpace("ServerOnly")

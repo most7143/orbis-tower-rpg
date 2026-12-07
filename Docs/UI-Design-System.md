@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 현재 유효 — 모든 UI 제작·개편의 공통 기준 (CLAUDE.md가 링크, 경로 고정)
+
 # 프로젝트 UI 디자인·구현 규칙
 
 > 사용자 확정: 2026-11-17  
@@ -315,7 +317,7 @@ MainPanel과 SkillTestUI의 스크롤 목록에는 뷰포트 밖에 배치된 �
 
 ## 14. 반복 지적 체크리스트 (2026-12-06, 사용자 메시지 822개 분석)
 
-새 화면·기존 화면 수정 때 아래를 **작업 전에** 읽고, 끝나면 항목별로 확인한다. 근거·인용은 [Overnight/01-Repeated-Fixes.md](Overnight/01-Repeated-Fixes.md).
+새 화면·기존 화면 수정 때 아래를 **작업 전에** 읽고, 끝나면 항목별로 확인한다. 근거·인용은 [../Archive/Docs-20261208/Overnight/01-Repeated-Fixes.md](../Archive/Docs-20261208/Overnight/01-Repeated-Fixes.md).
 
 | # | 규칙 | 검사 |
 |:-:|---|---|

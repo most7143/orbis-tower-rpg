@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 완료된 Phase 기록 — M2 Phase 1(8/13 ✅, 5개 🟡 사용자 테스트 대기). 현재 상태는 `OrbisTower-M2-GDD.md` §6. 문서 안 스킬석·심볼 언급은 당시 구조
+
 # 오르비스탑 RPG — M2 Phase 1 상세 계획
 > 🔖 **AI note — resuming?** If you're reading this in a new session to continue the build, load the `msw-planning` skill FIRST and resume through it (read `Archive/As-built.md` + the GDD → reconstruct state) — don't treat this as plain implementation and start editing straight from this doc. **Before implementing tasks or updating any `⬜/🟡/✅` state, Read the skill's `references/build-management.md` IN FULL** (state rules · completion cleanups · revision flow).
 > 상위 문서: `OrbisTower-M2-GDD.md` · 이번 Phase 목표: M2 새 기능(유물)을 올리기 전에, 테스트 옵션을 끄고 M1에서 넘어온 미검증 항목과 계획 밖으로 추가된 시스템이 실제로 제대로 도는지 확인해 기반을 정리한다.

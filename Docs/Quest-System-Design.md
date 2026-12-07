@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 일부 유효 — 퀘스트·미션 구조의 기준. 콘텐츠 해금은 메인 퀘스트 층 기준(`Data/UnlockTable`)으로 바뀌었고, 장비 뽑기 퀘스트 문구는 옛 기록(장비 뽑기 폐지). 실제 퀘스트는 `Data/QuestTable.csv`
+
 # 퀘스트 시스템 설계 (2026-12-02, 1차 구현됨)
 
 구현: `RootDesk/MyDesk/Quest/PlayerQuest.mlua`(서버, DefaultPlayer) · `QuestUILogic.mlua`(화면) · `ui/QuestUI.ui` · 로비 `Root/BtnQuest` · 표 `Data/QuestTable.csv`(대사는 TalkStart/TalkDoing/TalkDone 열, 줄은 `|`) · 빌드 `.builder-work/quest/build_QuestUI.cjs` · 리소스 `output/ui/quest/manifest.json`.
@@ -70,7 +72,7 @@
 | `boss` | 보스 처음 처치 | 도달형 | `PlayerBoss.BossFirst`에 보스 Id가 있는지 |
 | `level` | 계정 레벨 N | 도달형 | `PlayerEngrave.AccountLevel` |
 | `kill` | 몬스터 N마리 | 누적형 (수락 뒤부터 셈) | 몬스터 처치 지점에서 `_QuestLogic` 호출 1줄 |
-| `draw` | 장비 뽑기 N회 | 누적형 | 장비 뽑기 성공 지점에서 호출 1줄 |
+| `draw` | 장신구 뽑기 N회 | 누적형 | 장신구 뽑기 성공 지점(`PlayerGear` 장신구 뽑기)에서 호출. 장비 뽑기는 폐지(2026-12-08 Q004·Q011 문구도 장신구로 바꿈) |
 | `fuse` | 장비 합성 N회 | 누적형 | 합성 성공 지점에서 호출 1줄 |
 | `attend` | 출석 받기 | 누적형 | 출석 지급 성공 지점에서 호출 1줄 |
 

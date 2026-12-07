@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 참고 자료 — 원본 스킬 데이터 → 게임 적용 규칙. '몬스터 3칸' 전제는 `../../../Combat-NoCell-Plan.md`로 바뀜
+
 # B단계 적용 설계 (원본 스킬 데이터 → 게임)
 
 작성 2026-11-26 · 구현 에이전트. 근거: `Field-Meaning.md` 부록 A·B, `Resources.md`/`resources.json`, `Docs/Monster/Frame-Data.md`.

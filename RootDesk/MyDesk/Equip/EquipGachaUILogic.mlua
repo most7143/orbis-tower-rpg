@@ -15,10 +15,14 @@ script EquipGachaUILogic extends Logic
 	-- 2026-12-04: [스킬] 탭 = 스킬 뽑기 패널(SkillGachaUILogic)
 	property Entity tab4 = "4ed6d6f2-410e-4c30-9236-ec7e521fbdd5"
 	property Entity skillPanel = "21b5d936-82bd-4225-8f01-50e56158e38d"
+	-- 2026-12-08: 재화 탭 [상점] (탭 번호 5, 맨 왼쪽) = ShopUILogic 패널. [패키지] (탭 번호 6, 상점 오른쪽) = ShopUILogic 패키지 패널
+	-- 상점·패키지 탭과 패널은 빌드 스크립트(.builder-work/currency_shop/build.cjs)가 다시 만들 수 있어 OnBeginPlay에서 경로로 다시 찾는다
+	property Entity tab0 = "d3d9cb3e-6a95-4696-9ae0-36dbba1760b0"
+	property Entity shopPanel = "7d1710a8-c5e7-4a23-9e88-e93729bfa07e"
 	property string RootPath = "/ui/CharGachaUI/Root"
 	-- 위 탭 첫 칸 X와 칸 간격 (숨긴 탭을 빼고 붙여 놓을 때)
-	property number TabX0 = -776
-	property number TabGap = 320
+	property number TabX0 = -818
+	property number TabGap = 240
 	property number RevealStart = 0.25
 	property number RevealInterval = 0.12
 	property number BusyTimeout = 5
@@ -31,13 +35,21 @@ script EquipGachaUILogic extends Logic
 	method void OnBeginPlay()
 		-- 탭·버튼·결과 칸·부위 칸 연결. 처음 탭은 [장비], 처음 부위는 무기.
 		self.clickHandlers = {}
-		self._T.tab = 1
+		self._T.tab = 5
 		self._T.part = "Weapon"
 		self._T.parts = { "Weapon", "Cap", "Coat", "Glove", "Cape" }
 		self._T.open = false
 		self._T.busy = 0
 		self._T.queue = {}
 		self._T.items = {}
+		local t0 = self:E("/Tab0")
+		if isvalid(t0) then self.tab0 = t0 end
+		local sp = self:E("/Shop")
+		if isvalid(sp) then self.shopPanel = sp end
+		self._T.tab6 = self:E("/Tab6") -- [패키지] 탭
+		self._T.pkgPanel = self:E("/Pkg")
+		self:Bind(self.tab0, function() self:SetTab(5) end)
+		self:Bind(self._T.tab6, function() self:SetTab(6) end)
 		self:Bind(self.tab1, function() self:SetTab(1) end)
 		self:Bind(self.tab2, function() self:SetTab(2) end)
 		self:Bind(self.tab3, function() self:SetTab(3) end)
@@ -117,6 +129,8 @@ script EquipGachaUILogic extends Logic
 		_PetRelicGachaUILogic:OnShow(0)
 		_AccGachaUILogic:OnShow(false)
 		_SkillGachaUILogic:OnShow(false)
+		_ShopUILogic:OnShow(false)
+		_ShopUILogic:OnShowPkg(false)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -135,7 +149,7 @@ script EquipGachaUILogic extends Logic
 		-- 탭 바꾸기 (연출 중에도 허용). 펫·유물은 층수 해금 전이면 잠금 글자만 툴팁으로.
 		if self._T.tab == tab then return end
 		local lockId = ""
-		if tab == 2 then lockId = "Pet" elseif tab == 3 then lockId = "Relic" end
+		if tab == 1 then lockId = "Slot" elseif tab == 2 then lockId = "Pet" elseif tab == 3 then lockId = "Relic" end
 		if lockId ~= "" and not _UnlockRules:IsOpenLocal(lockId) then return end
 		if tab == 4 then return end
 		self._T.tab = tab
@@ -147,7 +161,8 @@ script EquipGachaUILogic extends Logic
 	method void ApplyTabVisibility()
 		-- 2026-12-06: 해금 전 탭(펫·유물)은 아예 숨기고, 보이는 탭만 왼쪽부터 붙여 놓는다. 열리면 다시 보인다.
 		-- 2026-12-07: 스킬 뽑기 폐지(스킬 고정 + 스킬 포인트) → [스킬] 탭은 늘 숨김
-		local tabs = { { self.tab1, "" }, { self.tab2, "Pet" }, { self.tab3, "Relic" }, { self.tab4, "Closed" } }
+		-- 2026-12-08: [상점]은 늘 맨 왼쪽, 그다음 [패키지], 뽑기 탭(장신구)은 슬롯 해금(3층) 뒤에 보인다
+		local tabs = { { self.tab1, "Slot" }, { self.tab2, "Pet" }, { self.tab3, "Relic" }, { self.tab4, "Closed" } }
 		local key = ""
 		for _, t in ipairs(tabs) do
 			local on = t[2] == "" or (t[2] ~= "Closed" and _UnlockRules:IsOpenLocal(t[2]))
@@ -156,6 +171,12 @@ script EquipGachaUILogic extends Logic
 		if self._T.tabVisKey == key then return end
 		self._T.tabVisKey = key
 		local k = 0
+		for _, fixed in ipairs({ self.tab0, self._T.tab6 }) do
+			if isvalid(fixed) then
+				fixed.UITransformComponent.anchoredPosition = Vector2(self.TabX0 + k * self.TabGap, fixed.UITransformComponent.anchoredPosition.y)
+				k = k + 1
+			end
+		end
 		for i, t in ipairs(tabs) do
 			local e = t[1]
 			if isvalid(e) then
@@ -168,8 +189,8 @@ script EquipGachaUILogic extends Logic
 			end
 		end
 		-- 지금 탭이 숨겨졌으면 첫 탭으로
-		local cur = self._T.tab or 1
-		if string.sub(key, cur, cur) == "0" and self._T.open then self:SetTab(1) end
+		local cur = self._T.tab or 5
+		if cur >= 1 and cur <= 4 and string.sub(key, cur, cur) == "0" and self._T.open then self:SetTab(5) end
 		log("[VRF] gacha tabs visible=" .. key)
 	end
 
@@ -177,8 +198,10 @@ script EquipGachaUILogic extends Logic
 	method void ApplyTab()
 		-- [장비] = 장비 패널, [펫]·[유물] = PetRelicGachaUILogic 패널. 캐릭터 배너·결과·창은 항상 끈다.
 		local tab = self._T.tab
-		if tab < 1 or tab > 4 then tab = 1 end
+		if tab < 1 or tab > 6 then tab = 5 end
 		self._T.tab = tab
+		_UIButtonLogic:SetSelected(self.tab0, tab == 5)
+		if isvalid(self._T.tab6) then _UIButtonLogic:SetSelected(self._T.tab6, tab == 6) end
 		_UIButtonLogic:SetSelected(self.tab1, tab == 1)
 		_UIButtonLogic:SetSelected(self.tab2, tab == 2)
 		_UIButtonLogic:SetSelected(self.tab3, tab == 3)
@@ -193,6 +216,8 @@ script EquipGachaUILogic extends Logic
 		if isvalid(self.petPanel) then self.petPanel:SetEnable(tab == 2) end
 		if isvalid(self.relicPanel) then self.relicPanel:SetEnable(tab == 3) end
 		if isvalid(self.skillPanel) then self.skillPanel:SetEnable(tab == 4) end
+		if isvalid(self.shopPanel) then self.shopPanel:SetEnable(tab == 5) end
+		if isvalid(self._T.pkgPanel) then self._T.pkgPanel:SetEnable(tab == 6) end
 		-- [스킬] 탭은 다이아 대신 스킬북 보유 수를 같은 자리에 보여 준다
 		for _, r in ipairs({ "/DiaIcon", "/DiaText" }) do
 			local d = self:E(r)
@@ -203,6 +228,8 @@ script EquipGachaUILogic extends Logic
 			_AccGachaUILogic:OnShow(tab == 1)
 			_SkillGachaUILogic:OnShow(tab == 4)
 		end
+		_ShopUILogic:OnShow(self._T.open and tab == 5)
+		_ShopUILogic:OnShowPkg(self._T.open and tab == 6)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -263,8 +290,8 @@ script EquipGachaUILogic extends Logic
 		if hold >= maxHold then holdCol = "#D94545" end
 		self:SetText("/Equip/Info/Hold", "보유 <color=" .. holdCol .. ">" .. tostring(hold) .. "</color> / " .. tostring(maxHold))
 		local busy = self._T.busy > 0 or #self._T.queue > 0
-		local c1 = math.floor(gear:Cfg("EquipPull1Cost", 100))
-		local c10 = math.floor(gear:Cfg("EquipPull10Cost", 900))
+		local c1 = math.floor(gear:Cfg("EquipPull1Cost", 300))
+		local c10 = math.floor(gear:Cfg("EquipPull10Cost", 2700))
 		_CharGachaUILogic:GxCost(self:E("/Equip/Result/BtnOne"), "1회", _CharGachaUILogic.DiaRUID, c1)
 		_CharGachaUILogic:GxCost(self:E("/Equip/Result/BtnTen"), "10회", _CharGachaUILogic.DiaRUID, c10)
 		_UIButtonLogic:SetDisabled(self:E("/Equip/Result/BtnOne"), busy or roster.Diamonds < c1 or hold + 1 > maxHold)

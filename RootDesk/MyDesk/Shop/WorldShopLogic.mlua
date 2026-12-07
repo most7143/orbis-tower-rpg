@@ -1,0 +1,30 @@
+@Logic
+script WorldShopLogic extends Logic
+
+	-- 월드샵 결제(레드 다이아 충전) 지급 콜백. 상품 Id ↔ 레드 다이아 수량은 ShopTable(Group=pay, ProductId)에 적는다.
+	-- 상품은 크리에이터 웹에서 등록한 뒤 ProductId 칸을 채운다. 비어 있으면 화면에서 구매 창을 열지 않는다.
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 서버 시작 시 지급 콜백 등록.
+		_WorldShopService:SetProcessPurchaseCallback(function(info) return self:Process(info) end)
+		log("[VRF] worldshop callback set")
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Process(any info)
+		-- 산 사람의 로스터에 레드 다이아를 넣는다. 접속 중이 아니거나 불러오기 전이면 false(다음에 다시 처리됨).
+		if info == nil then return false end
+		local player = _UserService:GetUserEntityByUserId(info.UserId)
+		if not isvalid(player) then
+			log_warning("[VRF] worldshop user not found " .. tostring(info.UserId))
+			return false
+		end
+		local roster = player:GetComponent("script.PlayerRoster")
+		if roster == nil then return false end
+		local ok = roster:ProcessWorldShopPurchase(info)
+		-- 구매 기록 (출시 환경 전용 API라 Maker에서는 실패해도 넘어간다)
+		if ok then pcall(function() _LogStorageService:LogPurchaseInfo(info, "red_diamond") end) end
+		return ok
+	end
+end

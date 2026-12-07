@@ -17,7 +17,7 @@ script RegionSelectLogic extends Logic
 	property string SlotPressed = "02b8859c01824a5c9295b43abd035d4c"
 	property string SlotDisabled = "cc28857170484a48b02d81289e52ca30"
 	property string SlotSelected = "2fb9188d63824034982c468fec963cb1"
-	property number StarTimeLimit = 600
+	property number StarTimeLimit = 1200
 	-- 행 이미지 (기본·호버·누름·선택·선택 호버·선택 누름·비활성)
 	property string RowNormal = "30594a44bc494ed8bfc23af64dda9cc4"
 	property string RowHighlight = "70605ef871c44579afb2e7ef017657b9"
@@ -82,6 +82,10 @@ script RegionSelectLogic extends Logic
 		-- 보상 배수 선택 (1배 ↔ 3배 ↔ 5배)
 		self:OnClick("MulSel/Prev", function() self:StepMul(-1) end)
 		self:OnClick("MulSel/Next", function() self:StepMul(1) end)
+		-- 2026-12-08: 3배·5배는 패키지 해금. 잠긴 배수의 자물쇠를 누르면 해금 위치 툴팁
+		self:OnClick("MulSel/Text/Lock", function() self:ShowMulLockTip() end)
+		local lockE = self:E("MulSel/Text/Lock")
+		if isvalid(lockE) then _TooltipLogic:Register(lockE, function() self:ShowMulLockTip() end) end
 		self:OnClick("sectionChestButton0", function() self:Claim() end)
 		self:ConnectTooltips()
 		-- 탑 층 칸 5개: 누르면 그 층 선택(입장·에너지 소모 없음), 칸 그림은 선택 × 입력 상태로 직접 칠한다
@@ -128,10 +132,13 @@ script RegionSelectLogic extends Logic
 	method void ConnectTooltips()
 		-- 툴팁: 보상 아이콘(글자 툴팁), 누적 별 상자(아이템 목록 툴팁, 받을 수 있으면 누를 때 수령).
 		local items = {
-			goldMeso = { "금색 메소", "장비 칸(슬롯) 강화 비용으로 쓰는 메소입니다. 전투 스테이지를 클리어할 때마다 얻고, 층 보스를 쓰러뜨리면 더 많이 얻습니다." },
-			feather = { "여신의 깃털", "여신의 축복을 강화하는 데 쓰는 깃털입니다. 지역을 클리어하면 얻고, 전투 중 일정 확률로 추가로 얻습니다." },
-			scroll = { "주문서", "장비 칸(슬롯) 강화 성공 확률을 높이는 공용 주문서입니다 (하급 +5%p · 중급 +10%p · 상급 +20%p). 전투 중 일정 확률로 얻습니다." },
+			goldMeso = { "금색 메소", "레벨업·스킬 강화·큐브에 씁니다. 스테이지를 클리어할 때마다 얻습니다." },
+			feather = { "여신의 깃털", "여신의 축복 강화에 씁니다. 전투 중 확률로 얻습니다." },
+			-- 2026-12-08: 슬롯 주문서 폐지 → 같은 칸을 성장의 비약(정예·보스 처치 보상)으로 바꿔 보여 준다
+			scroll = { "성장의 비약", "캐릭터 레벨업에 씁니다. 정예·보스를 쓰러뜨리면 얻습니다." },
 		}
+		local elixirIcon = self:E("scroll")
+		if isvalid(elixirIcon) then _IconLogic:Set(elixirIcon, "77c887f29c5841e7a24f2b7d9b95769f") end
 		for key, info in pairs(items) do
 			local e = self:E(key)
 			if isvalid(e) then
@@ -193,8 +200,13 @@ script RegionSelectLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void ShowChestTip(Entity e)
 		-- 누적 별 상자 아이템 목록 툴팁: 여신의 깃털 + 다이아 (상자마다 같음).
+		-- 제목: 누적 별 n개 · 받을 수 있는 상자 수 (여러 개 쌓였을 때도 뜻이 보이게)
 		local list = { "804a3c5f7abe4ad48f6e428e112da0a5", "81462aeb825b4660991cef05651271cf" }
-		_TooltipLogic:ShowItems(e, "별 " .. tostring(self:ChestNeed()) .. "개 보상", list)
+		local total = self:TotalStars()
+		local ready = math.max(0, math.floor(total / self.StarChestStars) - self:ChestGot())
+		local title = "누적 별 " .. tostring(total) .. "개"
+		if ready > 0 then title = title .. " · 상자 " .. tostring(ready) .. "개" end
+		_TooltipLogic:ShowItems(e, title, list)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -237,6 +249,18 @@ script RegionSelectLogic extends Logic
 				end
 				if #list == 0 and m.name ~= "" then table.insert(list, m) end
 				table.insert(self._T.floors, { name = ft:GetCell(i, "FloorName") or (tostring(i) .. "층"), mon = m.name, stand = m.stand, pano = ft:GetCell(i, "PanoRUID") or "", mons = list })
+			end
+		end
+		-- 그림이 없는 층은 가장 가까운 층(같은 거리면 아래층)의 그림을 쓴다
+		local fl = self._T.floors
+		for i = 1, #fl do
+			if fl[i].pano == "" then
+				for d = 1, #fl do
+					local lo = fl[i - d]
+					local hi = fl[i + d]
+					if lo ~= nil and lo.pano ~= "" then fl[i].pano = lo.pano break end
+					if hi ~= nil and hi.pano ~= "" then fl[i].pano = hi.pano break end
+				end
 			end
 		end
 	end
@@ -687,7 +711,9 @@ script RegionSelectLogic extends Logic
 		local total = self:TotalStars()
 		local claimedN = self:ChestGot()
 		local need = self:ChestNeed()
-		self:SetText("sectionCountPill/sectionCount", tostring(total) .. " / " .. tostring(need), nil)
+		-- 표시 = 이번 상자 단계 진행 "모은 별 / 15" (예전 "누적 50 / 기준 15"는 받지 않은 상자가 쌓이면 뜻이 거꾸로 보였다, 2026-12-08). 누적·받을 상자 수는 툴팁
+		local stepStars = math.max(0, math.min(self.StarChestStars, total - claimedN * self.StarChestStars))
+		self:SetText("sectionCountPill/sectionCount", tostring(stepStars) .. " / " .. tostring(self.StarChestStars), nil)
 		if (self._T.hintTime or 0) <= 0 then
 			self:SetText("sectionHint", "", nil)
 		end
@@ -711,10 +737,26 @@ script RegionSelectLogic extends Logic
 		local canPay = eng ~= nil and eng.Loaded and eng.EnergyLoaded and eng.Energy >= cost
 		local ready = eng ~= nil and eng.Loaded and eng.EnergyLoaded
 		local enter = self:E("enter")
-		if isvalid(enter) then enter.ButtonComponent.Enable = not locked and ready and not self._T.entering end
+		-- 2026-12-08: 패키지가 없어 잠긴 배수면 입장 버튼도 비활성 모양 (이유는 배수 옆 자물쇠 툴팁)
+		local enterOn = not locked and ready and not self._T.entering and mul <= self:MaxMul()
+		if isvalid(enter) then
+			enter.ButtonComponent.Enable = enterOn
+			_UIButtonLogic:SetDisabled(enter, not enterOn)
+		end
 		-- 버튼 = 번개 아이콘 + 이번 소모량(배수 반영 3·9·15). 배수는 아래 선택기 ‹ ×N › (1배 흰색, 3·5배 노랑, 끝 화살표는 흐리게)
 		local label = tostring(cost)
-		self:SetText("MulSel/Text", "×" .. tostring(mul), mul > 1 and Color(1, 0.84, 0.35, 1) or Color(1, 1, 1, 1))
+		-- 패키지가 없어 잠긴 배수는 회색 글자 + 자물쇠 (누르면 툴팁, 입장은 Enter가 막는다)
+		local mulLocked = mul > self:MaxMul()
+		local mulColor = Color(1, 1, 1, 1)
+		if mulLocked then mulColor = Color(0.62, 0.65, 0.70, 1) elseif mul > 1 then mulColor = Color(1, 0.84, 0.35, 1) end
+		self:SetText("MulSel/Text", "×" .. tostring(mul), mulColor)
+		self:SetShown("MulSel/Text/Lock", mulLocked)
+		-- 잠기면 글자를 왼쪽으로 14 옮겨 오른쪽에 자물쇠(글자 기준 +36) 자리를 만든다 → 글자·› 화살표와 안 겹침
+		local mulText = self:E("MulSel/Text")
+		if isvalid(mulText) then
+			local wantX = mulLocked and -14 or 0
+			if mulText.UITransformComponent.anchoredPosition.x ~= wantX then mulText.UITransformComponent.anchoredPosition = Vector2(wantX, 0) end
+		end
 		_UIButtonLogic:SetDisabled(self:E("MulSel/Prev"), mul <= 1)
 		_UIButtonLogic:SetDisabled(self:E("MulSel/Next"), mul >= 5)
 		-- 에너지가 모자라면 숫자를 빨갛게 (누르면 에너지 구매 창)
@@ -730,6 +772,25 @@ script RegionSelectLogic extends Logic
 		local m = _AutoRunLogic.Mul
 		if m ~= 3 and m ~= 5 then return 1 end
 		return m
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer MaxMul()
+		-- 패키지로 열린 최대 배수 (없음 1 · 3배 패키지 3 · 5배 패키지 5). 서버 LobbyManager도 같은 값으로 검사한다.
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return 1 end
+		local roster = p:GetComponent("script.PlayerRoster")
+		if roster == nil then return 1 end
+		return roster:MaxMul()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowMulLockTip()
+		-- 잠긴 배수 자물쇠 툴팁.
+		local e = self:E("MulSel/Text/Lock")
+		if not isvalid(e) then return end
+		local mul = self:RewardMul()
+		_TooltipLogic:ShowText(e, "×" .. tostring(mul) .. " 보상 잠김", "재화 > 패키지에서 열려요")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -756,7 +817,7 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshEnergy()
-		-- 입장 버튼 아래 에너지 한 줄: "에너지 3 소모 · 보유 30/30" (충전 중이면 다음 충전 시간도).
+		-- 입장 버튼 아래 에너지 한 줄: "에너지 5 소모 · 보유 30/30" (충전 중이면 다음 충전 시간도).
 		local eng = self:Engrave()
 		if eng == nil or not eng.EnergyLoaded then
 			self:SetText("energyPill/energy", "불러오는 중", nil)
@@ -816,6 +877,12 @@ script RegionSelectLogic extends Logic
 		local eng = self:Engrave()
 		if eng == nil or not eng.Loaded or not eng.EnergyLoaded then self:Hint("입장 에너지를 불러오는 중입니다") return end
 		local mul = self:RewardMul()
+		if mul > self:MaxMul() then
+			_UISoundLogic:Play("fail")
+			self:ShowMulLockTip()
+			log("[VRF] region enter mul locked mul=" .. tostring(mul) .. " max=" .. tostring(self:MaxMul()))
+			return
+		end
 		if eng.Energy < self:EntryCost() then
 			_EnergyShopUILogic:Open()
 			log("[VRF] region enter energy short mul=" .. tostring(mul) .. " -> energy shop open")
@@ -919,7 +986,7 @@ script RegionSelectLogic extends Logic
 			self._T.tick = 0.25
 			local eng = self:Engrave()
 			local sig = eng ~= nil and (tostring(eng.StarSeq) .. ":" .. tostring(eng.Energy) .. ":" .. tostring(eng.EnergyLoaded) .. ":" .. tostring(eng.ClearedFloor)) or "-"
-			sig = sig .. ":" .. tostring(_AutoRunLogic.Seq)
+			sig = sig .. ":" .. tostring(_AutoRunLogic.Seq) .. ":" .. tostring(self:MaxMul()) .. ":" .. tostring(eng ~= nil and eng.EnergyMax or 0)
 			if sig ~= self._T.sig then
 				self._T.sig = sig
 				self:Refresh()

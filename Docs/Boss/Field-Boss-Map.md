@@ -1,8 +1,10 @@
+> 최신 기준: 2026-12-08 · 상태: 참고 자료 — 원본 메이플 필드보스 표(`field_boss_map.csv`). 층 번호는 옛 층 구성 기준이므로 실제 층·보스는 `Data/FloorTable.csv`와 `Floor/Region-Floor-Redesign.md`를 따른다
+
 # 층별 필드보스 표 (원본 메이플 기준)
 
 - 작성일: 2026-11-24
 - 기계 판독용 표: [field_boss_map.csv](field_boss_map.csv) (UTF-8 BOM, 층마다 1줄)
-- 함께 볼 문서: [Boss-Stage-Spec.md](Boss-Stage-Spec.md) §3 (필드보스 규칙), [../FloorPlan_Draft.md](../FloorPlan_Draft.md)
+- 함께 볼 문서: [Boss-Stage-Spec.md](Boss-Stage-Spec.md) §3 (필드보스 규칙), [../../Archive/Docs-20261208/FloorPlan_Draft.md](../../Archive/Docs-20261208/FloorPlan_Draft.md)
 
 ## 1. 근거 자료와 판정 방법
 
@@ -10,7 +12,7 @@
 
 | 항목 | 근거 파일 | 비고 |
 |---|---|---|
-| 층의 원본 맵 | `Docs/FloorPlan_Draft.csv`의 `MapId` | 층마다 실제로 쓰는 원본 필드 맵 |
+| 층의 원본 맵 | `Archive/Docs-20261208/FloorPlan_Draft.csv`의 `MapId` | 층마다 실제로 쓰는 원본 필드 맵 |
 | 맵에 나오는 몬스터 | `Etc/Etc/_root.xml`의 `MapObjectInfo.img`(맵별 몬스터 목록) + `Map/Map/Map/Map0~9.xml`의 `life`(type=m) | 두 목록을 합쳤다. 고전 필드보스(머쉬맘·스텀피 등)는 `life`에 없고 `MapObjectInfo`에만 있다 (맵 가져오기 시험 결과와 일치) |
 | 보스 여부 | `UI/UI.xml`의 `UIWindow2.img/MobGage/Mob` (보스 체력바가 붙는 몬스터 1,539종) | **주의:** SSD의 `Mob/Mob.xml`에는 몬스터별 `info`(isBoss·level·elemAttr·PADamage 등)가 들어 있지 않다(BossPattern·QuestCountGroup만 있음). 그래서 `isBoss` 대신 "보스 체력바 등록(MobGage)"을 보스 판정으로 썼다. CSV `BossCheck` 열 = `MobGage` |
 | 레벨·속성 | `_Strings/MonsterBook.xml`의 `episode` (몬스터 도감: "레벨 : Lv.N", "특이사항 : …속성 공격에 약함") | 도감에 없는 몬스터(대체로 빅뱅 이후 지역)는 레벨 "미상" |
@@ -32,7 +34,7 @@
 
 ## 3. 보스 층 배경 — 원본 맵 가져오기 시험 결과 반영
 
-시험 결과([Map-Import-Test.md](Map-Import-Test.md)): 메이커 `maker_import_maplestory_map` 으로 원본 맵 통째 가져오기는 **된다**. 하지만 최신 원본 맵 `life` 에는 필드보스가 거의 없고(예외 103030300 다일), 가져온 맵은 좌표·정렬 레이어가 탑 칸 전투와 맞지 않는다.
+시험 결과([../../Archive/Docs-20261208/Boss/Map-Import-Test.md](../../Archive/Docs-20261208/Boss/Map-Import-Test.md)): 메이커 `maker_import_maplestory_map` 으로 원본 맵 통째 가져오기는 **된다**. 하지만 최신 원본 맵 `life` 에는 필드보스가 거의 없고(예외 103030300 다일), 가져온 맵은 좌표·정렬 레이어가 탑 칸 전투와 맞지 않는다.
 
 **채택 방식 (권장):**
 - 탑은 지금처럼 **`OrbisTower` 맵 하나**로 돈다. 보스 층(층 마지막 스테이지)도 같은 흐름.

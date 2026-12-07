@@ -1,22 +1,25 @@
 # 오르비스탑 RPG — As-built log
 
-> 월드 구현의 현재 상태 기록. 마일스톤이 바뀌어도 유지된다. ⚠️확인 = 조사 추정, 사용자 확인 필요.
+> 최신 기준: 2026-12-08 · 상태: 현재 유효
+> 월드 구현의 현재 상태 기록. 마일스톤이 바뀌어도 유지된다. ⚠️확인 = 조사 추정, 사용자 확인 필요. 문서 색인: `Docs/README.md`.
 
-## Current state (by system)   (2026-12-07 갱신)
+## Current state (by system)   (2026-12-08 갱신)
 | System | Built | Where (key files) | Notes / gotchas |
 |---|---|---|---|
 | 맵 | `.map` 6개, 모두 MapleTile(0) | `map/Lobby` · `OrbisTower` · `SkillTest` · `SkillLab` · `FloorLookTest` · `MapImportTest` | 월드 시작 = Lobby. SkillTest·SkillLab·FloorLookTest·MapImportTest는 테스트용(출시 전 정리 대상, 로드맵 M3) |
-| 로비·하단 메뉴 | `@Logic` + UI | `Lobby/LobbyManager`·`LobbyUILogic`·`MainNavUILogic`·`RegionSelectLogic`·`BossSelectLogic` · `ui/LobbyUI`·`MainNavUI` | 하단 탭(로비·캐릭터·성장·뽑기). 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김(`Account/UnlockRules`) |
-| 판 진행 | 맵 `@Component` | `Tower/TowerRunManager` (OrbisTower) · `AutoRunLogic` · `FloorBackdrop`·`FloorGround` | 지역 스테이지 20개(정예 5·10·15, 20 보스), 별 3개 결과. 보상 배수·자동 진행. 디버그 판(`DebugStartFloor`/`DebugStartBoss`)은 저장·지급 없음 |
+| 로비·하단 메뉴 | `@Logic` + UI | `Lobby/LobbyManager`·`LobbyUILogic`·`MainNavUILogic`·`RegionSelectLogic`·`BossSelectLogic` · `ui/LobbyUI`·`MainNavUI` | 하단 탭(로비·캐릭터·성장·재화). 로비 지갑 메소·다이아·레드 다이아. 지역 선택 배수는 패키지 단계까지(`PlayerRoster.MaxMul`). 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김(`Account/UnlockRules`, `Data/UnlockTable`: 슬롯 3·각인 5·유물 8·펫 12·축복 15·큐브 20층) |
+| 판 진행 | 맵 `@Component` | `Tower/TowerRunManager` (OrbisTower) · `AutoRunLogic` · `FloorBackdrop`·`FloorGround` | 층 = 지역, 스테이지 30개(정예 5배수, 30 보스, `RunConfig.StagesPerFloor`), 별 3개 결과(`StarTimeLimit` 1200). 층 난이도 `FloorDiffList`(1년 25층 설계). 입장 에너지 5×배수, 600초당 1, 기본 최대 30(패키지 45·60, `PlayerEngrave.EnergyCap`). 디버그 판(`DebugStartFloor`/`DebugStartBoss`)은 저장·지급 없음 |
 | 5직업 파티 전투 | 직업별 컴포넌트 | `Tower/HeroCombat`·`BishopCombat`·`JobCombat`(나이트로드·보우마스터·바이퍼)·`HeroCombatLogic`·`BossMechanics` | 직업 스킬·돌파는 `Data/CharSkillPoolTable`·`SkillBreakTable`. JobCombat는 `Breaks()` 선언 표, 히어로·비숍은 스킬별 코드(`Has(id,n)`) |
 | 판 안 성장 | `@Logic` + UI | `Tower/MainPanelLogic`·`RunShopUILogic`(하단 상점)·`WorkshopUILogic`(장신구 공방)·`MysteryUILogic`·`Tarot/TarotLogic`(돌파·축복 카드)·`DealUILogic`(여신의 제안)·`MagicBookUILogic` · `AccessoryHUDLogic` | 하단 상점 롤토체스식, 장비 드롭, 장신구 공방, 돌파는 스킬 레벨 3배수마다. 덱의 `breakLv`로 Lv.3·5·7 특수 돌파 거름 |
 | 판 다양화 | TowerRunManager 안 | `Data/SurpriseMissionTable` · 보물 방·갈림길 포탈·미스터리 | 돌발 미션 25%(판당 최대 4), 보물 방 9·16 중 하나 |
-| 캐릭터 (영구) | 서버 컴포넌트 + UI | `Character/PlayerRoster`(레벨·성장의 비약)·`PlayerSkillDeck`(스킬 레벨·SP)·`PlayerGear`·`PlayerTalent`·`CharacterUILogic` · `ui/CharacterUI` | 탭 5개(배치·정보·레벨·스킬·장신구). 스킬 8칸 고정, SP = 계정 공용 재화(`Docs/Skill-Point-System.md`). 덱 저장 v3 |
-| 장비·장신구·펫·유물 (영구) | 서버 컴포넌트 + UI | `Character/PlayerGear`·`PlayerPet` · `Equip/*` (뽑기·합성·잠재) · `Lobby/RelicUILogic`·`GrowthUILogic` · `Slot/*`(큐브) | 뽑기 5종(장신구·펫·유물 + 캐릭터·장비). 스킬 뽑기 탭은 숨김 |
-| 각인·심볼·은총 | 서버 컴포넌트 + UI | `Engrave/*` · `Symbol/SymbolUILogic` · `Grace/GraceUILogic` | 성장 탭 3번이 유물로 바뀌어 옛 심볼 창은 진입 경로 없음 |
+| 캐릭터 (영구) | 서버 컴포넌트 + UI | `Character/PlayerRoster`(레벨·성장의 비약)·`PlayerSkillDeck`(스킬 레벨·강화 보정)·`PlayerGear`·`PlayerTalent`·`CharacterUILogic` · `ui/CharacterUI` | 탭 5개(배치·정보·레벨·스킬·장신구). 스킬 7개 고정(+고유 패시브), 최대 Lv7, 강화 = 메소 + 확률(100→30%) + 실패 보정 +10%p, 초기화 없음. 덱 저장 v4(직업별 "p" 보정). `Docs/Character-Skill-System.md` |
+| 장비·장신구·펫·유물 (영구) | 서버 컴포넌트 + UI | `Character/PlayerGear`·`PlayerPet` · `Equip/*` (뽑기·합성·잠재) · `Lobby/RelicUILogic`·`GrowthUILogic` · `Slot/*`(큐브) | 장비 = 탑 드롭(일반 1%·정예 35%·보스 100%) + 합성·잠재(큐브 F/R/B/P). 뽑기 3종 = 장신구·펫(펫 뽑기권)·유물(탑의 열쇠). 장비·캐릭터·스킬 뽑기는 폐지(코드 일부 남음, 탭 숨김). 주문서는 들어오는 즉시 장비 뽑기 경험치 |
+| 각인·심볼·은총 | 서버 컴포넌트 + UI | `Engrave/*` · `Symbol/SymbolUILogic` · `Grace/GraceUILogic` | 축복(옛 은총) 비용 20/20. 성장 탭 3번이 유물로 바뀌어 옛 심볼 창은 진입 경로 없음 |
 | 계정·퀘스트·출석·파견·에너지 | 서버 컴포넌트 + UI | `Account/*` · `Quest/*` · `Attendance/*` · `Offline/*` · `EnergyShop/*` | 콘텐츠 해금 = 메인 퀘스트 층 클리어 기준 |
+| 재화 탭·상점·패키지 | `@Logic` + 서버 | `Shop/ShopUILogic`·`WorldShopLogic` · `Equip/EquipGachaUILogic`(재화 탭 위 탭) · `Character/PlayerRoster`(`RollShop`·`ShopGrant`·`DoShopPkg`) · `Data/ShopTable` · `ui/CharGachaUI` | 위 탭 [상점][패키지][장신구][펫][유물]. 일일 6칸·새로고침 하루 3번(2,000/4,000/6,000 메소), 메소·다이아 구매, 레드 다이아 충전(월드샵 `ProductId` 미등록). 패키지 3배/5배(레드 3,000/5,000, 저장 키 `pk`). `Docs/Currency-Shop-Design.md` |
+| 재화·밸런스 | 표 | `Data/RunConfig`·`CharConfig`·`GearConfig`·`CharLevelTable` | 1년 25층 설계(`Docs/Economy-Balance-Year.md`) 7절 적용: 금색 메소 층당 5, 비약 일반0·정예2·보스6, 깃털 처치 1.5%·정예/보스 0~1·층 클리어 0.25×층, 큐브F 클리어 15%, 큐브 메소가 6k/20k/40k, 첫 클리어 다이아 200+40×층. 폐지 재화: 스킬 포인트·각성서·각성석·스킬북·공용 카드·교환 포인트 |
 | 툴팁·아이콘·사운드 공용 | `@Logic` | `Tooltip/TooltipLogic` · `UI/IconLogic`(`_IconLogic:Set`) · `Game/UISoundLogic`·`ScreenFadeLogic` | 아이콘은 반드시 `_IconLogic:Set`, 피벗 (0.5,0.5) |
-| UI 테마 | `.ui` 38개 | `ui/*.ui`, 기준 `Docs/UI-Design-System.md` | 검정·차콜 외곽 + 밝은 안쪽, 공용 버튼(초록·파랑·회색). 일부 화면 전환 중 |
+| UI 테마 | `.ui` 약 39개 | `ui/*.ui`, 기준 `Docs/UI-Design-System.md` | 검정·차콜 외곽 + 밝은 안쪽, 공용 버튼(초록·파랑·회색). 일부 화면 전환 중 |
 | 테스트 도구 | 맵·로직 | `SkillTest/*` · 메이커 전용 버튼(`Environment:IsMakerPlay()`) | 출시 월드 숨김은 사용자 테스트 필요(M2 Phase 1-2) |
 | 저장소 | Git + GitHub | `github.com/most7143/orbis-tower-rpg` (공개) | main에 바로 커밋. `.mcp.json`·`.mswai/`·`.claude/` 제외 |
 
@@ -46,3 +49,12 @@ M1 GDD·코드·데이터·맵 구조를 조사해 위 현재 상태를 작성. 
 - 10-28 이후 사용자 결정으로 게임 구조가 크게 바뀌어 M2 옛 Phase 2~4(조건 해금 유물·탑의 조각·카드 뒤집기·보스 뒤 갈림길)를 삭제하고, 실제 구현을 새 Phase 2(10개)로 기록(GDD §9).
 - 주요 변화: 전사 1명 → 5직업 파티, 층 무한 → 지역 스테이지 20개, 카드 선택 → 하단 상점, 유물 조건 해금 → 뽑기+강화, 스킬 뽑기 → 스킬 고정 + 스킬 포인트.
 - 현재 상태 표를 위처럼 다시 씀. 세부 설계는 GDD §4 앞 문서 목록.
+
+### 2026-12-08 재화 정리·상점·패키지·1년 밸런스
+- 스킬 포인트 등 6개 재화 폐지, 스킬 강화를 메소 확률 강화로(덱 v4). 재화 탭(상점·패키지)·레드 다이아 추가. 1년 25층 밸런스 7절 적용.
+- 문서 정리: 폐지·완료 문서를 `Archive/Docs-20261208/`로 보관하고 `Docs/README.md` 색인을 만듦.
+- 합쳐서 Maker 확인 뒤 다듬기(01시대): 패키지 탭 누리가 하늘 그림에 가려지던 문제(Maker가 복제 NPC의 그리기 순서를 옛 값으로 들고 있음) → `ShopUILogic.OnShowPkg`가 열 때 형제 순서를 맞춤. 잠긴 배수(×3/×5)면 입장 버튼 비활성. 고유 패시브 칸·문구를 "Lv.11" 대신 1~3단계로 표시(`CharLevelEffectTable` 라벨, `CharacterUILogic.PassiveLine`). 최고 레벨(Lv.30)이면 비약 게이지·레벨업 버튼 숨김. 퀘스트 Q004·Q011과 "draw" 진행 문구를 장신구 뽑기 기준으로 바꿈(집계는 원래 장신구 뽑기). MagicBookUI 초상 그림 값 형식 오류(LEA-3044 3건) 수정.
+- 1년 밸런스 문서와 데이터·코드 기본값 전수 대조: csv는 문서와 일치, 어긋난 코드 기본값 13건(보스 선택 메소·로비 깃털 미리보기·첫 클리어 블랙 큐브·펫권 간격과 가격·큐브 메소 가격·장비 드롭 단계·판 구조 키)을 csv 값으로 맞춤. 판 중 주문서 드롭(`DropScrolls`)은 장비 뽑기 폐지로 중지(결과창·HUD는 0이면 안 보임).
+- 주문서 보상 완전 중지: 판 중 `DropScrolls`, 보스 정산(`PlayerBoss` 보상 표 ScrollLow/Mid/High → 0), 보스 미리보기 "뽑기 경험치" 줄 제거. 지역 선택 보상 줄의 주문서 칸은 성장의 비약 아이콘·툴팁으로 바꿈, 금색 메소 툴팁을 현재 쓰임새(레벨업·스킬 강화·큐브)로. 로비 층 문구 "15스테이지 · 3구간" → "30스테이지".
+- 방치 비약 절반(`OfflineConfig` ExpBase 150·ExpPerFloor 15): 1년 비약이 5명 만렙 필요량보다 많아 9달 뒤 쓸 곳이 없던 문제. 검산상 25층 338일 유지, 5명 만렙 271→337일. 1년 밸런스 문서 계산 오류(다이아 합계·방치 가정·몬스터 수·옛 값) 정리.
+- 2026-12-08 재화 탭 점검 반영: 상점 칸 아이콘 100→116(칸의 70%), 패키지 보상·에너지 줄 툴팁, 상점 스크롤 여백, 대화 페이지 표시 위치, 툴팁 클릭음. 패키지 구매 버튼은 레드 다이아 구매 색 통일로 파랑 유지.

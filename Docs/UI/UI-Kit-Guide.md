@@ -1,3 +1,5 @@
+> 최신 기준: 2026-12-08 · 상태: 현재 유효 — 원본 메이플 리소스 공통 UI 키트·UI 소리 기준. 스킬 뽑기·캐릭터 뽑기·정비소 화면 언급은 폐지된 화면
+
 # 공통 UI 키트 가이드 (원본 메이플 리소스)
 
 > 작성 2026-11-27 · 단계 1·2 결과물. 새 화면을 만들거나 기존 화면을 교체할 때 **이 문서 + `output/ui/kit/manifest.json` + `ui_kit.cjs`** 만 보면 되도록 정리했다.
@@ -355,7 +357,7 @@ b.write("ui/ShopUI.ui");                                 // ui_lint 자동 실�
 6. **이펙트 연결** — §4 '꼭 넣어야 하는 지점' 표의 해당 화면 행을 모두 넣는다. 재생은 공통 함수만 쓴다: 창 열림 `_MainPanelLogic:PopupOpen(창)`(창에 CanvasGroup 필요), 1회 연출 `UiFx(노드, "fx_get")`, 알림 `UiNotify(노드, true)`, 선택 강조 `UiPulse(노드, 선택여부)`, 탭 순간 `UiFlash`. 창이 바로 닫히는 확정 연출은 창이 아니라 화면 루트 아래 노드에 둔다(3-E 메모).
 7. **정적 점검** — §10 점검 도구를 돌려 옛 RUID·팔레트 밖 색·글꼴·상태 그림 빈칸이 0 인지 본다. 미리보기는 `output/preview/batch_B/_tools/export_ui.cjs <화면>` → `render_ui.py` 로 `output/preview/<작업>/` 에 만든다.
 8. **Maker 확인** — Maker Refresh → 빌드 로그 → Play 로 표시·선택·비활성·이펙트를 짧게 확인(`[VRF]` 로그).
-9. **기록** — manifest(새 부품·screens)·이 문서(§2 표·§4 적용 예)·`Docs/UI/Orig-UI-Overhaul-Progress.md` 기록을 갱신한다. 원본을 고친 그림은 SSD `수정한리소스/` 에 같은 경로로 저장하고 README 에 적는다.
+9. **기록** — manifest(새 부품·screens)·이 문서(§2 표·§4 적용 예) 기록을 갱신한다(옛 진행 기록 `Archive/Docs-20261208/UI/Orig-UI-Overhaul-Progress.md`는 보관본이라 더 쓰지 않는다). 원본을 고친 그림은 SSD `수정한리소스/` 에 같은 경로로 저장하고 README 에 적는다.
 
 ## 7. 화면별 교체 체크리스트 (3단계)
 
@@ -441,7 +443,7 @@ b.write("ui/ShopUI.ui");                                 // ui_lint 자동 실�
 
 ## 10. 정적 점검 도구 (4.5, 2026-11-27)
 
-Maker 없이 모든 화면을 UIBuilder 읽기 API 로 훑는 스크립트. 화면을 바꾼 뒤 돌려서 아래 숫자가 늘지 않았는지 본다. 결과 보고서 예: [Orig-UI-Overhaul-Review.md](Orig-UI-Overhaul-Review.md).
+Maker 없이 모든 화면을 UIBuilder 읽기 API 로 훑는 스크립트. 화면을 바꾼 뒤 돌려서 아래 숫자가 늘지 않았는지 본다. 결과 보고서 예: [../../Archive/Docs-20261208/UI/Orig-UI-Overhaul-Review.md](../../Archive/Docs-20261208/UI/Orig-UI-Overhaul-Review.md).
 
 ```bash
 node .builder-work/review45/audit.cjs        # 모든 화면 → dump.json (RelicUI·SkillTestUI 제외)

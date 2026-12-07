@@ -1,8 +1,10 @@
+> 최신 기준: 2026-12-08 · 상태: 일부 유효 — 보스 탭 보스전(보스 도전권·`Lobby/BossSelectLogic`·`Boss/PlayerBoss`)과 필드보스 규칙의 설계 근거. 층 구조는 `Floor/Region-Floor-Redesign.md`(층 = 지역, 스테이지 30개, 30번 = 보스)가 우선
+
 # 보스 스테이지 설계 — 층마다 필드보스 + 보스 탭 보스전
 
 - 작성일: 2026-11-24
 - 상태: **설계 문서 (코드 미변경)**. 구현 담당이 이 문서만 보고 단계별로 작업할 수 있게 썼다.
-- 함께 볼 문서: [../Combat/Stat-Redesign-Spec.md](../Combat/Stat-Redesign-Spec.md) (물리/마법·속성·명중 — **먼저 구현**), [Field-Boss-Map.md](Field-Boss-Map.md) + [field_boss_map.csv](field_boss_map.csv) (층별 필드보스 표), [Map-Import-Test.md](Map-Import-Test.md) (원본 맵 가져오기 시험), [../StageSelect-Result-UI-Implementation.md](../StageSelect-Result-UI-Implementation.md), [../UI-Design-System.md](../UI-Design-System.md), [../Job-Redesign/01-Agent-Rules.md](../Job-Redesign/01-Agent-Rules.md)
+- 함께 볼 문서: [../Combat/Stat-Redesign-Spec.md](../Combat/Stat-Redesign-Spec.md) (물리/마법·속성·명중 — **먼저 구현**), [Field-Boss-Map.md](Field-Boss-Map.md) + [field_boss_map.csv](field_boss_map.csv) (층별 필드보스 표), [../../Archive/Docs-20261208/Boss/Map-Import-Test.md](../../Archive/Docs-20261208/Boss/Map-Import-Test.md) (원본 맵 가져오기 시험), [../../Archive/Docs-20261208/StageSelect-Result-UI-Implementation.md](../../Archive/Docs-20261208/StageSelect-Result-UI-Implementation.md), [../UI-Design-System.md](../UI-Design-System.md), [../../Archive/Docs-20261208/Job-Redesign/01-Agent-Rules.md](../../Archive/Docs-20261208/Job-Redesign/01-Agent-Rules.md)
 - 미리보기: [../../output/preview/boss_candidates.png](../../output/preview/boss_candidates.png) (보스 탭 5종, 원본 4배 + MSW 썸네일)
 
 ---

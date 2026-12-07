@@ -1,0 +1,671 @@
+@Logic
+script ShopUILogic extends Logic
+
+	-- 재화 탭 [상점] 패널 (CharGachaUI Root/Shop, 2026-12-08).
+	-- 왼쪽 = 요정 누리 말풍선(설명·반응은 여기서만), 오른쪽 = 스크롤 목록: 일일 상점 6칸 → 메소 구매 → 다이아 구매 → 레드 다이아 충전.
+	-- 값·구매 처리는 PlayerRoster(Shop*, RedDiamonds)가 서버에서 한다. 이 스크립트는 표시와 요청만 한다.
+	-- 2026-12-08 2차: [패키지] 패널(Root/Pkg)도 여기서 그린다 — 3배·5배 패키지 큰 카드 2장, 레드 다이아로만 구매, 산 것은 체크 + 버튼 비활성.
+	property string RootPath = "/ui/CharGachaUI/Root/Shop"
+	property string PkgPath = "/ui/CharGachaUI/Root/Pkg"
+	property string HeadPath = "/ui/CharGachaUI/Root"
+	property string MesoRUID = "02a489cccff24a139a6c3582a5871f58"
+	property string DiaRUID = "81462aeb825b4660991cef05651271cf"
+	property string RedRUID = "ec4e595c101e4782b8204d64403fb2d3"
+	property Color PriceColor = Color(1, 1, 1, 1)
+	property Color ShortColor = Color(1, 0.70, 0.70, 1)
+	property Color PipOn = Color(0.184, 0.498, 0.878, 1)
+	property Color PipOff = Color(0.60, 0.64, 0.69, 1)
+	-- 처음 열 때 차례로 넘기는 대사 (말풍선을 누르면 다음)
+	property string IntroLines = "어서 와요! 오르비스 날개 상점이에요. 매일 <color=#2F7FE0>자정</color>이면 물건이 싹 바뀌니까 하루에 한 번은 꼭 들러 줘요.|마음에 드는 게 없으면 <color=#2F7FE0>새로고침</color>! 메소만 내면 하루 3번까지 다시 꺼내 올게요. 대신 점점 비싸져요, 헤헤.|가끔은 <color=#2F7FE0>유물</color>이 통째로 들어와요. 열쇠로 뽑는 것보다 원하는 걸 고를 수 있으니까 보이면 놓치지 마요!|아래로 내려가면 <color=#2F7FE0>메소</color>랑 <color=#2F7FE0>다이아</color>도 바꿔 줄게요. 메소 묶음은 탑 아래층에서 바쁠 때 쓰면 딱이에요."
+
+	-- 패키지 패널 누리 대사 (말풍선을 누르면 다음)
+	property string PkgLines = "여기는 <color=#2F7FE0>패키지</color> 코너예요. 한 번 사면 계속 효과가 남아요!|<color=#2F7FE0>3배·5배 입장</color>은 보상도 에너지도 그만큼 많이 써요. 에너지 통도 같이 커지니까 걱정 마요.|5배 패키지에는 3배도 들어 있어요. 고민되면 5배로 한 번에, 헤헤."
+
+	@HideFromInspector
+	property table clickHandlers = {}
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼 연결. 패널은 EquipGachaUILogic이 [상점] 탭일 때 켠다.
+		self.clickHandlers = {}
+		self._T.show = false
+		self._T.lineIdx = 1
+		self._T.sig = ""
+		self._T.lastSeq = -1
+		self._T.tick = 0
+		self._T.timerSec = -1
+		self._T.ready = false
+		self._T.pkgShow = false
+		self._T.pkgLine = 1
+		self._T.scrollFix = 0
+		self:Setup()
+		log("[VRF] ShopUILogic begin ready=" .. tostring(self._T.ready))
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Setup()
+		-- 엔티티를 찾아 클릭을 연결한다 (UI가 늦게 만들어지면 다음 프레임에 다시).
+		if self._T.ready then return true end
+		local root = _EntityService:GetEntityByPath(self.RootPath)
+		if not isvalid(root) then return false end
+		self._T.ready = true
+		self:Bind(self:E("Npc/Talk"), function() self:NextLine() end)
+		self:Bind(self:E("List/Scroll/DailyHead/RefreshAt/Refresh"), function() self:OnRefresh() end)
+		for slot = 1, 6 do
+			local s = slot
+			local card = self:DailyCard(s)
+			self:Bind(self:Child(card, "BuyAt/Buy"), function() self:OnBuy(s) end)
+			self:Bind(self:Child(card, "Box"), function() _UISoundLogic:PlayClick() self:ShowTip(card, "daily", s) end)
+		end
+		for i = 1, 3 do
+			local n = i
+			local m = self:E("List/Scroll/MesoRow/C" .. tostring(i))
+			self:Bind(self:Child(m, "BuyAt/Buy"), function() self:OnPack("M0" .. tostring(n)) end)
+			self:Bind(self:Child(m, "Box"), function() _UISoundLogic:PlayClick() self:ShowTip(m, "row", "M0" .. tostring(n)) end)
+			local d = self:E("List/Scroll/DiaRow/C" .. tostring(i))
+			self:Bind(self:Child(d, "BuyAt/Buy"), function() self:OnPack("G0" .. tostring(n)) end)
+			self:Bind(self:Child(d, "Box"), function() _UISoundLogic:PlayClick() self:ShowTip(d, "row", "G0" .. tostring(n)) end)
+		end
+		for i = 1, 6 do
+			local n = i
+			local c = self:RedCard(n)
+			self:Bind(self:Child(c, "BuyAt/Buy"), function() self:OnPay("P0" .. tostring(n)) end)
+			self:Bind(self:Child(c, "Box"), function() _UISoundLogic:PlayClick() self:ShowTip(c, "row", "P0" .. tostring(n)) end)
+		end
+		local toast = self:E("List/Toast")
+		if isvalid(toast) then toast:SetEnable(false) end
+		-- 패키지 패널
+		self:Bind(self:PE("Npc/Talk"), function() self:NextPkgLine() end)
+		for _, id in ipairs({ "K01", "K02" }) do
+			local pid = id
+			local card = self:PE("List/" .. pid)
+			self:Bind(self:Child(card, "BuyAt/Buy"), function() self:OnPkg(pid) end)
+			self:Bind(self:Child(card, "Box"), function() _UISoundLogic:PlayClick() self:ShowPkgTip(pid) end)
+			-- 혜택 줄(보상 상자 ×N · 에너지 최대 N)을 누르면 그 줄 설명 툴팁
+			for _, key in ipairs({ "Reward", "Energy" }) do
+				local rk = key
+				local rowE = self:Child(card, rk)
+				if isvalid(rowE) then
+					local h = rowE:ConnectEvent(UITouchDownEvent, function() _UISoundLogic:PlayClick() self:ShowPkgRowTip(pid, rk) end)
+					table.insert(self.clickHandlers, { e = rowE, h = h, evt = UITouchDownEvent })
+				end
+			end
+		end
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 이벤트 해제.
+		for _, h in ipairs(self.clickHandlers) do
+			if isvalid(h.e) then h.e:DisconnectEvent(h.evt or ButtonClickEvent, h.h) end
+		end
+		self.clickHandlers = {}
+	end
+
+	-- ───────────────────────── 도우미 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		-- Shop 패널 기준 경로.
+		return _EntityService:GetEntityByPath(self.RootPath .. "/" .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity PE(string rel)
+		-- Pkg 패널 기준 경로.
+		return _EntityService:GetEntityByPath(self.PkgPath .. "/" .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity Child(Entity e, string rel)
+		-- e 기준 하위 경로.
+		if not isvalid(e) then return nil end
+		return _EntityService:GetEntityByPath(e.Path .. "/" .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity DailyCard(integer slot)
+		-- 일일 상점 n번 칸 (1~3 = 첫 줄, 4~6 = 둘째 줄).
+		local row = "DailyRow1"
+		local i = slot
+		if slot > 3 then row = "DailyRow2" i = slot - 3 end
+		return self:E("List/Scroll/" .. row .. "/C" .. tostring(i))
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity RedCard(integer n)
+		-- 레드 다이아 충전 n번 칸.
+		local row = "RedRow1"
+		local i = n
+		if n > 3 then row = "RedRow2" i = n - 3 end
+		return self:E("List/Scroll/" .. row .. "/C" .. tostring(i))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(Entity e, any fn)
+		-- 버튼 클릭 연결 (공용 버튼 테마 등록 포함).
+		if not isvalid(e) or not isvalid(e.ButtonComponent) then return end
+		local h = e:ConnectEvent(ButtonClickEvent, function()
+			if not e.ButtonComponent.Enable then return end
+			fn()
+		end)
+		table.insert(self.clickHandlers, { e = e, h = h })
+		_UIButtonLogic:GetRec(e)
+	end
+
+	@ExecSpace("ClientOnly")
+	method any Roster()
+		-- 내 로스터 컴포넌트.
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerRoster")
+	end
+
+	@ExecSpace("ClientOnly")
+	method any Gear()
+		-- 내 장비 컴포넌트 (금색 메소).
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerGear")
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		-- 1234567 → "1,234,567"
+		local s = tostring(math.floor(n))
+		local neg = string.sub(s, 1, 1) == "-"
+		if neg then s = string.sub(s, 2) end
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, string.len(s) - 3)
+		end
+		out = s .. out
+		if neg then out = "-" .. out end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(Entity e, string s, any color)
+		-- 글자 바꾸기 (같으면 그대로).
+		if not isvalid(e) then return end
+		local t = e.TextGUIRendererComponent
+		if t == nil then return end
+		if t.Text ~= s then t.Text = s end
+		if color ~= nil then t.FontColor = color end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string CurRUID(string cur)
+		-- 가격 재화 아이콘.
+		if cur == "meso" then return self.MesoRUID end
+		if cur == "red" then return self.RedRUID end
+		return self.DiaRUID
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Have(string cur)
+		-- 지금 가진 양 (가격 빨강 표시용).
+		local roster = self:Roster()
+		if cur == "dia" then return roster ~= nil and roster.Diamonds or 0 end
+		if cur == "red" then return roster ~= nil and roster.RedDiamonds or 0 end
+		if cur == "meso" then
+			local gear = self:Gear()
+			return gear ~= nil and gear.GoldMeso or 0
+		end
+		return 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method table RelicInfo(string id)
+		-- 유물 이름·아이콘 (RelicTable).
+		local t = _DataService:GetTable("RelicTable")
+		if t ~= nil then
+			for i = 1, t:GetRowCount() do
+				if t:GetCell(i, "Id") == id then return { name = t:GetCell(i, "Name") or id, icon = t:GetCell(i, "IconRUID") or "" } end
+			end
+		end
+		return { name = id, icon = "" }
+	end
+
+	-- ───────────────────────── 열기·갱신 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnShow(boolean on)
+		-- [상점] 탭이 켜지거나 꺼질 때 (EquipGachaUILogic.ApplyTab).
+		if not self:Setup() then return end
+		local was = self._T.show
+		self._T.show = on
+		self:SetWallet(on or self._T.pkgShow)
+		if on and not was then
+			self._T.lineIdx = 1
+			self:SayIntro()
+			self._T.sig = ""
+			local roster = self:Roster()
+			if roster ~= nil then self._T.lastSeq = roster.ShopSeq end
+			-- 열 때 맨 위부터: 막대 방향(아래→위)에서 1 = 맨 위. 켜진 직후엔 배치가 아직 안 잡혀 있어 몇 프레임 더 맞춘다
+			self._T.scrollFix = 6
+			self:ScrollTop()
+			self:Refresh()
+			log("[VRF] shop open")
+		end
+		if not on and not self._T.pkgShow then _TooltipLogic:Hide() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ScrollTop()
+		-- 오른쪽 목록을 맨 위로.
+		local sc = self:E("List/Scroll")
+		if isvalid(sc) and isvalid(sc.ScrollLayoutGroupComponent) then sc.ScrollLayoutGroupComponent:SetScrollNormalizedPosition(UITransformAxis.Vertical, 0) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnShowPkg(boolean on)
+		-- [패키지] 탭이 켜지거나 꺼질 때 (EquipGachaUILogic.ApplyTab).
+		if not self:Setup() then return end
+		local was = self._T.pkgShow
+		self._T.pkgShow = on
+		self:SetWallet(on or self._T.show)
+		if on and not was then
+			-- 2026-12-08: Maker가 복제된 NPC의 그리기 순서를 옛 값(Char·Ground·Name·Sky·Talk)으로 들고 있어 하늘이 누리를 덮는다 → 열 때 순서를 맞춘다
+			local npc = self:PE("Npc")
+			if isvalid(npc) then
+				for i, n in ipairs({ "Sky", "Ground", "Char", "Name", "Talk" }) do
+					local c = npc:GetChildByName(n)
+					if isvalid(c) and _UILogic:GetSiblingIndex(c.UITransformComponent) ~= i then _UILogic:SetSiblingIndex(c.UITransformComponent, i) end
+				end
+			end
+			self._T.pkgLine = 1
+			self:SayPkg()
+			self._T.pkgSig = ""
+			local roster = self:Roster()
+			if roster ~= nil then self._T.lastSeq = roster.ShopSeq end
+			self:RefreshPkg()
+			log("[VRF] pkg open")
+		end
+		if not on and not self._T.show then _TooltipLogic:Hide() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshPkg()
+		-- 패키지 카드 2장: 가격(레드 다이아) · 산 것은 체크 + 버튼 비활성. 5배를 사면 3배도 보유로 본다.
+		local roster = self:Roster()
+		if roster == nil or not roster.RosterLoaded then return end
+		self:RefreshWallet(roster)
+		for _, id in ipairs({ "K01", "K02" }) do
+			local card = self:PE("List/" .. id)
+			local row = roster:ShopRow(id)
+			if isvalid(card) and row ~= nil then
+				local owned = roster.PkgLevel >= roster:PkgLevelOf(row.kind)
+				self:SetCost(self:Child(card, "BuyAt/Buy"), row.cur, row.price, owned)
+				local ok = self:Child(card, "Owned")
+				if isvalid(ok) and ok.Enable ~= owned then ok:SetEnable(owned) end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshWallet(any roster)
+		-- 위 지갑 숫자 (메소 · 다이아 · 레드 다이아).
+		local head = self.HeadPath .. "/"
+		self:SetText(_EntityService:GetEntityByPath(head .. "MesoText"), self:Comma(self:Have("meso")), nil)
+		self:SetText(_EntityService:GetEntityByPath(head .. "DiaText"), self:Comma(roster.Diamonds), nil)
+		self:SetText(_EntityService:GetEntityByPath(head .. "RedText"), self:Comma(roster.RedDiamonds), nil)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetWallet(boolean on)
+		-- 위 지갑: 상점 탭에서는 메소·다이아·레드 다이아를 모두 보여 준다.
+		for _, n in ipairs({ "MesoIcon", "MesoText", "RedIcon", "RedText" }) do
+			local e = _EntityService:GetEntityByPath(self.HeadPath .. "/" .. n)
+			if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh()
+		-- 로스터 Sync 값으로 6칸·묶음·지갑을 다시 그린다.
+		local roster = self:Roster()
+		if roster == nil or not roster.RosterLoaded then return end
+		self:RefreshWallet(roster)
+		-- 일일 상점
+		local slots = roster:DecodeShop(roster.ShopData)
+		for slot = 1, 6 do
+			local card = self:DailyCard(slot)
+			local sl = slots[slot]
+			local row = nil
+			if sl ~= nil then row = roster:ShopRow(sl.id) end
+			if isvalid(card) then
+				if card.Enable ~= (row ~= nil) then card:SetEnable(row ~= nil) end
+				if row ~= nil then self:FillCard(card, row, sl.arg, sl.bought) end
+			end
+		end
+		-- 새로고침: 남은 횟수 점 · 메소 가격 · 다 쓰면 비활성
+		local left = roster.ShopRefreshLeft
+		for i = 1, 3 do
+			local pip = self:E("List/Scroll/DailyHead/Pip" .. tostring(i))
+			if isvalid(pip) then
+				local c = self.PipOff
+				if i <= left then c = self.PipOn end
+				pip.SpriteGUIRendererComponent.Color = c
+			end
+		end
+		local rb = self:E("List/Scroll/DailyHead/RefreshAt/Refresh")
+		self:SetCost(rb, "meso", roster.ShopRefreshCost, left <= 0)
+		-- 묶음
+		for i = 1, 3 do
+			self:FillCard(self:E("List/Scroll/MesoRow/C" .. tostring(i)), roster:ShopRow("M0" .. tostring(i)), "", false)
+			self:FillCard(self:E("List/Scroll/DiaRow/C" .. tostring(i)), roster:ShopRow("G0" .. tostring(i)), "", false)
+		end
+		for i = 1, 6 do self:FillCard(self:RedCard(i), roster:ShopRow("P0" .. tostring(i)), "", false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillCard(Entity card, any row, string arg, boolean bought)
+		-- 카드 한 장: 아이콘 · 수량 · 가격 버튼(가격 재화 아이콘 + 숫자) · 구매 완료 어둡게.
+		if not isvalid(card) or row == nil then return end
+		local icon = row.icon
+		if row.kind == "relic" then icon = self:RelicInfo(arg).icon end
+		_IconLogic:Set(self:Child(card, "Box/Icon"), icon)
+		local qty = ""
+		if row.kind == "relic" then qty = ""
+		elseif row.group == "daily" then qty = "×" .. self:Comma(row.amount)
+		else qty = self:Comma(row.amount) end
+		self:SetText(self:Child(card, "Box/Qty"), qty, nil)
+		self:SetCost(self:Child(card, "BuyAt/Buy"), row.cur, row.price, bought)
+		local dim = self:Child(card, "Dim")
+		if isvalid(dim) and dim.Enable ~= bought then dim:SetEnable(bought) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetCost(Entity btn, string cur, integer price, boolean off)
+		-- 가격 버튼: 재화 아이콘 + 숫자(모자라면 연한 빨강). 원화(won)는 아이콘 없이 "1,000원".
+		if not isvalid(btn) then return end
+		local icon = self:Child(btn, "Labels/Cost/Icon")
+		local num = self:Child(btn, "Labels/Cost/Num")
+		if cur == "won" then
+			if isvalid(icon) and icon.Enable then icon:SetEnable(false) end
+			self:SetText(num, self:Comma(price) .. "원", self.PriceColor)
+			self:LayoutCost(icon, num, false)
+		else
+			if isvalid(icon) then
+				if not icon.Enable then icon:SetEnable(true) end
+				_IconLogic:Set(icon, self:CurRUID(cur))
+			end
+			local c = self.PriceColor
+			if self:Have(cur) < price then c = self.ShortColor end
+			self:SetText(num, self:Comma(price), c)
+			self:LayoutCost(icon, num, true)
+		end
+		if btn.ButtonComponent.Enable == off then _UIButtonLogic:SetDisabled(btn, off) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LayoutCost(Entity icon, Entity num, boolean withIcon)
+		-- 가격 묶음 가운데 정렬: [아이콘 6px 숫자] 전체 폭을 숫자 실제 폭으로 계산해 Cost 가운데에 둔다 (숫자는 왼쪽 정렬 칸).
+		if not isvalid(num) then return end
+		local t = num.TextGUIRendererComponent
+		local boxW = num.UITransformComponent.RectSize.x
+		local w = math.min(boxW, t:GetPreferredWidth(t.Text))
+		local iconW = 0
+		local gap = 0
+		if withIcon and isvalid(icon) then
+			iconW = icon.UITransformComponent.RectSize.x
+			gap = 6
+		end
+		local left = -(iconW + gap + w) / 2
+		if iconW > 0 then icon.UITransformComponent.anchoredPosition = Vector2(left + iconW / 2, 0) end
+		num.UITransformComponent.anchoredPosition = Vector2(left + iconW + gap + boxW / 2, 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Signature(any roster)
+		-- 다시 그려야 하는지 판단하는 값 묶음.
+		local gear = self:Gear()
+		local meso = 0
+		if gear ~= nil then meso = gear.GoldMeso end
+		return roster.ShopData .. "|" .. tostring(roster.ShopRefreshLeft) .. "|" .. tostring(roster.ShopRefreshCost) .. "|" .. tostring(roster.Diamonds) .. "|" .. tostring(roster.RedDiamonds) .. "|" .. tostring(meso)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 열려 있을 때: 값 변화 감시(0.2초), 서버 응답 반응, 초기화까지 남은 시간. 상점을 막 열었으면 몇 프레임 동안 목록을 맨 위로.
+		if not self._T.show and not self._T.pkgShow then return end
+		if self._T.show and self._T.scrollFix > 0 then
+			self._T.scrollFix = self._T.scrollFix - 1
+			self:ScrollTop()
+		end
+		self._T.tick = self._T.tick + delta
+		if self._T.tick < 0.2 then return end
+		self._T.tick = 0
+		local roster = self:Roster()
+		if roster == nil then return end
+		if self._T.show then
+			local sig = self:Signature(roster)
+			if sig ~= self._T.sig then
+				self._T.sig = sig
+				self:Refresh()
+			end
+			self:UpdateTimer()
+		end
+		if self._T.pkgShow then
+			local psig = tostring(roster.PkgLevel) .. "|" .. tostring(roster.RedDiamonds) .. "|" .. tostring(roster.Diamonds) .. "|" .. tostring(roster.RosterLoaded)
+			if psig ~= self._T.pkgSig then
+				self._T.pkgSig = psig
+				self:RefreshPkg()
+			end
+		end
+		if roster.ShopSeq ~= self._T.lastSeq then
+			self._T.lastSeq = roster.ShopSeq
+			self:OnReply(roster.ShopMsg)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateTimer()
+		-- 한국 시간 자정까지 남은 시간 HH:MM:SS.
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000) + 9 * 3600
+		local left = 86400 - (sec % 86400)
+		if left == self._T.timerSec then return end
+		self._T.timerSec = left
+		local h = math.floor(left / 3600)
+		local m = math.floor((left % 3600) / 60)
+		local s = left % 60
+		self:SetText(self:E("List/Scroll/DailyHead/Timer"), string.format("%02d:%02d:%02d", h, m, s), nil)
+	end
+
+	-- ───────────────────────── NPC 말풍선 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method table Lines()
+		-- 소개 대사 목록.
+		local out = {}
+		for part in string.gmatch(self.IntroLines, "[^|]+") do table.insert(out, part) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SayIntro()
+		-- 지금 순서의 소개 대사.
+		local lines = self:Lines()
+		local i = self._T.lineIdx
+		if i < 1 or i > #lines then i = 1 end
+		self._T.lineIdx = i
+		self:Say(lines[i], tostring(i) .. " / " .. tostring(#lines))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void NextLine()
+		-- 말풍선 누르기 = 다음 소개 대사.
+		self._T.lineIdx = self._T.lineIdx % #self:Lines() + 1
+		_UISoundLogic:Play("click")
+		self:SayIntro()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Say(string s, string page)
+		-- 말풍선 글자 (패키지 탭이면 패키지 패널의 누리).
+		local base = self.RootPath
+		if self._T.pkgShow then base = self.PkgPath end
+		self:SetText(_EntityService:GetEntityByPath(base .. "/Npc/Talk/Text"), s, nil)
+		self:SetText(_EntityService:GetEntityByPath(base .. "/Npc/Talk/Page"), page, nil)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SayPkg()
+		-- 패키지 패널 소개 대사.
+		local lines = {}
+		for part in string.gmatch(self.PkgLines, "[^|]+") do table.insert(lines, part) end
+		local i = self._T.pkgLine
+		if i < 1 or i > #lines then i = 1 end
+		self._T.pkgLine = i
+		self:Say(lines[i], tostring(i) .. " / " .. tostring(#lines))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void NextPkgLine()
+		-- 패키지 말풍선 누르기 = 다음 대사.
+		local n = 0
+		for _ in string.gmatch(self.PkgLines, "[^|]+") do n = n + 1 end
+		self._T.pkgLine = self._T.pkgLine % math.max(1, n) + 1
+		_UISoundLogic:Play("click")
+		self:SayPkg()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnReply(string code)
+		-- 서버 결과 → 누리 반응 대사 + 소리.
+		local line = ""
+		local snd = "fail"
+		if string.sub(code, 1, 6) == "ok_buy" then line = "고마워요! 좋은 걸 골랐네요." snd = "buy"
+		elseif code == "ok_refresh" then line = "짠! 새 물건을 꺼내 왔어요." snd = "success"
+		elseif string.sub(code, 1, 7) == "ok_pack" then line = "바꿔 드렸어요! 잘 쓰세요." snd = "buy"
+		elseif string.sub(code, 1, 6) == "ok_pay" then line = "충전 완료! 정말 고마워요." snd = "reward_get"
+		elseif string.sub(code, 1, 6) == "ok_pkg" then line = "고마워요! 이제 더 높은 배수로 들어갈 수 있어요. 에너지 통도 커졌어요!" snd = "reward_get"
+		elseif code == "err_owned" then line = "그 패키지는 이미 가지고 있어요!"
+		elseif code == "err_dia" then line = "앗, 다이아가 조금 모자라요."
+		elseif code == "err_meso" then line = "메소가 모자라요. 탑에서 조금 더 모아 와요!"
+		elseif code == "err_red" then line = "레드 다이아가 모자라요."
+		elseif code == "err_refresh" then line = "오늘 새로고침은 다 썼어요. 내일 또 와요!"
+		elseif code == "err_sold" then line = "그건 이미 사 갔잖아요, 헤헤."
+		else line = "잠깐만요, 다시 한 번 해 줄래요?" end
+		_UISoundLogic:Play(snd)
+		self:Say(line, "")
+		log("[VRF] shop reply ui " .. code)
+	end
+
+	-- ───────────────────────── 요청 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnBuy(integer slot)
+		-- 일일 상점 칸 구매 요청.
+		local roster = self:Roster()
+		if roster == nil then return end
+		_TooltipLogic:Hide()
+		roster:RequestShopBuy(slot)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnRefresh()
+		-- 새로고침 요청.
+		local roster = self:Roster()
+		if roster == nil then return end
+		_TooltipLogic:Hide()
+		roster:RequestShopRefresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPack(string id)
+		-- 메소·다이아 묶음 구매 요청.
+		local roster = self:Roster()
+		if roster == nil then return end
+		_TooltipLogic:Hide()
+		roster:RequestShopPack(id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPkg(string id)
+		-- 패키지 구매 요청 (레드 다이아로만).
+		local roster = self:Roster()
+		if roster == nil then return end
+		_TooltipLogic:Hide()
+		roster:RequestShopPkg(id)
+		log("[VRF] pkg buy request " .. id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPkgTip(string id)
+		-- 패키지 큰 그림을 누르면 혜택 설명 툴팁.
+		local roster = self:Roster()
+		local card = self:PE("List/" .. id)
+		if roster == nil or not isvalid(card) then return end
+		local row = roster:ShopRow(id)
+		if row == nil then return end
+		local mul = roster:PkgLevelOf(row.kind)
+		local body = "입장 보상 " .. tostring(mul) .. "배를 고를 수 있어요 (에너지도 " .. tostring(mul) .. "배 소모).\n입장 에너지 최대치 30 → " .. tostring(row.amount) .. "\n한 번 사면 계속 적용돼요."
+		if mul >= 5 then body = body .. "\n3배 패키지 효과도 포함돼요." end
+		local box = self:Child(card, "Box")
+		_TooltipLogic:ShowText(box, row.name, body)
+		_TooltipLogic:Register(box, function() self:ShowPkgTip(id) end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPkgRowTip(string id, string key)
+		-- 패키지 혜택 줄 툴팁: Reward = 입장 보상 배수, Energy = 에너지 최대치.
+		local roster = self:Roster()
+		local card = self:PE("List/" .. id)
+		if roster == nil or not isvalid(card) then return end
+		local row = roster:ShopRow(id)
+		if row == nil then return end
+		local mul = roster:PkgLevelOf(row.kind)
+		local target = self:Child(card, key)
+		local title = "입장 보상 ×" .. tostring(mul)
+		local body = "지역 선택에서 ×" .. tostring(mul) .. "를 고르면 스테이지 보상을 " .. tostring(mul) .. "배로 받아요.\n입장 에너지도 " .. tostring(mul) .. "배 들어요."
+		if key == "Energy" then
+			title = "에너지 최대 " .. tostring(row.amount)
+			body = "입장 에너지 최대치 30 → " .. tostring(row.amount)
+		end
+		_TooltipLogic:ShowText(target, title, body)
+		_TooltipLogic:Register(target, function() self:ShowPkgRowTip(id, key) end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPay(string id)
+		-- 레드 다이아 충전: 월드샵 상품 Id가 있으면 구매 창, 없으면 준비 중 대사.
+		local roster = self:Roster()
+		if roster == nil then return end
+		local row = roster:ShopRow(id)
+		if row == nil or row.product == "" then
+			_UISoundLogic:Play("fail")
+			self:Say("충전은 아직 준비 중이에요. 조금만 기다려 줘요!", "")
+			log("[VRF] shop pay not ready " .. id)
+			return
+		end
+		_WorldShopService:PromptPurchase(row.product)
+		log("[VRF] shop pay prompt " .. id .. " product=" .. row.product)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTip(Entity card, string kind, any key)
+		-- 아이콘 칸을 누르면 이름·수량 툴팁.
+		local roster = self:Roster()
+		if roster == nil or not isvalid(card) then return end
+		local row = nil
+		local arg = ""
+		if kind == "daily" then
+			local sl = roster:DecodeShop(roster.ShopData)[key]
+			if sl ~= nil then row = roster:ShopRow(sl.id) arg = sl.arg end
+		else
+			row = roster:ShopRow(key)
+		end
+		if row == nil then return end
+		local name = row.name
+		if row.kind == "relic" then name = self:RelicInfo(arg).name end
+		local body = "×" .. self:Comma(row.amount)
+		if row.kind == "relic" then body = "유물 1개 (이미 있으면 강화 재료 +1)" end
+		local box = self:Child(card, "Box")
+		_TooltipLogic:ShowText(box, name, body)
+		_TooltipLogic:Register(box, function() self:ShowTip(card, kind, key) end)
+	end
+end

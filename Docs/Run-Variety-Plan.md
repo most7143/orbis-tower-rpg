@@ -1,8 +1,10 @@
+> 최신 기준: 2026-12-08 · 상태: 일부 유효 — 판 다양화(돌발 미션·보물 방·갈림길·미스터리·연출) 기준. **4절 스킬 뽑기 설계는 폐지**(스킬 고정 + 메소 강화, `Character-Skill-System.md`). 스킬북 언급도 옛 기록
+
 # 판 다양성·연출 보강안 (2026-12-04)
 
 목표(사용자): **매 판(한 층 도전)이 다른 느낌**, **한 층 클리어 실제 플레이 약 15분**, **연출이 있을 것**, **출시해도 될 품질**.
 
-이 문서는 기획 보강안이다. 코드는 아직 고치지 않았다. 근거는 현재 코드(`RootDesk/MyDesk/Tower/TowerRunManager.mlua` 등), 표(`RootDesk/MyDesk/Data/*.csv`), 기존 문서(`Docs/Run-Shop-Redesign.md`, `Docs/Character-Skill-Deck-Redesign.md`, `Docs/Game-Design-Review-2026-12-03.md`)와 비슷한 장르 조사(맨 아래 출처)다.
+이 문서는 기획 보강안이다. 코드는 아직 고치지 않았다. 근거는 현재 코드(`RootDesk/MyDesk/Tower/TowerRunManager.mlua` 등), 표(`RootDesk/MyDesk/Data/*.csv`), 기존 문서(`Docs/Run-Shop-Redesign.md`, `Archive/Docs-20261208/Character-Skill-Deck-Redesign.md`, `Archive/Docs-20261208/Game-Design-Review-2026-12-03.md`)와 비슷한 장르 조사(맨 아래 출처)다.
 
 지켜야 할 프로젝트 규칙:
 - **원본 리소스만 쓴다.** 아이콘·이펙트·배경·효과음은 `/Volumes/P7/MapleStoryWorld/최신메이플데이터`(`Skill/`, `UI/`, `Mob/`, `_Resources/...`)에서 고르고 MSW RUID는 msw-search로 찾는다. 고친 그림은 `수정한리소스/`에 같은 경로로 저장하고 README에 남긴다. 고르면 `output/preview/`에 원본·MSW 썸네일 비교 그림을 만든다.
