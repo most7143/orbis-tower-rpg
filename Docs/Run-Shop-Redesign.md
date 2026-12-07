@@ -57,7 +57,8 @@
 - 화면: `ui/RunShopUI`(그룹 정렬 8, 아래 230 띠) + `Tower/RunShopUILogic`. 카드 누름 = 구매, 길게 누름 = 툴팁. 빌드 스크립트 `.builder-work/run_shop/build_RunShopUI.cjs`.
 - 왼쪽 세로 파티 HUD(2026-12-03): `BattleHUD/Members` 를 화면 왼쪽 세로 3장(264×210)으로 옮김. 카드 = 초상화·Lv·체력·마나·자원 줄 + 전용 패시브 아이콘(툴팁). 스킬 칸 S1~S8·장신구 칸 A1~A3은 숨김, 초상화를 누르면 배운 스킬 아이콘 목록 툴팁. 지갑(스킬석·메소)은 세로 줄 오른쪽 상점 띠 위. 패치 스크립트 `.builder-work/run_shop/patch_BattleHUD_left.cjs`.
 - 덱 장착 = 이번 판 상점에 나올 스킬 후보 (판 시작 때 장착 액티브도 상점에서 사야 발동, 사용자 확정 2026-12-03).
-- 남은 것: 카드 종류 모서리 아이콘(지금은 별/값으로 구분), 전투 중 장신구 표시 자리.
+- 카드 종류 모서리 아이콘(2026-12-07): 스킬·돌파 = 원본 마스터리북(02290245), 능력치 = 원본 주문서(02040020), 소비 = 그 아이템 그림 (`RunShopUILogic.KindSkillIcon/KindStatIcon`, 미리보기 `output/preview/shop_card_kind_badges.png`).
+- 남은 것: 전투 중 장신구 표시 자리.
 
 ### 대체·삭제되는 것
 
