@@ -329,12 +329,13 @@ script BishopCombat extends Component
 		self.RunLevel = math.floor(d.level or 0)
 		self.RunLabel = d.tierName or ""
 		-- 4-E: 고유 패시브(성수) 레벨·흡수 스킬·차수 강화 = CharPassiveTable
-		local p = mgr:PassiveOf(self.JobId, tier)
+		-- 2026-12-07: 고유 패시브 단계는 캐릭터 레벨 효과(PassiveUp, Lv.9·21 → 3단계)로 오른다
+		local p = mgr:PassiveOf(self.JobId, mgr:PassiveStep(self.JobId, math.floor(d.level or 1)))
 		self.HolyLv = p.lv
 		self._T.pExtra = p.extra or {}
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
-		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "P2", "P3", "Ult" }) do
+		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "Fifth", "P2", "P3", "P4", "Ult" }) do
 			local rawId = (d.slots or {})[key] or ""
 			local id = self:Alias(mgr, rawId)
 			if id ~= "" and self._T.skills[id] ~= nil then
@@ -418,7 +419,7 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method number SlotPotPct(string id)
-		-- 5-F: 이 스킬이 장착된 칸(Main/Sub/Tech/Hyper/Ult)의 망토 잠재능력 피해 %. 패시브·칸 밖·기본 공격은 0.
+		-- 5-F: 이 스킬이 장착된 칸(Main/Sub/Tech/Hyper/Fifth/Ult)의 망토 잠재능력 피해 %. 패시브·칸 밖·기본 공격은 0.
 		local mgr = self._T.mgr
 		if mgr == nil or id == nil or id == "" then return 0 end
 		-- 2026-12-06: 캐릭터 레벨 효과 '[스킬] 피해 +%'(CharLevelEffectTable SkillPct)는 칸과 관계없이 더한다
@@ -868,6 +869,8 @@ script BishopCombat extends Component
 			if self:Has("B15", 3) then hits = 10 end
 			r.invuln = (r.actionTime or 1) + hits * (a.gap or 0.15) + 0.3
 			if self:Has("B15", 4) then r.sanctuary = r.invuln end
+			-- 돌파 6 '심판' (스킬 Lv.7): 맞은 뒤 체력 10% 이하 몬스터 즉시 쓰러짐 (보스·정예 제외)
+			if self:Has("B15", 6) then r.execute = 0.10 end
 		end
 		if sk.id == "B10" then
 			r.ward = self.HeavensWardTime
@@ -875,6 +878,8 @@ script BishopCombat extends Component
 			if (sk.buffTime or 0) > 0 then r.ward = sk.buffTime end
 			if self:Has("B10", 1) then bonus = bonus + 60 end
 			if self:Has("B10", 4) then r.resurrect = true end
+			-- 돌파 6 '천국의 메아리' (스킬 Lv.7): 원래 피해의 40%로 한 번 더
+			if self:Has("B10", 6) then r.echo = 40 end
 		end
 		if sk.id == "B14" then
 			r.vuln = true
@@ -890,6 +895,8 @@ script BishopCombat extends Component
 			local rc = self.AngelRayRecast
 			if self:Has("B06", 2) then rc = 35 end
 			if _UtilLogic:RandomDouble() * 100 < rc then r.recast = true end
+			-- 돌파 6 '빛의 잔향' (스킬 Lv.7): 원래 피해의 40%로 한 번 더
+			if self:Has("B06", 6) then r.echo = 40 end
 		end
 		if sk.id == "B01" then
 			r.holyGain = 1
@@ -1472,6 +1479,8 @@ script BishopCombat extends Component
 			mgr:AddBuff("bishopB11def", "DmgReduce", red * power, dur, 0)
 			-- 돌파 5 '홀리 심볼': 지속 중 처치 경험치 +30%
 			if self:Has("B11", 5) then mgr:AddBuff("bishopB11exp", "ExpPct", 30, dur, 0) end
+			-- 돌파 6 '신속의 축복' (스킬 Lv.7): 지속 중 파티 공격 속도 +10%
+			if self:Has("B11", 6) then mgr:AddBuff("bishopB11spd", "Speed", 10, dur, 0) end
 			self:SetTill("B11", self:Now() + dur)
 			for _, e in ipairs(mgr:Actors()) do
 				if not mgr:IsDown(e) and (sk.a.mobFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.mobFx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
@@ -1492,6 +1501,8 @@ script BishopCombat extends Component
 			if not mgr:IsDown(e) then
 				if self:Has("B12", 3) then mgr:AddShield(e, mgr:ActorMaxHp(e) * 0.15) end
 				if self:Has("B12", 5) then mgr:AddBlock(e, 2, 3, "") end
+				-- 돌파 6 '응답받은 기도' (스킬 Lv.7): 파티 전원 체력 20% 회복
+				if self:Has("B12", 6) then mgr:HealActor(e, mgr:ActorMaxHp(e) * 20 / 100) end
 			end
 		end
 		mgr:AddBuff("bishopB12", "HealRecv", self.PrayHealPct * self:BuffPower(sk.id), dur, 0)
@@ -1759,6 +1770,8 @@ script BishopCombat extends Component
 		end
 		local dur = math.max(1, sk.buffTime or 5)
 		if self:Has(id, 1) then dur = dur + 3 end
+		-- 홀리 워터 돌파 6 '성배의 용기' (스킬 Lv.7): 발동 시 파티 공격력 +10% (5초)
+		if id == "B31" and self:Has(id, 6) then mgr:AddBuff("bishopB31atk", "AtkPct", 10, 5, 0) end
 		-- 전투 개편 B3: 원본 tile/0(등장, 1회) → tile/1·2(유지 반복) 순서, 시전 그림 effect(·effect0 뒤)
 		local face = { FlipX = self.Entity.TransformComponent.Scale.x > 0 }
 		local castFx = self.FountainCastRUID
@@ -1854,6 +1867,8 @@ script BishopCombat extends Component
 		mgr:AddGuard(e, guard)
 		local pct = sk.pct
 		if self:Has("B32", 1) then pct = 70 end
+		-- 돌파 6 '부활의 분노' (스킬 Lv.7): 부활할 때 파티 공격력 +15% (10초)
+		if self:Has("B32", 6) then mgr:AddBuff("bishopB32atk", "AtkPct", 15, 10, 0) end
 		if self:Has("B32", 5) then
 			for _, a in ipairs(mgr:Actors()) do
 				if a ~= e and not mgr:IsDown(a) then mgr:HealActor(a, mgr:ActorMaxHp(a) * 15 / 100) end

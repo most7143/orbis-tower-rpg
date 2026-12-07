@@ -221,7 +221,7 @@ script TowerRunManager extends Component
 	property string ShopOdds = "100,0,0,0,0|75,25,0,0,0|55,30,15,0,0|40,33,22,5,0|25,30,30,13,2|18,25,30,20,7|12,18,28,27,15"
 	property string ShopKindWeights = "skill:50,stat:35,item:15"
 	-- 칸 → 스킬 카드 등급 (주력·보조 1, 기술·패시브2 2, 패시브3 3, 하이퍼 4, 궁극기 5)
-	property string ShopSlotTier = "Main:1,Sub:1,Tech:2,P2:2,P3:3,Hyper:4,Ult:5"
+	property string ShopSlotTier = "Main:1,Sub:1,Tech:2,P2:2,P3:3,P4:4,Hyper:4,Fifth:4,Ult:5"
 	-- 능력치 카드: 효과:등급당 값:아이콘 (원본 아이템 아이콘)
 	property string ShopStatDefs = "AtkPct:4:723dcff9bf824f31b272c30f6ff476ad,Crit:2:254e97f1c7674dc5a927ee8cdf26cff4,HpPct:6:6efc330a0cfc4a7f988275404d3bf8b7"
 	-- 소비 아이템: Id:등급:효과:값:아이콘:이름
@@ -505,6 +505,15 @@ script TowerRunManager extends Component
 	-- 이번 판에 얻은 금색 메소 (결과 팝업 표시용, 계정 보유는 PlayerGear.GoldMeso)
 	@Sync
 	property integer RunGoldMeso = 0
+	-- 2026-12-07: 스테이지 클리어 성장의 비약 (판 합계, 결과 창 표시). 일반 1 · 정예 2 · 보스 4 × 보상 배수
+	@Sync
+	property integer RunElixirs = 0
+	-- 이번 판에 얻은 스킬 포인트 (결과 창 표시)
+	@Sync
+	property integer RunSkillPoints = 0
+	property integer ElixirStage = 1
+	property integer ElixirElite = 2
+	property integer ElixirBoss = 4
 	-- 이번 판에 받은 다이아 (층 첫 클리어, 결과 팝업 표시용)
 	@Sync
 	property integer RunDiamonds = 0
@@ -854,6 +863,7 @@ script TowerRunManager extends Component
 		-- 전직 개편: 스킬 덱(PlayerSkillDeck)이 있으면 칸 스킬·스킬별 수치·열린 돌파 수를 덱 값으로 덮어쓴다
 		local deck = player:GetComponent("script.PlayerSkillDeck")
 		self._T.breakOpen = nil
+		self._T.breakLv = nil
 		for _, d in ipairs(rp.list) do
 			local ds = nil
 			if deck ~= nil then ds = deck:RunSlots(d.jobId, math.floor(d.level or 1)) end
@@ -866,6 +876,9 @@ script TowerRunManager extends Component
 					self._T.breakOpen[id] = n
 					table.insert(opens, id .. "=" .. tostring(n))
 				end
+				-- 2026-12-07: 스킬 레벨 (돌파 UnlockLv 와 비교)
+				if self._T.breakLv == nil then self._T.breakLv = {} end
+				for id, lv in pairs(ds.breakLv or {}) do self._T.breakLv[id] = lv end
 				log("[VRF] deck run job=" .. d.jobId .. " lv=" .. tostring(d.level) .. " open=" .. table.concat(opens, ","))
 			end
 			self._T.runData[d.jobId] = d
@@ -2110,12 +2123,13 @@ script TowerRunManager extends Component
 		local bt = _DataService:GetTable("SkillBreakTable")
 		if bt ~= nil then
 			for i = 1, bt:GetRowCount() do
-				local b = { id = bt:GetCell(i, "OptionId"), skill = bt:GetCell(i, "SkillId"), name = bt:GetCell(i, "Name"), desc = bt:GetCell(i, "Desc") or "", effect = bt:GetCell(i, "Effect"), value = tonumber(bt:GetCell(i, "Value")) or 0 }
+				local b = { id = bt:GetCell(i, "OptionId"), skill = bt:GetCell(i, "SkillId"), name = bt:GetCell(i, "Name"), desc = bt:GetCell(i, "Desc") or "", effect = bt:GetCell(i, "Effect"), value = tonumber(bt:GetCell(i, "Value")) or 0, unlockLv = math.max(1, math.floor(tonumber(bt:GetCell(i, "UnlockLv")) or 1)) }
 				self._T.breakById[b.id] = b
 				local sk = self._T.skillById[b.skill]
 				if sk ~= nil then
 					table.insert(sk.breaks, b)
-					sk.max = #sk.breaks * 3
+					-- 2026-12-07: 돌파가 6개여도 판 안 스킬 최대 레벨은 그대로(돌파 최대 5개 = Lv.15)
+					sk.max = math.min(5, #sk.breaks) * 3
 					-- 히어로: Lv.1(장착)에서 시작, 별 강화 사이사이 돌파 최대 3개 → Lv.9
 					if sk.pool == "HeroStar" then sk.max = 9 end
 				end
@@ -2224,6 +2238,18 @@ script TowerRunManager extends Component
 		local p = self._T.passive[job .. "." .. tostring(tier)]
 		if p == nil then return { lv = math.max(1, 2 * tier - 1), grants = {}, extra = {} } end
 		return p
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer PassiveStep(string job, integer level)
+		-- 2026-12-07: 고유 패시브 단계 = 1 + (그 레벨까지의 CharLevelEffectTable PassiveUp 줄 수). CharPassiveTable 의 Tier 로 쓴다.
+		local t = _DataService:GetTable("CharLevelEffectTable")
+		local step = 1
+		if t == nil then return step end
+		for i = 1, t:GetRowCount() do
+			if t:GetCell(i, "JobId") == job and t:GetCell(i, "Effect") == "PassiveUp" and (tonumber(t:GetCell(i, "Level")) or 999) <= level then step = step + 1 end
+		end
+		return step
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2549,10 +2575,19 @@ script TowerRunManager extends Component
 			local did = (self._T.aliasOf or {})[sk.id]
 			if open == nil and did ~= nil then open = bo[did] end
 		end
+		-- 2026-12-07: 덱 스킬은 스킬 레벨 ≥ 돌파 UnlockLv 인 돌파만
+		local blv = nil
+		if self._T.breakLv ~= nil then
+			blv = self._T.breakLv[sk.id]
+			local did = (self._T.aliasOf or {})[sk.id]
+			if blv == nil and did ~= nil then blv = self._T.breakLv[did] end
+		end
 		-- 히어로 돌파: 스킬당 최대 3개, 조건(소환검·자상·검술 연계)을 갖춘 옵션만
 		if sk.pool == "HeroStar" and count >= 3 then return list end
 		for _, b in ipairs(sk.breaks) do
-			if (open == nil or self:BreakNo(b.id) <= open) and not self:BreakTakenFor(sk.id, b.id) and (sk.pool ~= "HeroStar" or (self:CombatForSkill(sk.id) ~= nil and self:CombatForSkill(sk.id):BreakAllowed(b.id))) then table.insert(list, b) end
+			local okLv = true
+			if blv ~= nil then okLv = (b.unlockLv or 1) <= blv elseif open ~= nil then okLv = self:BreakNo(b.id) <= open end
+			if okLv and not self:BreakTakenFor(sk.id, b.id) and (sk.pool ~= "HeroStar" or (self:CombatForSkill(sk.id) ~= nil and self:CombatForSkill(sk.id):BreakAllowed(b.id))) then table.insert(list, b) end
 		end
 		return list
 	end
@@ -3610,7 +3645,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number SlotSkillPotPct(Entity actor, string slotKey)
-		-- 5-F: 망토 공용 스킬 옵션. 칸 키(Main/Sub/Tech/Hyper/Ult)의 피해 % (패시브·칸 밖·기본 공격은 0).
+		-- 5-F: 망토 공용 스킬 옵션. 칸 키(Main/Sub/Tech/Hyper/Fifth/Ult)의 피해 % (패시브·칸 밖·기본 공격은 0).
 		if slotKey == nil or slotKey == "" or slotKey == "Passive" then return 0 end
 		local v = self:PotBonus(actor, slotKey .. "Dmg")
 		-- 펫 P-C: 유니콘 티엘(주력기 피해)·주니어 산초(궁극기 피해)는 같은 칸 피해 %에 더한다
@@ -4130,6 +4165,8 @@ script TowerRunManager extends Component
 		self.RunChaos = 0
 		self.RunBooks = 0
 		self.RunGoldMeso = 0
+		self.RunElixirs = 0
+		self.RunSkillPoints = 0
 		self.RunDiamonds = 0
 		-- 오토·보상 배수: 다시 도전은 직전 판 배수(에너지를 그만큼 냄), 로비 입장은 낸 배수(AutoRunLogic), 보스전은 항상 1배
 		local runUid = isvalid(self._T.player) and self._T.player.PlayerComponent.UserId or ""
@@ -6777,6 +6814,23 @@ script TowerRunManager extends Component
 		if gear ~= nil and not self._T.debugRun then gear:AddGoldMeso(n) end
 		self.RunGoldMeso = self.RunGoldMeso + n
 		log("[VRF] gold meso +" .. tostring(n) .. " floor=" .. tostring(self.Floor) .. " kind=" .. tostring(self.StageKind) .. " boss=" .. tostring(isBoss) .. " run=" .. tostring(self.RunGoldMeso) .. " debugRun=" .. tostring(self._T.debugRun == true))
+		-- 2026-12-07: 성장의 비약 (스킬 뽑기 폐지 후 캐릭터 레벨업 재료를 판에서도 모은다)
+		local ex = self.ElixirStage
+		if isBoss then ex = self.ElixirBoss elseif self.StageKind == "elite" then ex = self.ElixirElite end
+		ex = ex * self:RewardMulNow()
+		local player = self._T.player
+		local roster = isvalid(player) and player:GetComponent("script.PlayerRoster") or nil
+		if ex > 0 and roster ~= nil then
+			if not self._T.debugRun then roster:GiveBooks(ex, 0, 0) end
+			self.RunElixirs = self.RunElixirs + ex
+			log("[VRF] elixir +" .. tostring(ex) .. " run=" .. tostring(self.RunElixirs))
+		end
+		-- 2026-12-07: 스킬 포인트 (계정 공용 재화, 비약과 같은 양)
+		local deck = isvalid(player) and player:GetComponent("script.PlayerSkillDeck") or nil
+		if ex > 0 and deck ~= nil then
+			if not self._T.debugRun then deck:AddSkillPoints(ex) end
+			self.RunSkillPoints = self.RunSkillPoints + ex
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7473,7 +7527,9 @@ script TowerRunManager extends Component
 					if t:GetCell(i, "JobId") == job and (tonumber(t:GetCell(i, "Level")) or 999) <= lv then
 						local eff = t:GetCell(i, "Effect")
 						local v = tonumber(t:GetCell(i, "Value")) or 0
-						if eff == "SkillPct" then
+						if eff == "PassiveUp" then
+							-- 고유 패시브 단계는 PassiveStep 이 따로 센다
+						elseif eff == "SkillPct" then
 							local sid = t:GetCell(i, "SkillId")
 							if sid ~= nil and sid ~= "" then self._T.lvSkill[no][sid] = (self._T.lvSkill[no][sid] or 0) + v end
 						elseif eff ~= nil and eff ~= "" then

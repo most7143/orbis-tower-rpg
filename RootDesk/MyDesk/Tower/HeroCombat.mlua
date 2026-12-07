@@ -705,13 +705,14 @@ script HeroCombat extends Component
 		self.RunLevel = math.floor(d.level or 0)
 		self.RunLabel = d.tierName or ""
 		-- 4-E: 고유 패시브(콤보 어택) 레벨·흡수 스킬·차수 강화 = CharPassiveTable
-		local p = mgr:PassiveOf(self.JobId, tier)
+		-- 2026-12-07: 고유 패시브 단계는 캐릭터 레벨 효과(PassiveUp, Lv.9·21 → 3단계)로 오른다
+		local p = mgr:PassiveOf(self.JobId, mgr:PassiveStep(self.JobId, math.floor(d.level or 1)))
 		self.ComboLv = p.lv
 		self._T.pExtra = p.extra or {}
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
 		-- 스킬 V2: 8칸 = 패시브1(고유 패시브) + P2·P3(패시브 스킬) + 액티브1~3 + 하이퍼 + 궁극기
-		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "P2", "P3", "Ult" }) do
+		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "Fifth", "P2", "P3", "P4", "Ult" }) do
 			local rawId = (d.slots or {})[key] or ""
 			local id = self:Alias(mgr, rawId)
 			if id ~= "" and self._T.skills[id] ~= nil then
@@ -796,7 +797,7 @@ script HeroCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method number SlotPotPct(string id)
-		-- 5-F: 이 스킬이 장착된 칸(Main/Sub/Tech/Hyper/Ult)의 망토 잠재능력 피해 %. 패시브·칸 밖·기본 공격은 0.
+		-- 5-F: 이 스킬이 장착된 칸(Main/Sub/Tech/Hyper/Fifth/Ult)의 망토 잠재능력 피해 %. 패시브·칸 밖·기본 공격은 0.
 		local mgr = self._T.mgr
 		if mgr == nil or id == nil or id == "" then return 0 end
 		-- 2026-12-06: 캐릭터 레벨 효과 '[스킬] 피해 +%'(CharLevelEffectTable SkillPct)는 칸과 관계없이 더한다
@@ -1795,6 +1796,8 @@ script HeroCombat extends Component
 				r.bleedAdd = self.IncisingBleedAdd
 				r.bleedSrc = id
 			end
+			-- 돌파 6 '영혼 메아리' (스킬 Lv.7): 0.4초 뒤 원래 피해의 40%로 한 번 더
+			if self:Has(id, 6) then table.insert(r.after, { delay = p.hits * r.gap + 0.4, dmg = math.floor(self:SumHits(r) * 0.4 + 0.5), fx = p.fx }) end
 		elseif id == "H07" then
 			local bonus = 0
 			if self:Has(id, 1) then
@@ -1830,6 +1833,11 @@ script HeroCombat extends Component
 			self:AddHits(r, hits, p.pct, 0, false)
 			-- 돌파 4 '자상 폭발': 마지막 타격 뒤 쌓인 자상 전부 폭발 (ApplyStrikes)
 			if self:Has(id, 4) then r.rageBurst = true end
+			-- 돌파 6 '흉터 베기' (스킬 Lv.7): 자상 2중첩
+			if self:Has(id, 6) then
+				r.bleedAdd = math.max(r.bleedAdd or 0, 2)
+				r.bleedSrc = id
+			end
 		elseif id == "H09" then
 			local bonus = 0
 			-- 돌파 1 '고대의 격노': 피해 +60%, 시전 그림이 effect 대신 effect0 + effect1
@@ -1859,6 +1867,11 @@ script HeroCombat extends Component
 			end
 			-- 돌파 5 '화염의 분노': 화상 (디버프 표 Burn)
 			if self:Has(id, 5) then r.debuff = "Burn" end
+			-- 돌파 6 '분노의 흉터' (스킬 Lv.7): 자상 2중첩
+			if self:Has(id, 6) then
+				r.bleedAdd = math.max(r.bleedAdd or 0, 2)
+				r.bleedSrc = id
+			end
 		elseif id == "H12" then
 			r.summon = true
 		elseif id == "H13" then
@@ -2021,7 +2034,7 @@ script HeroCombat extends Component
 		if id == "H30" or id == "H22" or id == "H10" then r.buff = true end
 		-- 패시브2 파이널 어택: 액티브·하이퍼 적중 후 확률로 추가타 (원 스킬 마지막 타 + 120ms)
 		local slot = (self._T.slotOf or {})[id]
-		if #r.hitDmg > 0 and (slot == "Main" or slot == "Sub" or slot == "Tech" or slot == "Hyper") then
+		if #r.hitDmg > 0 and (slot == "Main" or slot == "Sub" or slot == "Tech" or slot == "Hyper" or slot == "Fifth") then
 			local fid = ""
 			if self:Equipped("H32") then fid = "H32" elseif self:Equipped("H31") then fid = "H31" end
 			local fsk = self._T.skills[fid]
@@ -2043,7 +2056,10 @@ script HeroCombat extends Component
 				if self:Has(fid, 4) then fBleed = 1 end
 				for k = 1, fHits do
 					local st = self:Strike(fid, fsk.proc.pct, fBonus, true, false)
-					table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = 1, bleed = fBleed, bleedSrc = fid })
+					-- 돌파 6 '넓은 추격' (스킬 Lv.7): 추가타 대상 2
+					local fTg = 1
+					if self:Has(fid, 6) then fTg = 2 end
+					table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = fTg, bleed = fBleed, bleedSrc = fid })
 				end
 				if self:Has(fid, 5) then r.comboGain = (r.comboGain or 0) + 1 end
 				log("[VRF] v2 final attack " .. fid .. " after " .. id .. " chance=" .. tostring(fChance) .. " hits=" .. tostring(fHits) .. " bonus=" .. tostring(fBonus) .. " bleed=" .. tostring(fBleed) .. " combo=" .. tostring(self:Has(fid, 5)))
@@ -2072,6 +2088,8 @@ script HeroCombat extends Component
 		for k = 1, hits do
 			local st = self:Strike("H33", rk.proc.pct, bonus, true, false)
 			table.insert(r.after, { delay = self.V2RiftDelay + (k - 1) * 0.06, dmg = st.dmg, fx = self.V2RiftHitFx, targets = tg, bleed = bleed, bleedSrc = "H33" })
+			-- 돌파 6 '갈라진 틈' (스킬 Lv.7): 0.4초 뒤 한 번 더 (피해 50%)
+			if self:Has("H33", 6) then table.insert(r.after, { delay = self.V2RiftDelay + 0.4 + (k - 1) * 0.06, dmg = math.floor(st.dmg * 0.5 + 0.5), fx = self.V2RiftHitFx, targets = tg }) end
 		end
 		log("[VRF] brk H33 rift need=" .. tostring(need) .. " hits=" .. tostring(hits) .. " bonus=" .. tostring(bonus) .. " tg=" .. tostring(tg) .. " bleed=" .. tostring(bleed))
 	end
@@ -2106,6 +2124,8 @@ script HeroCombat extends Component
 			self.Combo = self:ComboCap()
 			self:UpdateOrb()
 		end
+		-- 스카링 소드 돌파 6 '전장의 함성' (스킬 Lv.7): 지속 중 파티 받는 피해 -10%
+		if id == "H22" and self:Has(id, 6) then mgr:AddBuff("v2H22def", "DmgReduce", 10, dur, 0) end
 		-- 스피릿 블레이드 돌파 5 '검과 영혼': 지속 중 파티 공격력 +15%
 		if id == "H30" and self:Has(id, 5) then mgr:AddBuff("v2H30atk", "AtkPct", 15, dur, 0) end
 		-- 스피릿 블레이드: 아군 몸에 affected 1회 (버프 적용 시각 = 원본 동작 음수 합 180ms)
@@ -3636,6 +3656,8 @@ script HeroCombat extends Component
 		s.count = (s.count or 0) + 1
 		local enhanced = self:Has("H12", 2) and s.count % self.SwordEnhEvery == 0
 		self:SwordAttack(enhanced, false)
+		-- 돌파 6 '불꽃 검무' (스킬 Lv.7): 5번 공격마다 콤보 +1
+		if self:Has("H12", 6) and s.count % 5 == 0 then self:AddCombo(1) end
 	end
 
 	-- ========== 매 프레임 ==========

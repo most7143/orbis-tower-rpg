@@ -1,18 +1,33 @@
 @Component
 script PlayerSkillDeck extends Component
 
-	-- 전직 개편 (Docs/Character-Skill-Deck-Redesign.md): 직업당 스킬 풀 9종을 뽑기로 얻고 7칸에 끼운다.
-	-- 보유 장수 1 = 해금, 2 이상 = (장수-1)개 돌파 열림. 저장 {"직업":{"o":{Id:장수},"e":{칸:Id}}}
+	-- 스킬 단순화 (2026-12-07 사용자 확정): 직업마다 스킬 7개 고정(액티브 3·패시브 3·궁극기 1, 칸 = 표의 Slot), 뽑기·조각·장착 없음.
+	-- 2026-12-07 개편: 스킬 최대 Lv.7, 레벨당 위력 +LvDmgPct%. 스킬 포인트는 판에서 모으는 계정 공용 재화(저장 "_".sp).
+	-- Lv.n → n+1 비용 = 스킬 포인트 n + 메소 UpMesoList[n]. 돌파는 SkillBreakTable.UnlockLv(1 = 기본 3개, 3·5·7 = 특수)에 열린다.
+	-- 초기화: 쓴 스킬 포인트를 모두 돌려받고 메소는 돌려받지 못한다.
+	-- 저장 {"직업":{"o":{Id:1},"l":{Id:스킬 레벨},"e":{칸:Id}}, "_":{v=3, cm=보상 메소, sp=스킬 포인트}}
 
 	property string DeckKey = "OrbisSkillDeck"
 	property string PoolTableName = "CharSkillPoolTable"
 	property string LobbyMapName = "Lobby"
-	property string SlotLevels = "Main=1,P2=1,Sub=7,Tech=13,P3=13,Hyper=19,Ult=25"
+	property string SlotLevels = "Main=1,P2=1,Sub=6,P3=12,Tech=18,P4=24,Ult=30"
 	property integer BreakCap = 6
 	property integer RefundBooks = 2
 	property number LoadRetryDelay = 5
 	-- 스킬 뽑기 화면(Docs/Run-Variety-Plan.md 4절): 전설(궁극기) 천장 횟수
 	property integer PityMax = 30
+	-- 스킬 레벨 (2026-12-06 사용자 확정): 최대 10, 레벨당 위력 +10%, 강화 비용 = 조각 L장 + 메소 L×1000
+	property integer MaxSkillLv = 7
+	property number LvDmgPct = 15
+	-- Lv.n → n+1 메소 (n = 1~6)
+	property string UpMesoList = "1000,3000,8000,20000,50000,120000"
+	property integer LvMesoPer = 1000
+	-- 옛 조각 1장 보상 메소, 저장 형식 (3 = 스킬 포인트 재화)
+	property integer PieceMeso = 2000
+	property integer DeckVersion = 3
+	-- 계정 공용 스킬 포인트 (클라이언트 표시용 Sync)
+	@Sync
+	property integer SkillPoints = 0
 
 	@Sync
 	property boolean DeckLoaded = false
@@ -35,6 +50,11 @@ script PlayerSkillDeck extends Component
 	property string DrawMsg = ""
 	@Sync
 	property integer DrawMsgSeq = 0
+	-- 스킬 강화 결과 "ok:Id:레벨" 또는 실패 코드(pieces/meso/max/denied…)와 순번
+	@Sync
+	property string SkillUpMsg = ""
+	@Sync
+	property integer SkillUpSeq = 0
 
 	property number RetryTimer = 0
 	property number StarterTimer = 0
@@ -83,6 +103,7 @@ script PlayerSkillDeck extends Component
 		self._T.byId = {}
 		self._T.jobs = {}
 		self._T.breakMax = {}
+		self._T.breakLv = {}
 		self._T.slotLv = {}
 		self._T.slotOrder = {}
 		for entry in string.gmatch(self.SlotLevels, "[^,]+") do
@@ -104,7 +125,7 @@ script PlayerSkillDeck extends Component
 			local job = ds:GetCell(i, "JobId") or ""
 			local sk = { job = job, id = ds:GetCell(i, "SkillId") or "", type = ds:GetCell(i, "Type") or "Active",
 				order = num(i, "Order", i), weight = num(i, "Weight", 10), start = num(i, "Start", 0) == 1,
-				pctMul = num(i, "PctMul", 1), cdSec = num(i, "CdSec", 0), mana = num(i, "Mana", -1), triggerAs = ds:GetCell(i, "TriggerAs") or "" }
+				pctMul = num(i, "PctMul", 1), cdSec = num(i, "CdSec", 0), mana = num(i, "Mana", -1), triggerAs = ds:GetCell(i, "TriggerAs") or "", slot = ds:GetCell(i, "Slot") or "" }
 			if self._T.pool[job] == nil then
 				self._T.pool[job] = {}
 				table.insert(self._T.jobs, job)
@@ -116,7 +137,17 @@ script PlayerSkillDeck extends Component
 		if bt ~= nil then
 			for i = 1, bt:GetRowCount() do
 				local id = bt:GetCell(i, "SkillId") or ""
-				if self._T.byId[id] ~= nil then self._T.breakMax[id] = math.min(self.BreakCap, (self._T.breakMax[id] or 0) + 1) end
+				if self._T.byId[id] ~= nil then
+					self._T.breakMax[id] = math.min(self.BreakCap, (self._T.breakMax[id] or 0) + 1)
+					local oid = bt:GetCell(i, "OptionId") or ""
+					local p = string.find(oid, "_B", 1, true)
+					local k = 0
+					if p ~= nil then k = math.floor(tonumber(string.sub(oid, p + 2)) or 0) end
+					if k > 0 then
+						if self._T.breakLv[id] == nil then self._T.breakLv[id] = {} end
+						self._T.breakLv[id][k] = math.max(1, math.floor(tonumber(bt:GetCell(i, "UnlockLv")) or 1))
+					end
+				end
 			end
 		end
 		log("[VRF] skill pool loaded jobs=" .. tostring(#self._T.jobs))
@@ -149,7 +180,7 @@ script PlayerSkillDeck extends Component
 
 	method string SlotType(string key)
 		-- 칸에 넣을 수 있는 스킬 종류.
-		if key == "P2" or key == "P3" then return "Passive" end
+		if key == "P2" or key == "P3" or key == "P4" then return "Passive" end
 		if key == "Ult" then return "Ult" end
 		return "Active"
 	end
@@ -165,9 +196,10 @@ script PlayerSkillDeck extends Component
 			end
 		end
 		local d = (self._T.deck or {})[job]
-		if d == nil then return { o = {}, e = {} } end
+		if d == nil then return { o = {}, e = {}, l = {} } end
 		if d.o == nil then d.o = {} end
 		if d.e == nil then d.e = {} end
+		if d.l == nil then d.l = {} end
 		return d
 	end
 
@@ -176,9 +208,102 @@ script PlayerSkillDeck extends Component
 		return math.floor(self:DeckOf(job).o[id] or 0)
 	end
 
+	method integer SkillLevel(string job, string id)
+		-- 스킬 레벨 (미보유 0).
+		if self:Copies(job, id) <= 0 then return 0 end
+		return math.max(1, math.min(self.MaxSkillLv, math.floor(self:DeckOf(job).l[id] or 1)))
+	end
+
+	method integer Pieces(string job, string id)
+		-- 강화 조각 (보유 장수 - 1).
+		return math.max(0, self:Copies(job, id) - 1)
+	end
+
+	method integer UpPieces(integer lv)
+		-- lv → lv+1 에 드는 스킬 포인트 (= lv).
+		return lv
+	end
+
+	method integer UpMeso(integer lv)
+		-- lv → lv+1 에 드는 메소 (UpMesoList, 없으면 마지막 값).
+		if self._T.upMeso == nil then
+			self._T.upMeso = {}
+			for v in string.gmatch(self.UpMesoList, "[^,]+") do table.insert(self._T.upMeso, math.floor(tonumber(v) or 0)) end
+		end
+		local list = self._T.upMeso
+		if #list == 0 then return lv * self.LvMesoPer end
+		return list[math.max(1, math.min(#list, lv))]
+	end
+
+	method number LvMulOf(integer lv)
+		-- 스킬 레벨 위력 배율.
+		return 1 + math.max(0, lv - 1) * self.LvDmgPct / 100
+	end
+
+	method integer BreakUnlockLv(string id, integer k)
+		-- k번째 돌파(Id_Bk)가 열리는 스킬 레벨 (SkillBreakTable.UnlockLv, 비면 1).
+		local t = (self._T.breakLv or {})[id] or {}
+		return t[k] or 1
+	end
+
+	method integer BreakStrongLv(string id, integer k)
+		-- 돌파 강화는 없앴다 (2026-12-07).
+		return 99
+	end
+
 	method integer BreakOpen(string job, string id)
-		-- 열린 돌파 수.
-		return math.max(0, math.min(self:BreakMax(id), self:Copies(job, id) - 1))
+		-- 열린 돌파 수 (스킬 레벨 기준).
+		local lv = self:SkillLevel(job, id)
+		if lv <= 0 then return 0 end
+		local n = 0
+		for k = 1, self:BreakMax(id) do
+			if self:BreakUnlockLv(id, k) <= lv then n = n + 1 end
+		end
+		return n
+	end
+
+	method integer BreakStrong(string job, string id)
+		-- 돌파 강화는 없앴다 (2026-12-07).
+		return 0
+	end
+
+	method number SkillMulOf(string job, string id)
+		-- 판에 넘기는 위력 배율 = 레벨 배율.
+		return self:LvMulOf(self:SkillLevel(job, id))
+	end
+
+	method integer SpSpent(string job)
+		-- 그 직업 스킬에 쓴 스킬 포인트 = Σ(1 + 2 + … + (스킬 레벨 − 1)).
+		local n = 0
+		for _, sk in ipairs(self:PoolOf(job)) do
+			local lv = self:SkillLevel(job, sk.id)
+			n = n + math.floor((lv - 1) * lv / 2)
+		end
+		return n
+	end
+
+	method integer SpHave()
+		-- 가진 스킬 포인트 (계정 공용).
+		if self:IsClient() and not self:IsServer() then return self.SkillPoints end
+		return math.max(0, math.floor(tonumber((self._T.deck or {})["_"] and self._T.deck["_"].sp or 0) or 0))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AddSkillPoints(integer n)
+		-- 스킬 포인트 지급 (판 보상 등). 불러오기 전이면 무시.
+		if n == 0 or not self.DeckLoaded then return end
+		local meta = self:Meta()
+		meta.sp = math.max(0, math.floor(meta.sp or 0) + n)
+		self.SkillPoints = meta.sp
+		self:SaveDeck()
+		log("[VRF] deck sp +" .. tostring(n) .. " have=" .. tostring(meta.sp))
+	end
+
+	method integer PiecesToMax(string job, string id)
+		-- 최대 레벨까지 더 필요한 조각.
+		local need = 0
+		for lv = math.max(1, self:SkillLevel(job, id)), self.MaxSkillLv - 1 do need = need + self:UpPieces(lv) end
+		return need
 	end
 
 	-- ───────────────────────── 저장 ─────────────────────────
@@ -219,22 +344,40 @@ script PlayerSkillDeck extends Component
 			return
 		end
 		self._T.deck = {}
+		local meta = (t or {})["_"] or {}
+		local ver = math.floor(tonumber(meta["v"]) or 0)
+		local comp = math.max(0, math.floor(tonumber(meta["cm"]) or 0))
+		-- v2(레벨업으로 받던 포인트)에서 올렸던 스킬 레벨은 1로 되돌리고 그만큼 스킬 포인트 재화로 돌려준다
+		local spGive = 0
 		for _, job in ipairs(self._T.jobs or {}) do
 			local src = (t or {})[job] or {}
-			local d = { o = {}, e = {} }
-			for id, n in pairs(src["o"] or {}) do
-				local sk = self:SkillInfo(id)
-				if sk ~= nil and sk.job == job and (tonumber(n) or 0) > 0 then d.o[id] = math.floor(tonumber(n)) end
+			local lsrc = src["l"] or {}
+			local d = { o = {}, e = {}, l = {} }
+			-- 옛 저장(뽑기·조각): 빠지는 스킬과 남은 조각을 메소로 보상하고 스킬 레벨은 1부터 (포인트는 캐릭터 레벨로 다시 받음)
+			if ver < 2 then
+				for id, n in pairs(src["o"] or {}) do
+					local cnt = math.floor(tonumber(n) or 0)
+					local sk = self:SkillInfo(id)
+					if cnt > 0 then
+						if sk == nil or sk.job ~= job then comp = comp + cnt * self.PieceMeso else comp = comp + (cnt - 1) * self.PieceMeso end
+					end
+				end
 			end
-			for key, id in pairs(src["e"] or {}) do
-				local sk = self:SkillInfo(id)
-				if sk ~= nil and d.o[id] ~= nil and self:SlotType(key) == sk.type then d.e[key] = id end
+			for _, sk in ipairs(self:PoolOf(job)) do
+				d.o[sk.id] = 1
+				local lv = 1
+				local old = math.max(1, math.floor(tonumber(lsrc[sk.id]) or 1))
+				if ver >= self.DeckVersion then lv = old elseif ver == 2 then spGive = spGive + (old - 1) end
+				d.l[sk.id] = math.max(1, math.min(self.MaxSkillLv, lv))
+				if sk.slot ~= "" then d.e[sk.slot] = sk.id end
 			end
 			self._T.deck[job] = d
 		end
-		-- 계정 공통 칸 "_": p = 천장 횟수, f = 마지막 무료 뽑기 날짜(한국 시간 날짜 번호)
-		local meta = (t or {})["_"] or {}
-		self._T.deck["_"] = { p = math.max(0, math.floor(tonumber(meta["p"]) or 0)), f = math.floor(tonumber(meta["f"]) or 0) }
+		local sp = math.max(0, math.floor(tonumber(meta["sp"]) or 0)) + spGive
+		if ver < self.DeckVersion then log("[VRF] deck migrate v" .. tostring(ver) .. " -> v" .. tostring(self.DeckVersion) .. " comp=" .. tostring(comp) .. " spGive=" .. tostring(spGive)) end
+		-- 계정 공통 칸 "_": v = 저장 형식, cm = 아직 못 준 보상 메소, sp = 스킬 포인트 (+ 옛 뽑기 값 p·f)
+		self._T.deck["_"] = { p = 0, f = math.floor(tonumber(meta["f"]) or 0), v = self.DeckVersion, cm = comp, sp = sp }
+		self.SkillPoints = sp
 		self.DrawPity = self._T.deck["_"].p
 		self.DeckLoaded = true
 		self:RefreshFree()
@@ -264,44 +407,25 @@ script PlayerSkillDeck extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean GrantStarters()
-		-- 해금됐는데 스킬이 하나도 없는 직업: Start=1 스킬 지급 + 자동 장착. 바뀌었으면 true.
-		local roster = self:Roster()
-		if roster == nil then return false end
-		local changed = false
-		for _, job in ipairs(self._T.jobs or {}) do
-			if roster:IsUnlocked(job) then
-				local d = self:DeckOf(job)
-				if next(d.o) == nil then
-					for _, sk in ipairs(self:PoolOf(job)) do
-						if sk.start then d.o[sk.id] = 1 end
-					end
-					self._T.deck[job] = d
-					self:AutoEquip(job)
-					changed = true
-					log("[VRF] deck starter job=" .. job)
-				end
-			end
-		end
-		return changed
+		-- 스킬 고정(2026-12-07): 지급할 시작 스킬이 없다. 대신 아직 못 준 보상 메소(cm)를 장비가 준비되면 준다. 바뀌었으면 true.
+		local meta = self:Meta()
+		local cm = math.floor(meta.cm or 0)
+		if cm <= 0 then return false end
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		if gear == nil or not gear.GearLoaded then return false end
+		gear:AddGoldMeso(cm)
+		gear:SaveGear()
+		meta.cm = 0
+		log("[VRF] deck comp meso=" .. tostring(cm))
+		return true
 	end
 
 	@ExecSpace("ServerOnly")
 	method void AutoEquip(string job)
-		-- 열린 빈 칸에 장착 안 된 보유 스킬을 표 순서대로 넣는다.
+		-- 스킬 고정: 칸 = 표의 Slot.
 		local d = self:DeckOf(job)
-		local lv = self:LevelOf(job)
-		local used = {}
-		for _, id in pairs(d.e) do used[id] = true end
-		for _, key in ipairs(self:SlotKeys()) do
-			if (d.e[key] == nil or d.e[key] == "") and lv >= self:SlotLevel(key) then
-				for _, sk in ipairs(self:PoolOf(job)) do
-					if not used[sk.id] and d.o[sk.id] ~= nil and sk.type == self:SlotType(key) then
-						d.e[key] = sk.id
-						used[sk.id] = true
-						break
-					end
-				end
-			end
+		for _, sk in ipairs(self:PoolOf(job)) do
+			if sk.slot ~= "" then d.e[sk.slot] = sk.id end
 		end
 	end
 
@@ -367,7 +491,8 @@ script PlayerSkillDeck extends Component
 
 	@ExecSpace("ServerOnly")
 	method string DoDrawEx(integer count, string fromUserId, string jobFilter, boolean allowFree)
-		-- 뽑기 본체. 돌려주는 값 = 결과 문자열 또는 실패 코드. 전설(Ult) 천장 PityMax, 하루 1회 무료(1회 뽑기만).
+		-- 뽑기 본체. 스킬 뽑기는 2026-12-07 사용자 결정으로 없앴다 (스킬 고정 + 스킬 포인트).
+		if true then return "closed" end
 		if not self:CanEdit(fromUserId) then return "denied" end
 		local eng = self:Engrave()
 		if eng == nil or not eng.SkillLoaded then return "noeng" end
@@ -438,9 +563,12 @@ script PlayerSkillDeck extends Component
 			local d = self:DeckOf(pick.job)
 			local have = math.floor(d.o[pick.id] or 0)
 			local state = "n"
+			self._T.deck[pick.job] = d
 			if have <= 0 then
 				d.o[pick.id] = 1
-			elseif have - 1 < self:BreakMax(pick.id) then
+				d.l[pick.id] = 1
+			elseif have - 1 < self:PiecesToMax(pick.job, pick.id) then
+				-- 겹치면 강화 조각 +1 (꼬리표 숫자 = 지금 조각 수)
 				d.o[pick.id] = have + 1
 				state = "b" .. tostring(have)
 			else
@@ -475,7 +603,8 @@ script PlayerSkillDeck extends Component
 
 	@ExecSpace("ServerOnly")
 	method string DoEquip(string job, string key, string id, string fromUserId)
-		-- 장착 본체. 돌려주는 값 "ok" 또는 실패 코드.
+		-- 장착 본체. 스킬 고정(2026-12-07)이라 바꿀 수 없다.
+		if true then return "fixed" end
 		if not self:CanEdit(fromUserId) then return "denied" end
 		if self._T.slotLv[key] == nil then return "slot" end
 		if self:LevelOf(job) < self:SlotLevel(key) then return "locked" end
@@ -500,6 +629,67 @@ script PlayerSkillDeck extends Component
 		return "ok"
 	end
 
+	@ExecSpace("Server")
+	method void RequestSkillUp(string job, string id)
+		-- 스킬 강화 1회: 스킬 포인트 lv + 메소 UpMeso(lv) → 스킬 레벨 +1.
+		local r = self:DoSkillUp(job, id, senderUserId)
+		self.SkillUpMsg = r
+		self.SkillUpSeq = self.SkillUpSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoSkillUp(string job, string id, string fromUserId)
+		-- 강화 본체. 돌려주는 값 "ok:Id:레벨" 또는 실패 코드(denied/own/locked/max/sp).
+		if not self:CanEdit(fromUserId) then return "denied" end
+		local sk = self:SkillInfo(id)
+		if sk == nil or sk.job ~= job then return "own" end
+		local clv = self:LevelOf(job)
+		if clv <= 0 or clv < self:SlotLevel(sk.slot) then return "locked" end
+		local lv = self:SkillLevel(job, id)
+		if lv >= self.MaxSkillLv then return "max" end
+		local needSp = self:UpPieces(lv)
+		local needMeso = self:UpMeso(lv)
+		if self:SpHave() < needSp then return "sp" end
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		if gear == nil or not gear.GearLoaded or gear.GoldMeso < needMeso then return "meso" end
+		if not gear:SpendGoldMeso(needMeso) then return "meso" end
+		local meta = self:Meta()
+		meta.sp = math.max(0, math.floor(meta.sp or 0) - needSp)
+		self.SkillPoints = meta.sp
+		local d = self:DeckOf(job)
+		d.o[id] = 1
+		d.l[id] = lv + 1
+		self._T.deck[job] = d
+		self:SaveDeck()
+		log("[VRF] deck skill up job=" .. job .. " id=" .. id .. " lv=" .. tostring(lv + 1) .. " sp-" .. tostring(needSp) .. " meso-" .. tostring(needMeso) .. " spHave=" .. tostring(meta.sp) .. " open=" .. tostring(self:BreakOpen(job, id)))
+		return "ok:" .. id .. ":" .. tostring(lv + 1)
+	end
+
+	@ExecSpace("Server")
+	method void RequestSkillReset(string job)
+		-- 스킬 포인트 초기화: 그 직업 스킬 레벨을 모두 1로, 쓴 스킬 포인트는 돌려받는다 (메소는 돌려받지 못함).
+		local r = self:DoSkillReset(job, senderUserId)
+		self.SkillUpMsg = r
+		self.SkillUpSeq = self.SkillUpSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoSkillReset(string job, string fromUserId)
+		-- 초기화 본체. 돌려주는 값 "reset:포인트" 또는 실패 코드(denied/none).
+		if not self:CanEdit(fromUserId) then return "denied" end
+		local spent = self:SpSpent(job)
+		if spent <= 0 then return "none" end
+		local d = self:DeckOf(job)
+		for _, sk in ipairs(self:PoolOf(job)) do d.l[sk.id] = 1 end
+		self._T.deck[job] = d
+		local meta = self:Meta()
+		meta.sp = math.max(0, math.floor(meta.sp or 0) + spent)
+		self.SkillPoints = meta.sp
+		self:SaveDeck()
+		log("[VRF] deck skill reset job=" .. job .. " sp+" .. tostring(spent) .. " have=" .. tostring(meta.sp))
+		return "reset:" .. tostring(spent)
+	end
+
 	-- ───────────────────────── 판 전달 ─────────────────────────
 
 	@ExecSpace("ServerOnly")
@@ -507,14 +697,17 @@ script PlayerSkillDeck extends Component
 		-- 판 시작 값: { slots = {칸=Id}, tune = {Id={pctMul,cdSec,mana,triggerAs}}, breakOpen = {Id=n} }. 불러오기 전이면 nil.
 		if not self.DeckLoaded then return nil end
 		local d = self:DeckOf(job)
-		local out = { slots = {}, tune = {}, breakOpen = {} }
+		local out = { slots = {}, tune = {}, breakOpen = {}, breakLv = {} }
 		for _, key in ipairs(self:SlotKeys()) do
 			local id = d.e[key] or ""
 			local sk = self:SkillInfo(id)
 			if id ~= "" and sk ~= nil and level >= self:SlotLevel(key) then
 				out.slots[key] = id
-				out.tune[id] = { pctMul = sk.pctMul, cdSec = sk.cdSec, mana = sk.mana, triggerAs = sk.triggerAs }
+				-- 스킬 레벨 위력 배율을 칸 배율에 곱한다
+				out.tune[id] = { pctMul = sk.pctMul * self:SkillMulOf(job, id), cdSec = sk.cdSec, mana = sk.mana, triggerAs = sk.triggerAs }
 				out.breakOpen[id] = self:BreakOpen(job, id)
+				-- 2026-12-07: 판 안 돌파 선택지는 스킬 레벨과 돌파 UnlockLv로 거른다
+				out.breakLv[id] = self:SkillLevel(job, id)
 			end
 		end
 		return out
@@ -522,9 +715,10 @@ script PlayerSkillDeck extends Component
 
 	@ExecSpace("ServerOnly")
 	method void DebugGive(string job, string id, integer n)
-		-- 테스트: 스킬 장수 지정 + 자동 장착.
+		-- 테스트: 스킬 레벨 지정 (n = 레벨, 1~MaxSkillLv).
 		local d = self:DeckOf(job)
-		if n <= 0 then d.o[id] = nil else d.o[id] = n end
+		d.o[id] = 1
+		d.l[id] = math.max(1, math.min(self.MaxSkillLv, n))
 		self._T.deck[job] = d
 		self:AutoEquip(job)
 		self:SaveDeck()
