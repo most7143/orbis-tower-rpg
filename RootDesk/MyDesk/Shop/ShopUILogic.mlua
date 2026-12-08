@@ -7,6 +7,7 @@ script ShopUILogic extends Logic
 	-- 2026-12-08 2차: [패키지] 패널(Root/Pkg)도 여기서 그린다 — 3배·5배 패키지 큰 카드 2장, 레드 다이아로만 구매, 산 것은 체크 + 버튼 비활성.
 	property string RootPath = "/ui/CharGachaUI/Root/Shop"
 	property string PkgPath = "/ui/CharGachaUI/Root/Pkg"
+	property string DigitRUIDs = "19a704ea30ee47108fafad2157f0fa77|b461091b6e964f59b68b9c1fc736dbb4|b21592a29aed4da5a28bf573216643cf|2c2c6a16daa44e2b8602c59b15b3781b|e313699f6cab4084b7e2e45d40824d8f|5c821c1397ba4f0c989a26e872d8784b|1f2cbfe1807a4804885f041fe843f472|7f7e339464b04ed494d32a976c8ef5bc|41324a4a0fa94c4eb6716c84113b39ca|d81af2e2f8b54f359094651e788b1dc4"
 	property string HeadPath = "/ui/CharGachaUI/Root"
 	property string MesoRUID = "02a489cccff24a139a6c3582a5871f58"
 	property string DiaRUID = "81462aeb825b4660991cef05651271cf"
@@ -184,6 +185,34 @@ script ShopUILogic extends Logic
 		out = s .. out
 		if neg then out = "-" .. out end
 		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetQty(Entity qtyE, string s)
+		-- 수량을 원본 아이템 수량 숫자 그림(Basic.img/ItemNo, 원본 4배 = 32×44)으로 오른쪽 정렬해 그린다. 0~9만 있어 쉼표·× 없이 숫자만, 6자리까지.
+		if not isvalid(qtyE) then return end
+		if self._T.digits == nil then
+			self._T.digits = {}
+			for id in string.gmatch(self.DigitRUIDs, "[^|]+") do table.insert(self._T.digits, id) end
+		end
+		if #s > 6 then s = string.sub(s, #s - 5) end
+		local right = qtyE.UITransformComponent.RectSize.x
+		for i = 6, 1, -1 do
+			local d = qtyE:GetChildByName("D" .. tostring(i))
+			if isvalid(d) then
+				local k = #s - (6 - i)
+				local show = k >= 1
+				if d.Enable ~= show then d:SetEnable(show) end
+				if show then
+					local v = tonumber(string.sub(s, k, k)) or 0
+					local w = v == 1 and 20 or 32
+					d.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.digits[v + 1])
+					d.UITransformComponent.RectSize = Vector2(w, 44)
+					d.UITransformComponent.anchoredPosition = Vector2(right - w / 2, 0)
+					right = right - w
+				end
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -370,9 +399,8 @@ script ShopUILogic extends Logic
 		_IconLogic:Set(self:Child(card, "Box/Icon"), icon)
 		local qty = ""
 		if row.kind == "relic" then qty = ""
-		elseif row.group == "daily" then qty = "×" .. self:Comma(row.amount)
-		else qty = self:Comma(row.amount) end
-		self:SetText(self:Child(card, "Box/Qty"), qty, nil)
+		else qty = tostring(math.floor(row.amount)) end
+		self:SetQty(self:Child(card, "Box/Qty"), qty)
 		self:SetCost(self:Child(card, "BuyAt/Buy"), row.cur, row.price, bought)
 		local dim = self:Child(card, "Dim")
 		if isvalid(dim) and dim.Enable ~= bought then dim:SetEnable(bought) end
