@@ -19,7 +19,8 @@ script SlotUILogic extends Logic
 	property Color NormalTextColor = Color(0.14, 0.17, 0.21, 1)
 	property Color SlotSilhouetteColor = Color(1, 1, 1, 1)
 	-- 빈 장비 칸: 옛 장비창(UIWindow2 Equip backgrnd3)의 영어 표기 칸, 원본 32px → 2배 64px (2026-12-03)
-	property string SlotLabelRUIDs = "Weapon=d5c74f1c6b00440aba4890bbb0912966,Cap=95d66650e3704127923e56d2a9c16d45,Coat=fc793f23af30415faf0d9dbac8281f7b,Glove=e968747c0eb54d3e8ec0abca6f0ee7e0,Cape=76c5815ce09d4988b6ffd3e91aa6ce08"
+	-- 빈 칸 표기: 옛 장비창 칸 그림에서 글자만 떼어 원본 3배(96×18) — 칸 속 작은 칸처럼 보이던 회색 사각형 제거 (2026-12-08 사용자 확정)
+	property string SlotLabelRUIDs = "Weapon=e623a9a637c64a2dbc9b3b4d12ab5246,Cap=b7b270db0b984311b32a96382632db9a,Coat=fa2ecd9059d04063b8f8ab0b1639ef10,Glove=42275f418bf5461f8c98fb3638470d38,Cape=8057d3cec863482888df2b9bbff96182"
 	property integer PartySlots = 3
 	-- 잠재능력 모드 (5-E)
 	property Color GoodTextColor = Color(0.20, 0.48, 0.12, 1)
@@ -34,6 +35,11 @@ script SlotUILogic extends Logic
 	property string PotDotRUIDs = "df687e8bbc7741baadb84f3f816df4cc,9da19a3bb8874a958bb27fad4c7017ec,4558bbf0a3234329bfe1f7907ae323a0,15961b8267114daba5dde46edcbe0b07"
 
 	@HideFromInspector
+	-- 보유 격자: 고정 칸 9열×3줄(GridArea/C1..C27). 스크롤은 칸을 늘리지 않고 시작 줄(gridTop)만 바꿔 칸 안 그림을 교체한다 (2026-12-08 사용자 확정)
+	property integer GridCols = 9
+	property integer GridRows = 3
+	-- 드래그 이만큼(px)마다 한 줄
+	property number GridDragStep = 60
 	property table clickHandlers = {}
 
 	@ExecSpace("ClientOnly")
@@ -49,6 +55,9 @@ script SlotUILogic extends Logic
 		self._T.potSig = ""
 		self._T.selId = 0
 		self._T.cells = {}
+		self._T.gridTop = 0
+		self._T.gridKey = ""
+		self._T.gridHover = 0
 		self._T.cellItems = {}
 		self._T.gridSig = ""
 		self._T.nameTimer = 0
@@ -73,6 +82,7 @@ script SlotUILogic extends Logic
 				self:Refresh()
 			end)
 		end
+		self:BindGrid()
 		for no = 1, self.PartySlots do
 			local value = no
 			self:Bind(self:Get("/Party" .. tostring(value)), function()
@@ -137,7 +147,7 @@ script SlotUILogic extends Logic
 				table.insert(self.clickHandlers, { entity = fx, eventHandler = h, isFx = true })
 			end
 		end
-		log("[VRF] SlotUILogic equip panel ready grid=" .. tostring(isvalid(self:Get("/Equip/Grid/Item"))))
+		log("[VRF] SlotUILogic equip panel ready grid=" .. tostring(isvalid(self:Get("/Equip/GridArea/C1"))))
 		log("[VRF] SlotUILogic gear tab parts=" .. tostring(#self._T.slots) .. " partySlots=" .. tostring(self.PartySlots) .. " partyOrder=right-to-left gradeFrame=on")
 		log("[VRF] SlotUILogic begin slots=" .. tostring(#self._T.slots) .. " miles=" .. tostring(#self._T.miles))
 	end
@@ -149,11 +159,14 @@ script SlotUILogic extends Logic
 			if isvalid(rec.entity) then
 				if rec.isFx then
 					rec.entity:DisconnectEvent(SpriteGUIAnimPlayerEndEvent, rec.eventHandler)
+				elseif rec.evt ~= nil then
+					rec.entity:DisconnectEvent(rec.evt, rec.eventHandler)
 				else
 					rec.entity:DisconnectEvent(ButtonClickEvent, rec.eventHandler)
 				end
 			end
 		end
+		if self._T.wheel ~= nil then _InputService:DisconnectEvent(MouseScrollEvent, self._T.wheel) self._T.wheel = nil end
 		self.clickHandlers = {}
 	end
 
@@ -252,7 +265,7 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshPartyNames()
-		-- 칸 버튼 글자는 번호만 "1"~"3" (화면 오른쪽이 1 = 전투 맨 앞). 칸 캐릭터 이름은 오른쪽 정보 줄에만 쓴다. 편성이 바뀌어도 칸 강화는 그대로다.
+		-- 칸 버튼은 직업 초상 + 번호 배지 (화면 오른쪽이 1 = 전투 맨 앞). 칸 캐릭터 이름은 오른쪽 정보 줄에만 쓴다. 편성이 바뀌어도 칸 강화는 그대로다.
 		local eng = self:GetEngrave()
 		local player = _UserService.LocalPlayer
 		local roster = nil
@@ -272,10 +285,36 @@ script SlotUILogic extends Logic
 				if n ~= "" then name = n end
 			end
 			self._T.partyNames[no] = name
-			local label = tostring(no)
+			-- 2026-12-08: 숫자 글자 대신 그 칸 직업 초상(Face) + 차콜 원 번호 배지(Badge, 화면 파일에 고정)
 			local btn = self:Get("/Party" .. tostring(no))
-			if isvalid(btn) and isvalid(btn.TextGUIRendererComponent) then btn.TextGUIRendererComponent.Text = label end
+			if isvalid(btn) and isvalid(btn.TextGUIRendererComponent) then btn.TextGUIRendererComponent.Text = "" end
+			local face = self:Get("/Party" .. tostring(no) .. "/FaceMask/Img")
+			if isvalid(face) then
+				local ruid = self:JobPortrait(job)
+				face:SetEnable(ruid ~= "")
+				if ruid ~= "" then
+					_IconLogic:Set(face, ruid)
+					face.SpriteGUIRendererComponent.PreserveSprite = PreserveSpriteType.AspectOnly
+				end
+			end
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string JobPortrait(string job)
+		-- 직업 초상 RUID (CharJobTable.IconRUID, 캐릭터 목록과 같은 그림). 없으면 "".
+		if job == nil or job == "" then return "" end
+		if self._T.portraits == nil then
+			self._T.portraits = {}
+			local jt = _DataService:GetTable("CharJobTable")
+			if jt ~= nil then
+				for i = 1, jt:GetRowCount() do
+					local id = jt:GetCell(i, "JobId")
+					if id ~= nil and id ~= "" then self._T.portraits[id] = jt:GetCell(i, "IconRUID") or "" end
+				end
+			end
+		end
+		return self._T.portraits[job] or ""
 	end
 
 	@ExecSpace("ClientOnly")
@@ -418,6 +457,9 @@ script SlotUILogic extends Logic
 			-- 선택 부위 강조: 키트 fx_select_loop 맥동
 			local sel = self:Get("/Slot_" .. id .. "/Selected")
 			if isvalid(sel) then _MainPanelLogic:UiPulse(sel, id == slot) end
+			-- 2026-12-08: 파란 등급 배경과 헷갈리지 않게 굵은 파랑+흰 선 테두리를 함께 켠다
+			local ring = self:Get("/Slot_" .. id .. "/SelRing")
+			if isvalid(ring) and ring.Enable ~= (id == slot) then ring:SetEnable(id == slot) end
 		end
 		local icon = self:Get("/Preview/Icon")
 		local eqItem = gear:EquippedItem(slotNo, slot)
@@ -474,6 +516,75 @@ script SlotUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetChip(string path, string text, string hex)
+		-- 알약 칩: 글자 폭에 맞춰 칩 폭을 늘리고 바탕색을 입힌다. text "" = 숨김. 폭을 돌려받으려면 ChipWidth.
+		local e = self:Get(path)
+		if not isvalid(e) then return end
+		e:SetEnable(text ~= "")
+		if text == "" then return end
+		local t = e:GetChildByName("Text")
+		local w = 80
+		local h = e.UITransformComponent.RectSize.y
+		if isvalid(t) then
+			t.TextGUIRendererComponent.Text = text
+			w = math.max(52, math.ceil(t.TextGUIRendererComponent:GetPreferredWidth(text)) + 28)
+			t.UITransformComponent.RectSize = Vector2(w, h)
+		end
+		e.UITransformComponent.RectSize = Vector2(w, h)
+		if hex ~= nil and hex ~= "" then e.SpriteGUIRendererComponent.Color = Color.FromHexCode(hex) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintEqCard(Component gear, string slot, table eqItem)
+		-- 오른쪽 장착 장비 카드: 이름(굵게) → 단계·등급 칩 → 능력치 이름(작게) → 수치(크게) + 잠재 칩.
+		local L = 45
+		local name = self:Get("/EqCard/Name")
+		local statName = self:Get("/EqCard/StatName")
+		local statVal = self:Get("/EqCard/StatVal")
+		if eqItem == nil then
+			if isvalid(name) then
+				name.TextGUIRendererComponent.Text = "장착 장비 없음"
+				name.TextGUIRendererComponent.FontSize = 24
+				name.TextGUIRendererComponent.FontColor = Color.FromHexCode("#A7AEB6")
+			end
+			self:SetChip("/EqCard/Tier", "", "")
+			self:SetChip("/EqCard/Grade", "", "")
+			self:SetChip("/EqCard/Pot", "", "")
+			if isvalid(statName) then statName.TextGUIRendererComponent.Text = "" end
+			if isvalid(statVal) then statVal.TextGUIRendererComponent.Text = "" end
+			return
+		end
+		local g = gear:GradeOfTier(eqItem.tier)
+		if isvalid(name) then
+			name.TextGUIRendererComponent.Text = _EquipUILogic:ItemName(gear, eqItem)
+			name.TextGUIRendererComponent.FontSize = 34
+			name.TextGUIRendererComponent.FontColor = Color.FromHexCode("#242B36")
+		end
+		self:SetChip("/EqCard/Tier", tostring(eqItem.tier) .. "단계", "#3B4049")
+		self:SetChip("/EqCard/Grade", _EquipUILogic:GradeName(g), _EquipUILogic:GradeColor(g))
+		local tier = self:Get("/EqCard/Tier")
+		local grade = self:Get("/EqCard/Grade")
+		if isvalid(tier) and isvalid(grade) then
+			grade.UITransformComponent.anchoredPosition = Vector2(L + tier.UITransformComponent.RectSize.x + 6, grade.UITransformComponent.anchoredPosition.y)
+		end
+		if isvalid(statName) then statName.TextGUIRendererComponent.Text = _EquipUILogic:StatName(slot) end
+		local val = "+" .. _EquipUILogic:Num(_EquipUILogic:StatPct(gear, eqItem.tier)) .. "%"
+		local valW = 0
+		if isvalid(statVal) then
+			statVal.TextGUIRendererComponent.Text = val
+			valW = statVal.TextGUIRendererComponent:GetPreferredWidth(val)
+		end
+		local potPct = (gear:PotMul(eqItem.tier) - 1) * 100
+		if potPct > 0 then
+			self:SetChip("/EqCard/Pot", "잠재 +" .. _EquipUILogic:Num(potPct) .. "%", "#347F24")
+			local pot = self:Get("/EqCard/Pot")
+			if isvalid(pot) then pot.UITransformComponent.anchoredPosition = Vector2(L + valW + 16, pot.UITransformComponent.anchoredPosition.y) end
+		else
+			self:SetChip("/EqCard/Pot", "", "")
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void RefreshEquip(Component gear, boolean busy)
 		-- [장비] 패널: 장착 장비 큰 칸·능력치, 고른 보유 장비 비교, 그 부위 보유 격자, 버튼 상태.
 		local slot = self._T.slot
@@ -487,28 +598,8 @@ script SlotUILogic extends Logic
 		if self._T.selId > 0 then sel = inv[self._T.selId] end
 		local eqId = 0
 		if eqItem ~= nil then eqId = eqItem.id end
-		-- 정보 글자
-		local who = self._T.partyNames[slotNo] or tostring(slotNo)
-		local statName = _EquipUILogic:StatName(slot)
-		local text = who .. " · " .. (self._T.slotName[slot] or "") .. "\n"
-		if eqItem ~= nil then
-			text = text .. _EquipUILogic:ItemLine(gear, eqItem) .. "\n"
-			text = text .. "장비 " .. statName .. "  +" .. _EquipUILogic:Num(_EquipUILogic:StatPct(gear, eqItem.tier)) .. "%"
-			local potPct = (gear:PotMul(eqItem.tier) - 1) * 100
-			if potPct > 0 then text = text .. "   잠재능력 <color=#347F24>+" .. _EquipUILogic:Num(potPct) .. "%</color>" end
-		else
-			text = text .. "<color=#A7AEB6>장착 장비 없음</color>"
-		end
-		if sel ~= nil and sel.id ~= eqId then
-			local cur = 0
-			if eqItem ~= nil then cur = _EquipUILogic:StatPct(gear, eqItem.tier) end
-			local nv = _EquipUILogic:StatPct(gear, sel.tier)
-			local col = "#347F24"
-			if nv < cur then col = "#D94545" elseif nv == cur then col = "#5C6675" end
-			text = text .. "\n→ " .. _EquipUILogic:ItemLine(gear, sel) .. "   <color=" .. col .. ">+" .. _EquipUILogic:Num(nv) .. "%</color>"
-			if not gear:CanWear(sel, job) then text = text .. "   <color=#D94545>다른 직업 장비</color>" end
-		end
-		self:SetText("/Info", text)
+		-- 장착 장비 카드 (이름 · 단계·등급 칩 · 능력치 큰 숫자). 고른 보유 장비와의 비교는 보여 주지 않는다(자동 장착 사용, 2026-12-08 사용자 확정)
+		self:PaintEqCard(gear, slot, eqItem)
 		-- 보유 격자
 		local list = self:PartItems(gear, slot, job)
 		local sig = slot .. "|" .. tostring(slotNo) .. "|" .. job .. "|" .. gear.InvData .. "|" .. gear.EquipData .. "|" .. tostring(self._T.selId)
@@ -543,43 +634,155 @@ script SlotUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void FillGrid(Component gear, table list, string job, table where)
-		-- 격자 칸: 템플릿을 복제해 재사용(모자라면 더 만들고 남으면 끔). 칸마다 아이콘·등급·단계, 장착 칸 번호, 다른 직업은 어둡게, 고른 칸 테두리.
-		local tpl = self:Get("/Equip/Grid/Item")
-		if not isvalid(tpl) then return end
-		self._T.cellItems = {}
-		for i, it in ipairs(list) do
-			local cellE = self._T.cells[i]
-			if cellE == nil or not isvalid(cellE) then
-				cellE = tpl:Clone("Item_" .. tostring(i))
-				self._T.cells[i] = cellE
-				local index = i
+	method void On(Entity entity, any evt, any fn)
+		-- 일반 이벤트 연결 + 해제 기록.
+		if not isvalid(entity) then return end
+		local h = entity:ConnectEvent(evt, fn)
+		table.insert(self.clickHandlers, { entity = entity, eventHandler = h, evt = evt })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BindGrid()
+		-- 고정 칸 클릭(칸 번호 → 지금 보이는 줄의 장비), 영역·칸 호버(휠 판정), 드래그(한 줄씩), 마우스 휠.
+		local n = self.GridCols * self.GridRows
+		local area = self:Get("/Equip/GridArea")
+		local function hoverOn() self._T.gridHover = (self._T.gridHover or 0) + 1 end
+		local function hoverOff() self._T.gridHover = math.max(0, (self._T.gridHover or 0) - 1) end
+		local function down() self._T.gridDragged = false self._T.gridDragAcc = 0 end
+		local function drag(evt) self:OnGridDrag(evt.TouchDelta.y) end
+		for k = 1, n do
+			local cellE = self:Get("/Equip/GridArea/C" .. tostring(k))
+			if isvalid(cellE) then
+				local index = k
 				self:Bind(cellE, function() self:OnCell(index) end)
+				self:On(cellE, UITouchEnterEvent, hoverOn)
+				self:On(cellE, UITouchExitEvent, hoverOff)
+				self:On(cellE, UITouchDownEvent, down)
+				self:On(cellE, UITouchDragEvent, drag)
 			end
-			self._T.cellItems[i] = it
-			cellE:SetEnable(true)
-			_EquipUILogic:SetCell(cellE, it)
-			local dim = cellE:GetChildByName("Dim")
-			if isvalid(dim) then dim:SetEnable(not gear:CanWear(it, job)) end
-			local eq = cellE:GetChildByName("Eq")
-			local no = where[it.id]
-			if isvalid(eq) then
-				eq:SetEnable(no ~= nil)
-				if no ~= nil then eq.TextGUIRendererComponent.Text = tostring(no) end
+		end
+		if isvalid(area) then
+			self:On(area, UITouchEnterEvent, hoverOn)
+			self:On(area, UITouchExitEvent, hoverOff)
+			self:On(area, UITouchDownEvent, down)
+			self:On(area, UITouchDragEvent, drag)
+		end
+		self._T.wheel = _InputService:ConnectEvent(MouseScrollEvent, function(evt) self:OnGridWheel(evt.ScrollDelta) end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer GridMaxTop()
+		-- 맨 아래까지 내렸을 때의 시작 줄.
+		local rows = math.ceil(#(self._T.gridList or {}) / self.GridCols)
+		return math.max(0, rows - self.GridRows)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ScrollGrid(integer dir)
+		-- 한 줄 넘김 (+1 = 아래 줄 쪽). 칸은 그대로, 칸 안 장비만 바뀐다.
+		local top = math.max(0, math.min(self:GridMaxTop(), (self._T.gridTop or 0) + dir))
+		if top == self._T.gridTop then return end
+		self._T.gridTop = top
+		self:PaintGrid()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnGridWheel(number d)
+		-- 마우스 휠: 장비 탭이 열려 있고 격자 위에 마우스가 있을 때만 (아래로 굴리면 아래 줄).
+		if not self._T.open or d == 0 or (self._T.gridHover or 0) <= 0 then return end
+		local area = self:Get("/Equip/GridArea")
+		if not isvalid(area) or not area.EnabledInHierarchy then return end
+		-- 트랙패드는 한 번 쓸 때 신호가 수십 개 온다: 0.12초에 한 줄까지만
+		local now = _UtilLogic.ElapsedSeconds
+		if self._T.gridWheelAt ~= nil and now - self._T.gridWheelAt < 0.12 then return end
+		self._T.gridWheelAt = now
+		self:ScrollGrid(d > 0 and -1 or 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnGridDrag(number dy)
+		-- 드래그: 위로 끌면 아래 줄이 올라온다. GridDragStep px마다 한 줄.
+		self._T.gridDragAcc = (self._T.gridDragAcc or 0) + dy
+		while math.abs(self._T.gridDragAcc) >= self.GridDragStep do
+			self._T.gridDragged = true
+			if self._T.gridDragAcc > 0 then
+				self._T.gridDragAcc = self._T.gridDragAcc - self.GridDragStep
+				self:ScrollGrid(1)
+			else
+				self._T.gridDragAcc = self._T.gridDragAcc + self.GridDragStep
+				self:ScrollGrid(-1)
 			end
-			local selE = cellE:GetChildByName("Sel")
-			if isvalid(selE) then selE:SetEnable(it.id == self._T.selId) end
 		end
-		for i = #list + 1, #self._T.cells do
-			local cellE = self._T.cells[i]
-			if isvalid(cellE) then cellE:SetEnable(false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillGrid(Component gear, table list, string job, table where)
+		-- 보유 목록을 기억하고 지금 줄부터 고정 칸에 그린다. 부위·편성 칸·직업이 바뀌면 맨 위 줄로.
+		local key = self._T.slot .. "|" .. tostring(self._T.slotNo) .. "|" .. job
+		if key ~= self._T.gridKey then
+			self._T.gridKey = key
+			self._T.gridTop = 0
 		end
-		log("[VRF] slot equip grid part=" .. self._T.slot .. " n=" .. tostring(#list) .. " pool=" .. tostring(#self._T.cells))
+		self._T.gridList = list
+		self._T.gridJob = job
+		self._T.gridWhere = where
+		self._T.gridTop = math.max(0, math.min(self:GridMaxTop(), self._T.gridTop or 0))
+		self:PaintGrid()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintGrid()
+		-- 고정 칸 27개에 (시작 줄 × 9 + 칸 번호) 번째 장비를 채운다. 빈 칸은 빈 틀만. 엔티티는 만들지 않는다.
+		local gear = self:GetGear()
+		if gear == nil then return end
+		local list = self._T.gridList or {}
+		local job = self._T.gridJob or ""
+		local where = self._T.gridWhere or {}
+		local base = (self._T.gridTop or 0) * self.GridCols
+		local n = self.GridCols * self.GridRows
+		self._T.cellItems = {}
+		for k = 1, n do
+			local cellE = self:Get("/Equip/GridArea/C" .. tostring(k))
+			if isvalid(cellE) then
+				local it = list[base + k]
+				self._T.cellItems[k] = it
+				_EquipUILogic:SetCell(cellE, it)
+				local dim = cellE:GetChildByName("Dim")
+				if isvalid(dim) then dim:SetEnable(it ~= nil and not gear:CanWear(it, job)) end
+				local eq = cellE:GetChildByName("Eq")
+				local no = nil
+				if it ~= nil then no = where[it.id] end
+				if isvalid(eq) then
+					eq:SetEnable(no ~= nil)
+					if no ~= nil then eq.TextGUIRendererComponent.Text = tostring(no) end
+				end
+				local selE = cellE:GetChildByName("Sel")
+				if isvalid(selE) then selE:SetEnable(it ~= nil and it.id == self._T.selId) end
+			end
+		end
+		-- 얇은 스크롤 막대: 3줄 넘을 때만
+		local track = self:Get("/Equip/GridArea/Track")
+		if isvalid(track) then
+			local rows = math.ceil(#list / self.GridCols)
+			local need = rows > self.GridRows
+			if track.Enable ~= need then track:SetEnable(need) end
+			local thumb = track:GetChildByName("Thumb")
+			if need and isvalid(thumb) then
+				local H = track.UITransformComponent.RectSize.y
+				local h = math.max(40, H * self.GridRows / rows)
+				local frac = (self._T.gridTop or 0) / math.max(1, rows - self.GridRows)
+				local rt = thumb.UITransformComponent
+				rt.RectSize = Vector2(track.UITransformComponent.RectSize.x, h)
+				rt.anchoredPosition = Vector2(0, (H - h) / 2 - frac * (H - h))
+			end
+		end
+		log("[VRF] slot equip grid part=" .. self._T.slot .. " n=" .. tostring(#list) .. " top=" .. tostring(self._T.gridTop) .. " fixedCells=" .. tostring(n))
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnCell(integer index)
-		-- 격자 칸 고르기(같은 칸을 다시 누르면 고름 해제).
+		-- 격자 칸 고르기(같은 칸을 다시 누르면 고름 해제). index = 고정 칸 번호(1~27), 지금 보이는 줄 기준.
+		if self._T.gridDragged then self._T.gridDragged = false return end
 		local it = self._T.cellItems[index]
 		if it == nil then return end
 		if self._T.selId == it.id then self._T.selId = 0 else self._T.selId = it.id end
