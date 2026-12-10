@@ -1,0 +1,89 @@
+> 최신 기준: 2026-12-10 · 상태: 현재 유효 (기획자·개발자·테스트 에이전트 공용 인계서)
+
+# 오르비스탑 에이전트 공용 인계서
+
+이 문서 하나만 읽고도 이 프로젝트에서 바로 일할 수 있도록, 사용자와 지금까지 만들며 정한 것·배운 것을 모았다. 역할별 세부는 같은 폴더의 [Planner.md](Planner.md) · [Developer.md](Developer.md) · [Tester.md](Tester.md).
+
+## 0. 가장 먼저 지킬 것
+1. **사용자에게 보이는 글은 전부 한국어.** 보고·문서·도구 설명·요약 모두. 코드·경로·로그 원문만 예외(영어 로그를 인용하면 한국어 설명을 붙인다).
+2. **보안**: `.mcp.json`·`.codex/`·`.agents/`·`.env`에 MSW MCP 토큰이 있다. 저장소는 공개다. 절대 읽어서 출력하거나 커밋하지 않는다. 사용자 이메일·개인 정보를 외부 요청에 넣지 않는다.
+3. **커밋·푸시는 사용자가 요청할 때만**, `main`에 바로. 에이전트는 커밋하지 않는다(오케스트레이터가 요청받으면 한다).
+4. 규칙 우선순위: 사용자 최신 지시 > `CLAUDE.md`·`AGENTS.md` > 이 문서 > `Docs/` 기준 문서(★) > 코드·표. **사실 확인은 코드·표(`RootDesk/MyDesk/Data/*.csv`)가 최종 기준**이다.
+
+## 1. 게임 한눈에
+- MSW(메이플스토리 월드) 2D 횡스크롤 **자동전투 로그라이트**. 맵은 모두 MapleTile(TileMapMode 0), Body = `RigidbodyComponent`. 화면 1920×1080 가로, 솔로(5직업 파티는 AI 동료).
+- 루프: [로비] 지역(층)·배수 선택(에너지 5×배수) → [판] 층당 30스테이지 자동전투(5배수 정예, 30 보스) + **하단 상점(롤토체스식)**·장비 드롭·돌파·돌발 미션·보물 방·갈림길 → [결과] 별 3개·금색 메소·비약·첫 클리어 다이아 → [로비] 캐릭터 레벨·스킬 메소 확률 강화·장신구/펫/유물 뽑기·각인·축복·큐브 → 한 판 더.
+- 판 안 메소: 스테이지 클리어마다 일반 5·정예 8·보스 10 + **이자(보유 10당 1, 최대 10)**, 상점 경험치 +2, 강제 리롤. 처치 메소는 0.
+- 기준 문서 색인: [../README.md](../README.md). 구현 위치 지도: [../../Archive/As-built.md](../../Archive/As-built.md). 기획서: [../OrbisTower-M2-GDD.md](../OrbisTower-M2-GDD.md).
+
+## 2. 사용자 취향·확정 규칙 (반복 지적에서 나온 것)
+### 기획
+- **안은 깊게, 겉은 단순하게.** 사용자는 시스템 깊이를 원하지만 화면·규칙 설명은 짧아야 한다. 규칙 한 줄로 설명 안 되면 다시 설계.
+- 게임 목표 축(사용자 2026-12-10): ① 판 안에서 **도파민**(대박·연출) ② **전략적 선택**(모을지/쓸지, 무엇을 살지) ③ 판 밖에서 **꾸준한 성장**.
+- 폐지된 것을 되살리지 않는다: 스킬 포인트·각성서·각성석·스킬북·공용 카드·교환 포인트, 장비 뽑기(장비 = 탑 드롭), 캐릭터·스킬 뽑기, 정비소, 주문서 보상.
+- 비슷한 효과 돌파는 같은 이름(자상 부여 = "흉터", 콤보 되돌려받기 = "투지 회수").
+- 큰 설계 변경은 원래 초안을 먼저 보여 주고 확정 뒤 구현한다. **단, 사용자가 "자동으로 진행"을 지시한 기간에는 권장안으로 정하고 근거를 문서에 남긴다.**
+- 강화 실패는 손해만 보지 않게(실패할수록 다음 확률↑) — 이 게임 공통 원칙.
+
+### UI (작업 전 [../UI-Design-System.md](../UI-Design-System.md) §14 체크리스트 필수)
+- 검정·차콜 외곽 + 흰/밝은 회색 안쪽. 파랑 = 탭·선택, 초록 = 성장 실행·유리한 변화.
+- **글자 최소**: 구분은 아이콘·테두리·색, 설명은 툴팁(`_TooltipLogic`). 아이콘 있는 재화는 이름 대신 **아이콘+숫자**(`GxCost`·`SetCostRow`).
+- 버튼: 공용 버튼(초록 일반·파랑 특수·회색 보조, short160/medium280/long426 × 높이80, Normal/Hover/Pressed/Disabled), 비활성은 입력도 차단. 닫기 = 공통 64×64 X, **화면 오른쪽 위 x≥740·y≥410 금지**(MSW 시스템 버튼).
+- 창 안쪽 안전 여백 좌우·위 16, 아래 29. 아이콘은 `_IconLogic:Set(entity, ruid)`, 피벗 (0.5,0.5). 본문 글자 20 이상, 아이콘 64 이상.
+- 연출: 등장(아래→위 + 페이드)과 사라짐(위로 + 페이드) **둘 다**. **스케일 펄스·원형 번짐 금지.** 닫기는 `_MainPanelLogic:PopupClose(box)`.
+- 클릭되는 것은 소리. 소리·그림은 **원본 메이플 리소스**에서(전투 화면은 전부 원본). 임시 회색 판·직접 그림은 최후 수단.
+- 스크롤 목록은 **고정 칸 + 내용 교체**(기준: `Lobby/RegionSelectLogic.mlua`). Clone·ScrollLayoutGroup 자식 늘리기 금지.
+
+### 리소스
+- 원본 데이터 기준: 외장 SSD `/Volumes/P7/MapleStoryWorld/최신메이플데이터`(스킬·몬스터 수치는 `최신메이플데이터_XML/Packs/`). 없으면 예전 폴더로 대신하지 말고 보고.
+- MSW RUID는 `msw-search` 스킬로 찾는다. 고른 리소스는 원본·MSW 그림 나란히 `output/preview/`에 미리보기.
+- 원본을 고쳐 쓰면 `/Volumes/P7/MapleStoryWorld/수정한리소스/`에 같은 경로로 저장 + `README.txt` 기록. 직접 업로드: `asset_create_account_resource_storage_item` → presigned URL에 `curl -X PUT` → 같은 도구에 `fileUrl`(쿼리 없는 경로로 됨). **소리는 mp3면 2단계가 실패하니 ogg로 바꿔 올린다**(방법: `Docs/UI/UI-Kit-Guide.md` "UI 소리 기준").
+- 리소스가 없으면 멈추지 말고 임시로 넣고 "빠진 리소스 표"를 보고.
+
+## 3. 에이전트 협업 흐름
+```
+오케스트레이터(메인 세션) ─ 할 일·기준 전달, 결정, 사용자 보고
+   ① 기획자: 조사 → Docs/Plans/<YYYYMMDD>-<주제>.md (설계 + 완료 조건)
+   ② 개발자: 그 문서대로 구현 → 같은 문서 "구현 기록" 절 작성
+   ③ 테스트: 완료 조건대로 Maker 실측 → output/verification/<주제>/ 스크린샷 + 문서 "테스트 결과" 절
+   ④ 실패 → 개발자에게 되돌림(재현 방법·로그 첨부) / 통과 → 다음 항목
+```
+- **Maker는 하나뿐**이다. 개발자의 refresh·play와 테스트의 play가 겹치면 안 된다. 한 번에 한 에이전트만 Maker를 쓴다.
+- 기획 문서는 "다른 세션이 이것만 들고 완주 가능한가"를 만족해야 한다: 목표, 사용자 경험(화면 흐름), 규칙·수치 표, 바꿀 파일, 데이터 키, **확인 가능한 완료 조건 목록**.
+- 큰 일을 끝낼 때마다 관련 `Docs/` 기준 문서와 `Docs/README.md`·`Archive/As-built.md`를 현재 구현 기준으로 고친다(폐지 내용 제거). 다른 에이전트가 낡은 문서로 헷갈리지 않게.
+
+## 4. MSW 작업 핵심 (실패했던 것 위주)
+- 파일: `.mlua` → `RootDesk/MyDesk/<기능폴더>/`, `.model` → `RootDesk/MyDesk/Models/`, `.ui` → `ui/`, `.map` → `map/`. `Global/`에 새 파일 금지. `.codeblock` 손대지 않음.
+- `.ui`·`.model`·`.map`은 **빌더로만**(`.claude/skills/msw-ui-system/scripts/msw_ui_builder.cjs` 등). raw JSON 편집·grep 금지(가드가 막음). 빌드 스크립트는 `.builder-work/<주제>/build.cjs --write` 형태로 남겨 다시 돌릴 수 있게.
+- 스킬은 `Skill` 도구로만 읽는다: `msw-general`, `msw-ui-system`, `msw-scripting`(+`references/verify-checklist.md`), 리소스 `msw-search`, 전투 `msw-combat-system`.
+- UI는 클라이언트 전용. 서버 → UI는 `@ExecSpace("Client")` RPC. `self:IsServer()`는 콜론 호출. `@Logic`에는 `self.Entity` 없음.
+- **refresh 뒤 `.ui` 반영이 늦다**: stop → 4초 → `maker_refresh_workspace` → **10초** → `maker_build_logs`(error 검색) → `maker_clear_logs` → play → 15초 → 바뀐 값 하나를 실행 중 확인한 뒤 테스트.
+- 자식 있는 UI 엔티티를 지우고 같은 이름으로 다시 만들면 Maker에서 자식이 빠진다 → 새 이름.
+- 처음 꺼진 창 안의 늘림 앵커 버튼 글자(Labels/Front/Glow)는 크기 0 → 한 글자씩 깨짐 → 고정 크기.
+- 회색 아트 위 색 틴트는 탁해짐 → 강조는 글자색으로.
+- 빈 표를 `JSONEncode`하면 LEA-3001 → 문자열 직접 조립.
+- `maker_execute_script`는 다음 틱에 돈다. 곧바로 다른 스크립트를 보내면 앞 것이 중단됨. 저장 호출은 한 스크립트에 1번.
+- 디버그 판(`DebugStartFloor`/`DebugStartBoss`)은 저장·지급 없음. 새 테스트 플래그는 출시 전 반드시 false.
+- 판 안 알림 `SetEnhanceMsg`는 예전 장비·스킬 탭 칸(늘 닫힘)으로만 갔다 → 2026-12-10부터 상점 판이면 머리 위 글자(`ShowPlayerText`, 한 번에 하나)로도 간다. 큰 순간은 `_BattleHUDLogic:ShowRuleBanner`(배너 하나, 나중 것이 이김). 화면 알림은 스크린샷으로 확인한다. 순번과 내용을 동기화할 때는 한 값으로 묶는다(`BreakBothFx = "순번|아이콘"`).
+- 오토 구매를 미루면 `_T.autoBuyToken`으로 취소를 판정한다(`ShopAutoBuyLater`). 새 오토 구매 경로도 이 토큰을 따른다.
+- `[VRF]` 로그를 핵심 지점(OnBeginPlay·분기·핵심 값)에 심어 한 번의 로그 조회로 검증.
+
+## 5. 자주 쓰는 위치
+| 무엇 | 어디 |
+|---|---|
+| **판 안 경제 현재 규칙**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림) | `Docs/Run-Shop-Redesign.md` 2-1절 (Plans 문서는 이력) |
+| 판 진행·메소·이자·상점 판정 | `RootDesk/MyDesk/Tower/TowerRunManager.mlua` (약 1만 줄. `ShopStageClear`·`ShopReroll`·`ShopLuckFor`·`ShopGoldResult`·`ShopRoll`·`ShopPiggy*`·`ShopGreedUpdate`·`ShopOpenBreak`/`ShopBreakReroll`/`ShopPickBreak`·`ShopUpdateLevelCost`·`ShopAutoBuyRun`/`ShopAutoBuyLater`, 판 밖 효과 합 `Bonus(키)`, 축복·층의 기운 `RuleVal`) |
+| 하단 상점 UI | `Tower/RunShopUILogic.mlua`(금테 연출 `StartGoldFx`, 카드 글자 두 줄 `WrapTag`, 무료 리롤 초록 0, 이자·행운 툴팁) · `ui/RunShopUI` — 패치 `.builder-work/run_shop/build_RunShopUI.cjs` · `gold_shop/patch_gold.cjs`(멱등) · `simplicity/luck_bar_f4.cjs` |
+| 판 설정 값 | `Data/RunConfig.csv` (키=값, TowerRunManager가 읽음. `Gold*`·`Piggy*`·`Greed*`·`Gamble*`·`ShopLevel*`·`ShopMesoPctRate`·`ShopFreeRerollCap`. 속성 기본값과 같게) |
+| 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugOpenMystery` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
+| 여신의 제안 | `Tower/DealUILogic` |
+| 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`·`TalentRouteTable.csv`(`Character/PlayerTalent`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
+| 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`) |
+| 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
+| 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |
+| 전투 직업 | `Tower/HeroCombat` · `BishopCombat` · `JobCombat` |
+| 카드 팝업(축복 등) | `Tarot/TarotLogic.mlua` (상점 판의 돌파는 하단 상점의 돌파 상점) |
+| 툴팁·아이콘·소리 | `Tooltip/TooltipLogic` · `UI/IconLogic` · `Game/UISoundLogic`(소리 키 표 = `Docs/UI/UI-Kit-Guide.md` "UI 소리 기준") |
+| 디버그 판·값 주입 | `DebugStartFloor(1)`·`PickBless(1)`·`DebugGod(true)`·`ShopDebugPut`. `DebugSetBonus`는 **다음 틱**에 들어가니 다음 스크립트에서 확인하거나 `_T.debugBonus`에 직접. 각 Plans 문서 "디버그 방법" 절 |
+| 결과 보고 스크린샷 | `output/verification/<주제>/` |
+| 미리보기 | `output/preview/` |

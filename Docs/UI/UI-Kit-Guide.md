@@ -1,4 +1,4 @@
-> 최신 기준: 2026-12-08 · 상태: 현재 유효 — 원본 메이플 리소스 공통 UI 키트·UI 소리 기준. 스킬 뽑기·캐릭터 뽑기·정비소 화면 언급은 폐지된 화면
+> 최신 기준: 2026-12-10 · 상태: 현재 유효 — 원본 메이플 리소스 공통 UI 키트·UI 소리 기준(소리 표 RUID = `UISoundLogic.SoundDefs()` 값, 2026-12-10 황금 진열 소리 추가). 스킬 뽑기·캐릭터 뽑기·정비소 화면 언급은 폐지된 화면
 
 # 공통 UI 키트 가이드 (원본 메이플 리소스)
 
@@ -216,38 +216,43 @@
 | `_UISoundLogic:PlayClick()` | 버튼 클릭(기존, 모든 Bind 도우미가 부름 — 그대로 둔다) |
 | `_UISoundLogic:Play(key)` | 키 소리 1회(클라이언트). 표에 없거나 RUID 가 빈 키는 무시. 로그 `[VRF] ui sfx key=…` |
 | `_UISoundLogic:PlayScaled(key, volScale)` | 볼륨 배율을 곱해 재생 |
-| `_UISoundLogic:PlayBest({ k1, k2, … })` | 같은 순간 여러 소리 중 우선순위가 가장 높은 하나만 재생, 고른 키를 돌려줌 (reveal_legend > levelup > reveal_unique > reveal_rare > success > reward_get > meso_get > gacha_start > shop_levelup > buy > fail > toast > reroll > card_appear > popup_open > lock > tab > click > hover) |
+| `_UISoundLogic:PlayBest({ k1, k2, … })` | 같은 순간 여러 소리 중 우선순위가 가장 높은 하나만 재생, 고른 키를 돌려줌 (reveal_legend·gold_jackpot·gold_triple > levelup > reveal_unique > reveal_rare > gold_star5~1 > gold_buy > success > reward_get > meso_get > gacha_start > shop_levelup > buy > fail > toast > reroll > card_appear > popup_open > lock > tab > click > hover) |
 | `_UISoundLogic:PlayToUser(key, userId)` | 서버에서 한 유저에게만(판 안 레벨업 등) |
 | `_UISoundLogic:GetRUID(key)` / `GetVolume(key)` | 키의 RUID·볼륨(서버에서 `_SoundService:PlaySound(ruid, vol, userId)` 를 직접 쓸 때) |
 
 - 원칙(02 기획 §0 규칙 6): 원본 `Sound/UI.img`·`Game.img` 와 **길이·느낌이 가까운 MSW 소리**만 쓴다. MSW 분류 `mob`·`skill` 소리는 UI 에 쓰지 않는다(`etc`·`item` 만). 사용자가 귀로 확인하므로 예비 후보를 함께 적는다.
 - 표를 바꿀 때: 코드의 `SoundDefs()` 표를 고치거나, 인스펙터 `SoundOverride` 에 `key=ruid@vol;key2=ruid2@vol2`(볼륨 생략 가능, RUID 를 비우면 그 키는 무음).
 
-| 키 | 상황 | 원본 이름 (길이) | RUID (분류·길이) | 볼륨 | 예비 |
+| 키 | 상황 | 원본 이름 (길이) | RUID (코드 `SoundDefs()` 기준) | 볼륨 | 예비 (옛 MSW 대체 소리) |
 |---|---|---|---|---|---|
-| `click` | 버튼 클릭 | `UI.img/BtMouseClick` (0.26) | `972843e759204d3e9ad84e7d3fa94f83` (etc 0.261) | 0.8 | — |
-| `hover` | 마우스 올림(카드·칸) | `UI.img/BtMouseOver` (0.26) | `159bf70a74634bfc8e91a29e527a4be5` (etc 0.261) | 0.4 | `4b8b139af562495d9c816fabe80c9a48` (etc 0.287) |
-| `tab` | 탭 전환 | `UI.img/Tab` (0.156) | `972843e759204d3e9ad84e7d3fa94f83` (click 과 같음, 작게) | 0.6 | — |
-| `popup_open` | 일반 팝업 열림 | `UI.img/MenuUp` (0.39) | `5099cf9ad7914c01948f47b333fa0fdd` (etc 0.758) | 0.45 | `06e985dbc42c4511a38f8b8862623439` (etc 0.627) |
-| `toast` | 토스트·알림 | `UI.img/DlgNotice` (0.962) | `1f7f9d1e81fd44f284f045e8f38817f7` (etc 0.967) | 0.4 | `3075b90f03484d118743857c7d7a6db4` (etc 0.993) |
-| `fail` | 메소·다이아 부족, 불가 | `UI.img/SkillUseFail` (0.836) | `174d501eccd04eadbd6c6411d4ade7e7` (etc 0.888) | 0.5 | `750075f4f0684f9ca3f6b7ecb1386c82` (etc 0.862) |
-| `buy` | 상점 카드 구매 | `UI.img/BuyShopItem` (1.17) | `a7f7e4415e96435cb28cbd25097ea6fa` (etc 1.202) | 0.7 | `110f1ed7081c40669be64a4e6bc52319` (item 0.470, 옛 값) |
-| `reroll` | 상점 리롤 | `UI.img/RollUp` (0.702) | `4c42bdcb693140dd8b6bf786a4cf795c` (etc 0.888) | 0.6 | `5ffcdd8177a943638529749d26627f67` (etc 0.888) |
-| `lock` | 카드 잠금·잠금 모드 | `UI.img/Lock` (0.209) | `103c75883a844cc4abb0663413a9c336` (etc 0.235) | 0.7 | `96b51917b88744599fde8ab50aaf37a3` (etc 0.601, 옛 값) |
-| `unlock` | 잠금 해제 | `UI.img/Unlock` (0.235) | `103c75883a844cc4abb0663413a9c336` (lock 과 공용) | 0.7 | 같음 |
-| `shop_levelup` | 상점 레벨업 | `UI.img/CashShopComplete` (0.809) 느낌 | `93ed79be2cc64778bd2ce0bc993c612c` (etc 0.836) | 0.6 | `a0f10d19dd36446e935ff0f784a83d2b` (etc 0.862) |
-| `card_appear` | 카드·결과 칸 등장(10장 동시면 첫 장만) | `UI.img/DragStart` (0.338) 대체 | `a67355e4eb7a42f9a7578489dfc32a5f` (etc 0.601) | 0.35 | — |
-| `gacha_start` | 뽑기 버튼(장신구·장비·펫·유물·큐브) | `UI.img/mysticSealWait` (1.304) | `7856ea5ded3745569c2837827941018c` (etc 1.358) | 0.55 | — |
-| `gacha_start_scroll` | 스킬 뽑기 시작 | `UI.img/ScrollOpen` (1.378) | `a057d99306ad4f36a6bd5502409e89c8` (etc 1.384) | 0.55 | — |
-| `reveal_rare` | 레어·에픽 공개 | `UI.img/royalStyle_common_end` (1.41) 느낌 | `da5a0d3c05a342b786b082c2a8d901d5` (etc 0.967) | 0.45 | `1f7f9d1e81fd44f284f045e8f38817f7` |
-| `reveal_unique` | 유니크 공개, 큐브 등급 상승 | `UI.img/wonderBerry_special_end` (1.20) | `03c8662f952b47cb9773532744abf92e` (item 1.202) | 0.55 | `b39a65fe47ac4fdf8a4c8a53c3994788` (etc 1.149) |
-| `reveal_legend` | 레전더리(+초월) 공개 | `UI.img/ArtifactGradeUp` (2.29) | `74c2d2c6d3044386a142b168adb3082a` (etc 2.299) | 0.6 | `9a5a09ba7ecc494eacd4f6fcc91e3a01` (etc 2.194) |
-| `reward_get` | 보상·아이템 획득 | `Game.img/PickUpItem` (1.118) | `b39a65fe47ac4fdf8a4c8a53c3994788` (etc 1.149) | 0.5 | — |
-| `meso_get` | 메소·다이아 획득 | `Game.img/PickUpItem` (동전) | `b60b80b3ae404ab4b41bfdc44f45407f` (etc 1.149) | 0.5 | `cbfed61f6291460e831b7dbfd32b2bc3` (etc 1.149) |
-| `success` | 합성·강화 성공 | `UI.img/EnchantSuccess` (2.136) | `9a5a09ba7ecc494eacd4f6fcc91e3a01` (etc 2.194) | 0.55 | `2bc2c08dab17475c85cb36e02f2c7c6b` (etc 2.194) |
-| `levelup` | 판 안 레벨업(서버, 유저 지정) | `Game.img/LevelUp` (5.02) | `20b32ab54bab4fada882247b81cb7225` (etc 4.885) | 0.6 | `655fec4efe3643d88eac1c686e5af922` (etc 3.892) |
+| `click` | 버튼 클릭 | `UI.img/BtMouseClick` (0.26) | `54111b0b10464ff7a85ae8888407953a` (원본 직접 올림 2026-12-06) | 0.8 | — |
+| `hover` | 마우스 올림(카드·칸) | `UI.img/BtMouseOver` (0.26) | `cd57c55fdeba443c8ca527074b622404` (원본 직접 올림 2026-12-06) | 0.4 | `4b8b139af562495d9c816fabe80c9a48` (etc 0.287) |
+| `tab` | 탭 전환 | `UI.img/Tab` (0.156) | `12a909b7079f46938837e0ec7779b1aa` (원본 직접 올림 2026-12-06) | 0.6 | — |
+| `popup_open` | 일반 팝업 열림 | `UI.img/MenuUp` (0.39) | `b264b36d9e9641f3853c9e1e7e93bf8b` (원본 직접 올림 2026-12-06) | 0.45 | `06e985dbc42c4511a38f8b8862623439` (etc 0.627) |
+| `toast` | 토스트·알림 | `UI.img/DlgNotice` (0.962) | `470ad768413c408e9dcc71dace9e834c` (원본 직접 올림 2026-12-06) | 0.4 | `3075b90f03484d118743857c7d7a6db4` (etc 0.993) |
+| `fail` | 메소·다이아 부족, 불가 | `UI.img/SkillUseFail` (0.836) | `34b783904a8f463c80296d2f274602d3` (원본 직접 올림 2026-12-06) | 0.5 | `750075f4f0684f9ca3f6b7ecb1386c82` (etc 0.862) |
+| `buy` | 상점 카드 구매 | `UI.img/BuyShopItem` (1.17) | `47e29028a2624a59a52c35a8bf21a5bd` (원본 직접 올림 2026-12-06) | 0.7 | `110f1ed7081c40669be64a4e6bc52319` (item 0.470, 옛 값) |
+| `reroll` | 상점 리롤 | `UI.img/RollUp` (0.702) | `73c4042091664a49bce3d8466b00d5f0` (원본 직접 올림 2026-12-06) | 0.6 | `5ffcdd8177a943638529749d26627f67` (etc 0.888) |
+| `lock` | 카드 잠금·잠금 모드 | `UI.img/Lock` (0.209) | `1ccc5bf76cd24defb1d51069b4697290` (원본 직접 올림 2026-12-06) | 0.7 | `96b51917b88744599fde8ab50aaf37a3` (etc 0.601, 옛 값) |
+| `unlock` | 잠금 해제 | `UI.img/Unlock` (0.235) | `7af00fdd61704d01a83ffe59bf304a12` (원본 직접 올림 2026-12-06) | 0.7 | 같음 |
+| `shop_levelup` | 상점 레벨업 | `UI.img/CashShopComplete` (0.809) 느낌 | `3c5f0f906740486f85c8d29e70eb8c4e` (원본 직접 올림 2026-12-06) | 0.6 | `a0f10d19dd36446e935ff0f784a83d2b` (etc 0.862) |
+| `card_appear` | 카드·결과 칸 등장(10장 동시면 첫 장만) | `UI.img/DragStart` (0.338) 대체 | `2e3683c60e604b2190465d9025195fa0` (원본 직접 올림 2026-12-06) | 0.35 | — |
+| `gacha_start` | 뽑기 버튼(장신구·장비·펫·유물·큐브) | `UI.img/mysticSealWait` (1.304) | `5b3943b74b12444292d4829f4c58c952` (원본 직접 올림 2026-12-06) | 0.55 | — |
+| `gacha_start_scroll` | 스킬 뽑기 시작 | `UI.img/ScrollOpen` (1.378) | `81eb42bc63dc4de096859ffe64d54f78` (원본 직접 올림 2026-12-06) | 0.55 | — |
+| `reveal_rare` | 레어·에픽 공개 | `UI.img/royalStyle_common_end` (1.41) 느낌 | `5bb1adf29be6412abffc9cab3546834c` (원본 직접 올림 2026-12-06) | 0.45 | `1f7f9d1e81fd44f284f045e8f38817f7` |
+| `reveal_unique` | 유니크 공개, 큐브 등급 상승 | `UI.img/wonderBerry_special_end` (1.20) | `5ffa2387a034452e8a070d2039615720` (원본 직접 올림 2026-12-06) | 0.55 | `b39a65fe47ac4fdf8a4c8a53c3994788` (etc 1.149) |
+| `reveal_legend` | 레전더리(+초월) 공개 | `UI.img/ArtifactGradeUp` (2.29) | `e5af6c31d3684a1bab393d850da64b38` (원본 직접 올림 2026-12-06) | 0.6 | `9a5a09ba7ecc494eacd4f6fcc91e3a01` (etc 2.194) |
+| `reward_get` | 보상·아이템 획득 | `Game.img/PickUpItem` (1.118) | `b3450014c1064a48bab5c529294125d1` (원본 직접 올림 2026-12-06) | 0.5 | — |
+| `meso_get` | 메소·다이아 획득 | `Game.img/PickUpItem` (동전) | `b3450014c1064a48bab5c529294125d1` (원본 직접 올림 2026-12-06) | 0.5 | `cbfed61f6291460e831b7dbfd32b2bc3` (etc 1.149) |
+| `success` | 합성·강화 성공 | `UI.img/EnchantSuccess` (2.136) | `654f7ec24f43488f8df53855e23fb5e8` (원본 직접 올림 2026-12-06) | 0.55 | `2bc2c08dab17475c85cb36e02f2c7c6b` (etc 2.194) |
+| `levelup` | 판 안 레벨업(서버, 유저 지정) | `Game.img/LevelUp` (5.02) | `7c7a499e660b4d52835e1af5d84ec817` (원본 직접 올림 2026-12-06) | 0.6 | `655fec4efe3643d88eac1c686e5af922` (etc 3.892) |
+| `gold_star1`~`gold_star5` | 황금 진열 금테 카드 차례 등장(1~5장째, 단계별) | `UI.img/EnchantStar1~5` 원본 직접 올림(2026-12-10). 원본 1·2는 같은 파일 | 1·2 `144c6e494ee94178a3e4eaa2ff69bfa0` / 3 `6811f09449c7425aa48adece57ea9f76` / 4 `4af01c25c2da4d9d911225fbc98dd12a` / 5 `f7af66569ff847d8a05bab83f742a93f` (etc) | 0.55 | — |
+| `gold_buy` | 금테 카드 구매·무료 리롤 당첨 | `UI.img/EnchantStarSuccess` 원본 직접 올림(2026-12-10) | `5d35246406a646eaa9a5ce0ed0a1691f` (etc) | 0.55 | — |
+| `gold_triple` | 황금 삼연 마지막 | `UI.img/EnchantStarSuccess` | `5d35246406a646eaa9a5ce0ed0a1691f` (gold_buy 와 같음) | 0.6 | — |
+| `gold_jackpot` | 황금 진열 대박(금테·메소 비 마지막) | `UI.img/ArtifactGradeUp` (원본 `ExceptionalSuccess` 는 `EnchantSuccess` 와 같은 파일이라 이 소리 유지) | `e5af6c31d3684a1bab393d850da64b38` | 0.65 | — |
 
 - 팝업 닫힘(`UI.img/MenuDown` 0.182)은 별도 소리 없음 — 닫기 클릭음이 이미 난다.
+- 원본 소리 직접 올리기: mp3 는 `asset_create_account_resource_storage_item` 2단계(`fileUrl`)에서 "unexpected error"로 실패한다. **ogg 로 바꿔 올린다**(`ffmpeg -i X.mp3 -c:a vorbis -strict -2 -ac 2 X.ogg`, 이 컴퓨터 ffmpeg 에는 libvorbis 가 없어 내장 vorbis 사용). 2단계 `fileUrl` 은 쿼리 없는 경로로 된다. Maker 콘솔 `upload_audioclip` 도 ogg 만 받는다.
 
 ### 런타임 재생 패턴 (참고 — 위 공통 함수를 못 쓰는 특수한 경우만 화면 로직에 직접)
 

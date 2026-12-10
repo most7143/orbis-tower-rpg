@@ -1,10 +1,28 @@
-> 최신 기준: 2026-12-08 · 상태: 현재 유효 (Docs 색인)
+> 최신 기준: 2026-12-10 · 상태: 현재 유효 (Docs 색인)
 
 # 오르비스탑 RPG 문서 색인
 
 - ★ = 그 주제의 **기준 문서**. 문서끼리 다르면 ★ 문서 → 코드·표(`RootDesk/MyDesk/Data/*.csv`) 순으로 믿는다. 코드·표가 최종 기준이다.
-- 모든 문서 맨 위 줄에 `최신 기준 · 상태`가 있다. 상태: **현재 유효** / **일부 유효**(낡은 부분을 머리말에 적음) / **참고 자료**(조사·원본 데이터).
+- 모든 문서 맨 위 줄에 `최신 기준 · 상태`가 있다. 상태: **현재 유효** / **일부 유효**(낡은 부분을 머리말에 적음) / **참고 자료**(조사·원본 데이터) / **구현 기록(이력)**(`Plans/`, 현재 규칙은 ★ 문서).
 - 사용자 확정 규칙은 `CLAUDE.md`·`AGENTS.md`가 문서보다 우선한다. 구현 현황 지도는 `Archive/As-built.md`(이름과 달리 현재 유효).
+
+## 0. 에이전트 인계
+| 문서 | 내용 |
+|---|---|
+| ★ [Agents/Team-Handbook.md](Agents/Team-Handbook.md) | 기획자·개발자·테스트 에이전트 공용 인계서(규칙·흐름·MSW 함정) |
+| [Agents/Planner.md](Agents/Planner.md) · [Developer.md](Agents/Developer.md) · [Tester.md](Agents/Tester.md) | 역할별 할 일·산출물. 설계 문서는 `Plans/` |
+
+### 설계·구현 기록 (`Plans/`) — **이력 문서**
+`Plans/<날짜>-<주제>.md`는 기획 → 구현 기록 → 테스트 결과를 남긴 **이력**이다. 본문 수치는 계획 당시 값이라 최종 구현과 다를 수 있다. **현재 규칙은 ★ 기준 문서**(판 안 경제 = [Run-Shop-Redesign.md](Run-Shop-Redesign.md) 2-1절)를 본다. 디버그 방법·주의점을 찾을 때 쓴다.
+
+| 문서 (2026-12-10 밤) | 내용 | 상태 |
+|---|---|---|
+| [Plans/20261210-Save-Spend-Jackpot.md](Plans/20261210-Save-Spend-Jackpot.md) | 1단계: 이자 보이기 + 황금 진열(행운 리롤)·행운 막대·금테 연출 | 구현·테스트 완료 |
+| [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 |
+| [Plans/20261210-Save-Spend-Jackpot-P3.md](Plans/20261210-Save-Spend-Jackpot-P3.md) | 3단계: 각인 재물 길 → 판 안 경제, 도박꾼 안전/대박, 레벨업 기다림 할인, 황금 소모품 등급 보장, 툴팁 갱신, 도박꾼 창 여백 | 구현·테스트 완료 |
+| [Plans/20261210-Dead-Effects-Cleanup.md](Plans/20261210-Dead-Effects-Cleanup.md) | 상점 판에서 0이던 영구 효과 정리(메소 획득 %·무료 리롤·높은 등급·돌파 상점·돌발 미션, 각인·계정·은총·유물·펫 표) + 2차(슬롯 단계 보상 17줄·카드 글자 두 줄·리롤 비활성 색) | 구현·테스트 완료. 마법의 서·거래 정리는 결정 필요 |
+| [Plans/20261210-Simplicity-Review.md](Plans/20261210-Simplicity-Review.md) | "안은 깊게, 겉은 단순하게" 점검 + 다듬기: 머리 위 알림·배너, 무료 리롤 초록 0, 오토 황금 연출 대기, 자연 레벨업 할인 초기화, 붉은 길 포탈 수정본, `patch_gold.cjs` 멱등 | 구현·확인 완료 |
+| [Plans/20261210-Integrated-Test.md](Plans/20261210-Integrated-Test.md) | 위 4개를 디버그 값 없이 실제 판 22스테이지로 통합 테스트(이상 A~F) | 테스트 결과(A·B·E는 Simplicity-Review에서 해결) |
 
 ## 1. 게임 개요·로드맵
 | 문서 | 내용 |
@@ -17,11 +35,12 @@
 ## 2. 판(런)·전투·층
 | 문서 | 내용 |
 |---|---|
-| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 정예 5배수·30 보스), 하단 상점(롤토체스), 장비 드롭 |
+| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
 | ★ [Floor/Region-Floor-Redesign.md](Floor/Region-Floor-Redesign.md) | 층 = 지역, 층별 맵 선택 |
-| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·갈림길·미스터리·연출 (4절 스킬 뽑기는 폐지) |
+| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·갈림길(붉은 길 포탈 수정본)·미스터리(도박꾼 두 갈래)·연출 (4절 스킬 뽑기는 폐지) |
 | [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 포탈 RUID·마법의 서 참고 (정비소 규칙 폐지) |
 | ★ [Combat-NoCell-Plan.md](Combat-NoCell-Plan.md) | 몬스터 칸 없는 전투 배치·대상·피해 구역 |
+| ★ [Combat/Difficulty-Floor1.md](Combat/Difficulty-Floor1.md) | 1층 난이도: 몬스터 체력 ×4·공격력, 스테이지당 몬스터 10마리, 빈 계정이 쓰러지는 지점·한 판 시간 |
 | [Combat/Stat-Redesign-Spec.md](Combat/Stat-Redesign-Spec.md) | 물리/마법·속성·명중/회피 능력치 |
 | [Boss/Boss-Stage-Spec.md](Boss/Boss-Stage-Spec.md) | 보스 탭 보스전(보스 도전권)·필드보스 규칙 |
 | [Boss/Field-Boss-Map.md](Boss/Field-Boss-Map.md) · `Boss/field_boss_map.csv` | 원본 필드보스 표(참고) |
@@ -40,6 +59,7 @@
 | 문서 | 내용 |
 |---|---|
 | ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +10%p), 돌파 해금 Lv 1·3·5·7 |
+| ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 5개, 돌파 빌드 태그·빌드 가중치·카드 빌드 색 (2026-12-09) |
 | [Skills/V2/Jobs-Hero-Bishop-NightLord.md](Skills/V2/Jobs-Hero-Bishop-NightLord.md) · [Jobs-Bowmaster-Viper.md](Skills/V2/Jobs-Bowmaster-Viper.md) | 직업별 스킬 효과·원본 근거(참고) |
 | [Skills/V2/Skill-FX-Tech.md](Skills/V2/Skill-FX-Tech.md) | 스킬 이펙트 기술(참고) |
 | [Skills/V2/Orig/Field-Meaning.md](Skills/V2/Orig/Field-Meaning.md) · [Resources.md](Skills/V2/Orig/Resources.md) · [Apply-Plan.md](Skills/V2/Orig/Apply-Plan.md) | 원본 스킬 데이터 뜻·그림·적용 규칙(참고). 도구는 `Skills/V2/Orig/tools/` |
@@ -50,9 +70,9 @@
 |---|---|
 | [Equip-Gacha-Fusion-Design.md](Equip-Gacha-Fusion-Design.md) | 장비 합성·단계 (장비 뽑기 폐지, 장비 = 탑 드롭) |
 | ★ [Potential-Maple-Like-Design.md](Potential-Maple-Like-Design.md) | 잠재능력·큐브 |
-| [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 |
+| [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
-| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 각인 루트 구조 |
+| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 각인 루트 구조·칸 수치(재화·돌파·탐험 루트 = 판 안 경제, `TalentTable`) |
 
 ## 6. 퀘스트·해금·계정
 | 문서 | 내용 |
@@ -66,7 +86,7 @@
 | 문서 | 내용 |
 |---|---|
 | ★ [UI-Design-System.md](UI-Design-System.md) | 공통 UI 디자인·구현 규칙, §14 반복 지적 체크리스트 (CLAUDE.md 링크, 경로 고정) |
-| ★ [UI/UI-Kit-Guide.md](UI/UI-Kit-Guide.md) | 원본 메이플 리소스 UI 키트·UI 소리 기준 |
+| ★ [UI/UI-Kit-Guide.md](UI/UI-Kit-Guide.md) | 원본 메이플 리소스 UI 키트·UI 소리 기준(소리 RUID 표, ogg 업로드 방법) |
 | [UI/Common-Button-Apply.md](UI/Common-Button-Apply.md) | 공용 버튼 적용 표 |
 | [Tooltip/Tooltip-Spec.md](Tooltip/Tooltip-Spec.md) | 툴팁 규칙 |
 | [Main-Bottom-Navigation.md](Main-Bottom-Navigation.md) | 하단 메뉴(로비·캐릭터·성장·재화) |

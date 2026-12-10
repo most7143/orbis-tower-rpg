@@ -52,7 +52,7 @@ script BattleHUDLogic extends Logic
 	property number SymbolBannerInDur = 0.28
 	property number SymbolBannerOutDur = 0.35
 	property number SymbolBannerSlide = 24
-	property string TrialIconRUID = "81d5dd4353604d938fb0a8ae85e8fb4a"
+	property string TrialIconRUID = "b10dd23ec4594da7b4391a4f7e9e9aa4"
 	property string EliteAlertIconRUID = "2e7e0a0666ac464da06f5344ac1fd443"
 	property number EliteAlertShake = 0.35
 	property number KillShakeElite = 0.25
@@ -974,6 +974,13 @@ script BattleHUDLogic extends Logic
 		elseif mgr.ProcSeq ~= self._T.lastProcSeq then
 			self._T.lastProcSeq = mgr.ProcSeq
 			self.procText.Text = mgr.ProcText
+			-- 단순함 점검 F1: 긴 판 안 알림("저금통 대박 ×4! +40")도 한 줄로 — 글자 수에 맞춰 띠 폭을 늘린다(최소 240)
+			local w = 0
+			for _, cp in utf8.codes(mgr.ProcText) do
+				if cp >= 0x1100 then w = w + 31 else w = w + 17 end
+			end
+			local rt = self.procText.Entity.UITransformComponent
+			rt.RectSize = Vector2(math.max(240, w + 56), rt.RectSize.y)
 			self._T.procTimer = self.ProcTextTime
 			log("[VRF] proc text " .. mgr.ProcText)
 		end
@@ -986,11 +993,13 @@ script BattleHUDLogic extends Logic
 		local wp = player.TransformComponent.WorldPosition
 		local screenPos = _UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + 1.0 + 0.4 * k))
 		self.procText.Entity.UITransformComponent.anchoredPosition = self:ToUI(screenPos)
+		-- UI 연출 규칙: 처음 0.15초 페이드 인(위로 떠오르는 중), 마지막 0.3초 페이드 아웃
+		local a = math.min(1, t / 0.3, (self.ProcTextTime - t) / 0.15 + 0.2)
 		local c = self.procText.FontColor
-		self.procText.FontColor = Color(c.r, c.g, c.b, math.min(1, t / 0.3))
+		self.procText.FontColor = Color(c.r, c.g, c.b, a)
 		-- 원본 알림 띠 바탕도 글자와 함께 사라진다
 		local spr = self.procText.Entity.SpriteGUIRendererComponent
-		if isvalid(spr) then spr.Color = Color(1, 1, 1, 0.9 * math.min(1, t / 0.3)) end
+		if isvalid(spr) then spr.Color = Color(1, 1, 1, 0.9 * a) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1049,9 +1058,28 @@ script BattleHUDLogic extends Logic
 		if isvalid(self.symbolIcon) and icon ~= "" then _IconLogic:Set(self.symbolIcon.Entity, icon) end
 		if isvalid(self.symbolTitle) then self.symbolTitle.Text = title end
 		if isvalid(self.symbolSub) then self.symbolSub.Text = sub end
+		-- 설명이 비면 설명 칸을 숨기고 배너를 낮춰 아래쪽 빈 공간을 없앤다
+		self:SetBannerCompact(sub == "")
 		self._T.symbolTimer = self.SymbolBannerTime
 		self.symbolBanner:SetEnable(true)
-		log("[VRF] rule banner " .. title)
+		log("[VRF] rule banner " .. title .. " compact=" .. tostring(sub == ""))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBannerCompact(boolean compact)
+		-- 배너 틀 높이·제목 위치를 설명 줄 유무에 맞춘다(설명 있음 110 / 없음 96, 제목은 아이콘 중심 높이로).
+		if not isvalid(self.symbolBanner) then return end
+		local rt = self.symbolBanner.UITransformComponent
+		local h = 110
+		if compact then h = 96 end
+		if math.abs(rt.RectSize.y - h) > 0.5 then rt.RectSize = Vector2(rt.RectSize.x, h) end
+		if isvalid(self.symbolSub) and self.symbolSub.Entity.Enable == compact then self.symbolSub.Entity:SetEnable(not compact) end
+		if isvalid(self.symbolTitle) then
+			local trt = self.symbolTitle.Entity.UITransformComponent
+			local y = 18
+			if compact then y = -4 end
+			trt.anchoredPosition = Vector2(trt.anchoredPosition.x, y)
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1281,6 +1309,7 @@ script BattleHUDLogic extends Logic
 		end
 		if self._T.symbolPending and (mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR") then
 			self._T.symbolPending = false
+			self:SetBannerCompact(false)
 			self._T.symbolTimer = self.SymbolBannerTime
 			self.symbolBanner:SetEnable(true)
 			log("[VRF] symbol banner floor=" .. tostring(mgr.SymbolGetFloor) .. " tier=" .. tostring(mgr.SymbolGetTier))
@@ -1312,7 +1341,8 @@ script BattleHUDLogic extends Logic
 			local q = math.max(0, shown / self.SymbolBannerInDur)
 			local e = 1 - (1 - q) ^ 3
 			a = e
-			dy = self.SymbolBannerSlide * (1 - e)
+			-- UI 연출 규칙(2026-12-06): 등장은 아래에서 위로 + 페이드
+			dy = -self.SymbolBannerSlide * (1 - e)
 		elseif left < self.SymbolBannerOutDur then
 			local q = 1 - left / self.SymbolBannerOutDur
 			a = 1 - q * q

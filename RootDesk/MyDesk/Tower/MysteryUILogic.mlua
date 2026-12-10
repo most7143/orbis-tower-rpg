@@ -13,7 +13,10 @@ script MysteryUILogic extends Logic
 		self.handlers = {}
 		self:Bind("Win/Accept", true)
 		self:Bind("Win/Skip", false)
+		-- 3단계 B: 도박꾼 대박 내기 (파랑)
+		self:Bind("Win/Bet2", true)
 		self._T.shown = nil
+		self._T.gambleSeq = nil
 		self._T.seq = -1
 		-- 시작할 때는 연출 없이 바로 숨긴다
 		for _, n in ipairs({ "Dim", "Win" }) do
@@ -34,7 +37,15 @@ script MysteryUILogic extends Logic
 			if accept then _UISoundLogic:Play("reward_get") else _UISoundLogic:PlayClick() end
 			local mgr = self:GetManager()
 			if mgr ~= nil and mgr.RunState == "MYSTERY" then
-				mgr:RequestMystery(accept)
+				-- 3단계 B 도박꾼: 받는다 자리 = 안전(1), Bet2 = 대박(2)
+				if accept and mgr.MysteryId == "gamble" then
+					local kind = 1
+					if e.Name == "Bet2" then kind = 2 end
+					mgr:RequestGamble(kind)
+					log("[VRF] gamble click kind=" .. tostring(kind))
+				else
+					mgr:RequestMystery(accept)
+				end
 				-- 받는다: 획득 연출(창이 닫혀도 보이게 루트 노드)
 				if accept then
 					_MainPanelLogic:UiFx(_EntityService:GetEntityByPath(self.RootPath .. "/FxGet"), "fx_get")
@@ -99,8 +110,31 @@ script MysteryUILogic extends Logic
 			end
 		end
 		local mgr = self:GetManager()
+		-- 3단계 B: 도박 결과 신호(처음 본 값은 기준만) → 결과별 소리
+		if mgr ~= nil then
+			if self._T.gambleSeq == nil then
+				self._T.gambleSeq = mgr.GambleSeq
+			elseif mgr.GambleSeq ~= self._T.gambleSeq then
+				self._T.gambleSeq = mgr.GambleSeq
+				local res = mgr.GambleResult
+				local sfx = "fail"
+				if res == 2 then sfx = "gold_jackpot" elseif res == 1 then sfx = "meso_get" end
+				_UISoundLogic:Play(sfx)
+				-- 단순함 점검 F3: 가장 큰 대박(도박꾼 대박)은 창이 닫혀도 보이게 화면 위 배너
+				if res == 2 then _BattleHUDLogic:ShowRuleBanner(mgr.GreedIconRUID, "대박 +" .. tostring(mgr.GambleGain), "") end
+				log("[VRF] gamble fx result=" .. tostring(res) .. " sfx=" .. sfx)
+			end
+		end
 		local on = mgr ~= nil and mgr.RunState == "MYSTERY"
 		self:Show(on)
+		-- 3단계 B: 건 메소 동기화가 늦게 와도 버튼 활성 상태를 맞춘다
+		if on and mgr.MysteryId == "gamble" and self._T.seq == mgr.MysterySeq then
+			local acc = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Accept")
+			local bet = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Bet2")
+			local can = mgr.MysteryBet > 0
+			if isvalid(acc) and acc.ButtonComponent.Enable ~= can then acc.ButtonComponent.Enable = can end
+			if isvalid(bet) and bet.ButtonComponent.Enable ~= can then bet.ButtonComponent.Enable = can end
+		end
 		if not on or self._T.seq == mgr.MysterySeq then return end
 		self._T.seq = mgr.MysterySeq
 		local raw = string.gsub(mgr.MysteryText, "\\n", "\n")
@@ -144,7 +178,9 @@ script MysteryUILogic extends Logic
 			hp = "42518bbb64344993b366e622d084e878", maxhp = "1355cb37d0b94d859bc5682aade7e7fe",
 			meso = "02a489cccff24a139a6c3582a5871f58", feather = "804a3c5f7abe4ad48f6e428e112da0a5",
 			atk = "14c64ff02eb64da0be624eed933e9d9c", card = "6e10a6189151478191ef345f7ac7fb28",
-			dice = "7977f834cb34481ba4c98a351cc8de07"
+			dice = "7977f834cb34481ba4c98a351cc8de07",
+			-- 3단계 B: 대박 내기 = 탐욕 카드 그림(메소팡팡 주머니)
+			pouch = "19f63ae248444eab99193533aea48523"
 		}
 		-- 이득 = 초록, 대가 = 빨강, 운 = 파랑
 		local tone = {
@@ -173,7 +209,67 @@ script MysteryUILogic extends Logic
 				end
 			end
 		end
+		self:LayoutButtons(id == "gamble")
 		log("[VRF] mystery fill " .. id .. " lines=" .. tostring(#lines))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetRect(Entity e, number x, number w)
+		-- 버튼(+글자 레이어 Labels/Front/Glow) 가로 위치·폭 바꾸기. 세로는 그대로.
+		if not isvalid(e) then return end
+		local ut = e.UITransformComponent
+		ut.RectSize = Vector2(w, ut.RectSize.y)
+		ut.anchoredPosition = Vector2(x, ut.anchoredPosition.y)
+		local labels = e:GetChildByName("Labels")
+		if isvalid(labels) then
+			labels.UITransformComponent.RectSize = Vector2(w, labels.UITransformComponent.RectSize.y)
+			for _, n in ipairs({ "Front", "Glow" }) do
+				local c = labels:GetChildByName(n)
+				if isvalid(c) then c.UITransformComponent.RectSize = Vector2(w, c.UITransformComponent.RectSize.y) end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LayoutButtons(boolean gamble)
+		-- 3단계 B: 도박꾼이면 안전(초록)·대박(파랑)·지나친다(회색) 세 버튼(x 22·172·322, 폭 142 — 창 흰 안쪽 오른쪽 여백 16 이상), 아니면 원래 두 버튼.
+		local root = self.RootPath .. "/Win"
+		local acc = _EntityService:GetEntityByPath(root .. "/Accept")
+		local bet = _EntityService:GetEntityByPath(root .. "/Bet2")
+		local skip = _EntityService:GetEntityByPath(root .. "/Skip")
+		if not isvalid(acc) or not isvalid(skip) then return end
+		-- 원래 배치·글자는 처음 한 번 기억
+		if self._T.orig == nil then
+			self._T.orig = {
+				accX = acc.UITransformComponent.anchoredPosition.x, accW = acc.UITransformComponent.RectSize.x,
+				skipX = skip.UITransformComponent.anchoredPosition.x, skipW = skip.UITransformComponent.RectSize.x,
+				accText = acc.TextGUIRendererComponent.Text
+			}
+		end
+		local o = self._T.orig
+		local mgr = self:GetManager()
+		if gamble then
+			self:SetRect(acc, 22, 142)
+			self:SetRect(skip, 322, 142)
+			acc.TextGUIRendererComponent.Text = "안전"
+			if isvalid(bet) then
+				bet:SetEnable(true)
+				bet.TextGUIRendererComponent.Text = "대박"
+			end
+			-- 건 메소가 0이면 안전·대박 비활성(입력 차단), 지나친다만
+			local can = mgr ~= nil and mgr.MysteryBet > 0
+			acc.ButtonComponent.Enable = can
+			if isvalid(bet) then bet.ButtonComponent.Enable = can end
+			local betN = -1
+			if mgr ~= nil then betN = mgr.MysteryBet end
+			log("[VRF] mystery buttons gamble bet=" .. tostring(betN) .. " can=" .. tostring(can))
+		else
+			self:SetRect(acc, o.accX, o.accW)
+			self:SetRect(skip, o.skipX, o.skipW)
+			acc.TextGUIRendererComponent.Text = o.accText
+			acc.ButtonComponent.Enable = true
+			if isvalid(bet) then bet:SetEnable(false) end
+		end
 	end
 
 end

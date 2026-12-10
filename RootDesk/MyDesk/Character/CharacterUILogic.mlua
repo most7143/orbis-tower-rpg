@@ -39,7 +39,7 @@ script CharacterUILogic extends Logic
 	-- 2026-12-06 탭 개편: 잠긴 칸 자물쇠·레벨 효과 체크, 장신구 빈 칸 표기, 혼돈의 주문서
 	property string LockIconRUID = "3f96e5eb162048c98f7d16d129817d60"
 	property string CheckIconRUID = "f7edc578e4b84a40acac3264a277a3c9"
-	property string AccSlotLabelRUIDs = "Ring=972bd85aeea94d09a66bd5865064d57c,Pendant=4bdcd7d3ac524b25a3ef6b68c0284faf,Earring=abebacec24be42e9be72c9a5caf64770"
+	property string AccSlotLabelRUIDs = "Ring=4108caccdc3c4eb08c08add3182154eb,Pendant=bbfaa9f561594002824bd9486f491e85,Earring=1054b2e393ee4741bb709440ac58f30f"
 	property string ChaosIconRUID = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
 	property integer AccPerPage = 21
 	-- 2026-12-06 배치 탭 무대: 원본 캐릭터 선택창(Login.img/CharSelect) 발밑 빛기둥 effect/1 0~8 (150ms)
@@ -585,6 +585,11 @@ script CharacterUILogic extends Logic
 		local lvGear = _UserService.LocalPlayer ~= nil and _UserService.LocalPlayer:GetComponent("script.PlayerGear") or nil
 		local lvMeso = lvGear ~= nil and lvGear.GoldMeso or 0
 		local anyLevel = false
+		-- 아직 고른 캐릭터가 없으면(열자마자 데이터 준비 전 포함) 맨 위 캐릭터를 자동 선택
+		if (self._T.sel == "" or self:JobById(self._T.sel) == nil) and #self._T.jobs > 0 then
+			self._T.sel = self._T.jobs[1].id
+			log("[VRF] charui auto select top " .. self._T.sel)
+		end
 		-- 위쪽 띠: 재화
 		-- 직업 카드: 정보 탭 세로 목록(이름 포함) + 배치 탭 캐릭터 줄(초상·차수·Lv만)
 		for n = 1, self.MaxJobCards do
@@ -622,8 +627,9 @@ script CharacterUILogic extends Logic
 						if isvalid(dg) and ruid ~= "" then _IconLogic:Set(dg, ruid) end
 					end
 					if prefix == "List" then
+						-- 배치 탭도 마지막으로 고른 캐릭터를 파랗게 표시한다(편성에 넣으려고 고른 캐릭터가 있으면 그 캐릭터).
 						local selId = self._T.sel
-						if self._T.page == "place" then selId = self._T.placeJob end
+						if self._T.page == "place" and self._T.placeJob ~= "" then selId = self._T.placeJob end
 						_UIButtonLogic:SetSelected(self:E(cardRel), j.id == selId)
 						self:Pulse(cardRel .. "/Sel", j.id == selId)
 						-- 레벨업 가능 알림: 해금됨 · 관문 레벨 전 · 다음 레벨에 필요한 경험의 서를 갖고 있음
@@ -633,7 +639,8 @@ script CharacterUILogic extends Logic
 							canLv = need > 0 and books >= need and lvMeso >= roster:LevelMesoFor(need)
 						end
 						if canLv then anyLevel = true end
-						self:Notify(cardRel .. "/FxNotify", canLv)
+						-- 레벨업은 정보 탭에서만 하므로 알림도 정보 탭에서만 띄운다(다른 탭은 목록이 + 로 덮이지 않게).
+						self:Notify(cardRel .. "/FxNotify", canLv and self._T.page == "info")
 					else
 						-- 배치 줄: 넣으려고 고른 캐릭터만 선택 표시, 잠긴 캐릭터는 입력 차단
 						_UIButtonLogic:SetSelected(self:E(cardRel), j.id == self._T.placeJob)
@@ -663,6 +670,12 @@ script CharacterUILogic extends Logic
 		-- 오른쪽 상세: 차수 배지·이름·Lv·경험치·능력치, 경험의 서·1레벨업, 스킬 8칸·고른 스킬 상세, 전직.
 		local job = self._T.sel
 		local j = self:JobById(job)
+		-- 직업·스킬 덱이 준비되기 전에는 본문을 숨겨 기본값(Lv.1·0·흰 칸)이 비치지 않게 한다
+		local ready = j ~= nil and roster.RosterLoaded and self:Deck() ~= nil
+		if ready ~= (self._T.detailReady == true) then
+			self._T.detailReady = ready
+			self:ApplyPage()
+		end
 		if j == nil then return end
 		local c = self:CharOf(chars, job)
 		local level = c.level
@@ -723,6 +736,17 @@ script CharacterUILogic extends Logic
 			local gain = ""
 			if v[2] ~= nil and v[2] > v[1] then gain = "+" .. self:Comma(math.floor(v[2] - v[1])) end
 			self:SetText("Detail/PInfo/Stat" .. tostring(k) .. "/Next", gain, self.GoodColor)
+			-- 숫자(+증가량)를 한 덩어리로 칸 가운데에 둔다
+			local ve = self:E("Detail/PInfo/Stat" .. tostring(k) .. "/Val")
+			local ne = self:E("Detail/PInfo/Stat" .. tostring(k) .. "/Next")
+			if isvalid(ve) and isvalid(ne) then
+				local wv = ve.TextGUIRendererComponent:GetPreferredWidth(self:Comma(math.floor(v[1] or 0)))
+				local wn, gap = 0, 0
+				if gain ~= "" then wn = ne.TextGUIRendererComponent:GetPreferredWidth(gain) gap = 8 end
+				local left = -(wv + gap + wn) / 2
+				ve.UITransformComponent.anchoredPosition = Vector2(left + wv / 2, -16)
+				ne.UITransformComponent.anchoredPosition = Vector2(left + wv + gap + ne.UITransformComponent.RectSize.x / 2, -16)
+			end
 		end
 		self:RefreshLevelPage(job, level, c.unlocked)
 		self:RefreshAccPage(job, c.unlocked, busy)
@@ -1404,12 +1428,21 @@ script CharacterUILogic extends Logic
 				end
 				self:SetText(rel .. "/NameBg/Name", r.name, on and Color(1, 1, 1, 1) or Color(0.86, 0.87, 0.89, 1))
 				self:SetText(rel .. "/Desc", r.desc, on and self.TextColor or Color(0.50, 0.52, 0.56, 1))
+				-- 열린 줄은 오른쪽 표시가 없으니 글자 칸을 끝까지 넓혀 한 줄에 들어가게 한다
+				local de = self:E(rel .. "/Desc")
+				if isvalid(de) then
+					local w = on and 640 or 503
+					de.UITransformComponent.RectSize = Vector2(w, 46)
+					de.UITransformComponent.anchoredPosition = Vector2(-220 + w / 2, 0)
+				end
 				local nc = Color(0.40, 0.42, 0.46, 1)
 				if r.state == "strong" then nc = Color(0.22, 0.55, 0.16, 1) end
 				self:SetText(rel .. "/Need", r.need, nc)
 				local st = self:E(rel .. "/State")
 				if isvalid(st) then
-					_IconLogic:Set(st, on and self.CheckIconRUID or self.LockIconRUID)
+					_IconLogic:Set(st, self.LockIconRUID)
+					-- 열린 줄은 색으로 바로 구분되므로 체크 표시 없이 잠긴 줄에만 자물쇠
+					if st.Enable ~= (not on) then st:SetEnable(not on) end
 					if r.state == "strong" then st.SpriteGUIRendererComponent.Color = Color(0.45, 0.85, 0.3, 1)
 					elseif on then st.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 					else st.SpriteGUIRendererComponent.Color = Color(0.30, 0.32, 0.36, 1) end
@@ -1596,7 +1629,9 @@ script CharacterUILogic extends Logic
 				self:SetText(rel .. "/Need", need, Color(0.40, 0.42, 0.46, 1))
 				local st = self:E(rel .. "/State")
 				if isvalid(st) then
-					_IconLogic:Set(st, on and self.CheckIconRUID or self.LockIconRUID)
+					_IconLogic:Set(st, self.LockIconRUID)
+					-- 열린 줄은 색으로 바로 구분되므로 체크 표시 없이 잠긴 줄에만 자물쇠
+					if st.Enable ~= (not on) then st:SetEnable(not on) end
 					if on then st.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else st.SpriteGUIRendererComponent.Color = Color(0.30, 0.32, 0.36, 1) end
 				end
 			end
@@ -1973,6 +2008,15 @@ script CharacterUILogic extends Logic
 		-- 레벨 탭(T3)은 정보 탭에 합쳐 꺼 둔다
 		local order = { "place", "info", "", "skill", "acc" }
 		for i, k in ipairs(order) do if k ~= "" then _UIButtonLogic:SetSelected(self:E("Tabs/T" .. tostring(i)), k == pg) end end
+		-- 데이터 준비 전: 본문 판만 남기고 내용은 숨긴다 (RefreshDetail이 준비되면 다시 부른다)
+		if self._T.detailReady ~= true then
+			for _, r in ipairs({ "Msg", "CardL", "CardR", "BtnUnlock", "Skills", "SkillInfo", "BList", "PAcc", "PInfo" }) do
+				self:SetShown("Detail/" .. r, false)
+			end
+			for _, r in ipairs({ "CardL/InfoCard", "AvatarBg", "TierName", "NameLv", "LvGauge", "BtnLv1", "PromoteTitle", "PromoteInfo", "LvList" }) do
+				self:SetShown("Detail/" .. r, false)
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2269,6 +2313,22 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetCostRow(string rel, string ruid, string num, any color)
+		-- 재화 줄(rel/Icon + rel/Text): 아이콘과 숫자를 한 덩어리로 가운데 정렬한다.
+		local ic = self:E(rel .. "/Icon")
+		local tx = self:E(rel .. "/Text")
+		if not isvalid(ic) or not isvalid(tx) then return end
+		_IconLogic:Set(ic, ruid)
+		self:SetText(rel .. "/Text", num, color)
+		local wi = ic.UITransformComponent.RectSize.x
+		local wt = tx.TextGUIRendererComponent:GetPreferredWidth(num)
+		local gap = 6
+		local left = -(wi + gap + wt) / 2
+		ic.UITransformComponent.anchoredPosition = Vector2(left + wi / 2, 0)
+		tx.UITransformComponent.anchoredPosition = Vector2(left + wi + gap + wt / 2, 0)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void BtnLabel(string rel, string s)
 		-- 공용 버튼 글자(Labels/Front·Glow) 바꾸기.
 		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do self:SetText(rel .. q, s, nil) end
@@ -2319,9 +2379,15 @@ script CharacterUILogic extends Logic
 			pos = f + 1
 		end
 		out = out .. string.sub(label, pos)
+		plain = plain .. string.sub(label, pos)
 		self:SetText(rel, out, color)
 		local e = self:E(rel)
 		local tg = isvalid(e) and e.TextGUIRendererComponent or nil
+		-- 가운데 정렬 글자면 글자 전체 폭만큼 시작점이 안쪽으로 밀린다
+		local shift = 0
+		if tg ~= nil and tg.HorizontalAlignment == TextHorizontalAlignmentOption.Center then
+			shift = (e.UITransformComponent.RectSize.x - tg:GetPreferredWidth(plain)) / 2
+		end
 		self._T.links = self._T.links or {}
 		for k = 1, 3 do
 			local lrel = rel .. "/Lk" .. tostring(k)
@@ -2332,7 +2398,7 @@ script CharacterUILogic extends Logic
 					-- 앞 글자 끝 공백까지 재려고 (앞 + 이름) 폭 − 이름 폭으로 시작점을 구한다
 					local w = tg:GetPreferredWidth(L.tok)
 					local x = tg:GetPreferredWidth(L.pre .. L.tok) - w
-					lk.UITransformComponent.anchoredPosition = Vector2(x - 4, 0)
+					lk.UITransformComponent.anchoredPosition = Vector2(shift + x - 4, 0)
 					lk.UITransformComponent.RectSize = Vector2(w + 8, 44)
 					self._T.links[lrel] = { job = job, id = L.m.id, key = L.m.key, cell = L.m.cell, active = L.m.active }
 				else
@@ -2423,7 +2489,9 @@ script CharacterUILogic extends Logic
 				end
 				local ic = self:E(rel .. "/State")
 				if isvalid(ic) then
-					_IconLogic:Set(ic, on and self.CheckIconRUID or self.LockIconRUID)
+					_IconLogic:Set(ic, self.LockIconRUID)
+					-- 열린 줄은 색으로 바로 구분되므로 체크 표시 없이 잠긴 줄에만 자물쇠
+					if ic.Enable ~= (not on) then ic:SetEnable(not on) end
 					if on then ic.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else ic.SpriteGUIRendererComponent.Color = Color(0.30, 0.32, 0.36, 1) end
 				end
 			end
@@ -2578,6 +2646,12 @@ script CharacterUILogic extends Logic
 			selUid = 0
 			if (self._T.accSlot or 0) > 0 then selUid = mine[slotIds[self._T.accSlot]] or 0 end
 		end
+		-- 아무것도 안 골랐으면 지금 쪽의 첫 장신구를 자동 선택 (상세 칸이 비지 않게)
+		if st.byUid[selUid] == nil and list[base + 1] ~= nil then
+			selUid = list[base + 1].uid
+			self._T.accSel = selUid
+			_UIButtonLogic:SetSelected(self:E("Detail/PAcc/Grid/C1"), true)
+		end
 		local it = st.byUid[selUid]
 		local I = "Detail/PAcc/Info"
 		local has = it ~= nil
@@ -2592,7 +2666,9 @@ script CharacterUILogic extends Logic
 			self:FillAccOpts(I, gear, it, 4)
 			local owner = self:AccOwner(st.eq, it.uid)
 			local chaos = math.floor(gear.ChaosScroll or 0)
-			self:BtnLabel(I .. "/BtnChaos", "주문서 " .. tostring(chaos))
+			-- 재화는 이름 대신 아이콘 + 숫자 (사용자 확정 2026-12-09)
+			self:BtnLabel(I .. "/BtnChaos", "")
+			self:SetCostRow(I .. "/BtnChaos/Cost", self.ChaosIconRUID, self:Comma(chaos), nil)
 			self:SetButton(I .. "/BtnChaos", chaos > 0 and not busy)
 			self:SetShown(I .. "/BtnEquip", owner ~= job)
 			self:SetShown(I .. "/BtnUnequip", owner == job)

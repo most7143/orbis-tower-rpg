@@ -35,6 +35,8 @@ script HeroCombat extends Component
 	-- 인사이징: 기본 화상(디버프 표 IncisingBurn, 레이지 업라이징 화상과 따로 걸림)
 	-- 돌파 1 '영혼 절개': 기본 시전 이펙트(effect) 없이 effect0 전체 22프레임(베기 + 붉은 폭발)만, 자상 1중첩당 이 스킬 피해 +IncisingBleedPct%
 	property string IncisingEnhCasterFx = "f5388463164b4a998a3e31ba7353a430"
+	-- 인사이징 '되풀이 절개' 재발동 시전 그림: SkillFxTable H06 cast(1121015/effect, 앞)·castFix(effect0, 뒤)와 같은 원본
+	property string IncisingRecastCasterFx = "9c3e98826bde4515926bd4142be4af99|ae6e8359357d485287e8446c1dff4dab"
 	property number IncisingBleedPct = 6
 	property integer IncisingBleedAdd = 3
 	-- 돌파 4 '타오르는 칼날': 인사이징 화상 피해 +100%, 지속 7초. 돌파 5 '업화': 화상 1초마다 몬스터 현재 체력 3% (한 번에 최대 공격력 300%)
@@ -194,9 +196,14 @@ script HeroCombat extends Component
 	property Vector3 SwordOffset = Vector3(-0.55, 0.45, 0)
 	property Vector3 TwinOffset = Vector3(-0.85, 0.7, 0)
 	-- 소드 오브 버닝 소울: 기본 20초 소환, SummonPeriod초마다 공격 (강화 공격 없음)
-	-- 돌파 1 지속 30초, 돌파 2 공격 3회마다 강화 공격, 돌파 3 소환 시 콤보를 모두 소모해 콤보 1당 피해 +SwordComboPct%,
-	-- 돌파 4 작은 검 2개(원본 공격을 따라 하며 피해 30%), 돌파 5 공격 간격 -30%
-	property number SwordDurUp = 30
+	-- 돌파 1 지속 22초(표 BuffTime 15초 → 22초, 2026-12-09), 돌파 2 공격 3회마다 강화 공격, 돌파 3 소환 시 콤보를 모두 소모해 콤보 1당 피해 +SwordComboPct%,
+	-- 돌파 4 작은 검 2개(원본 공격을 따라 하며 피해 30%), 돌파 5 '검의 메아리'(재발동마다 60% 공격, OnRecast). SwordSpeedCutPct는 옛 '질풍의 검'용(미사용)
+	property number SwordDurUp = 22
+	-- 레이징 블로우 돌파 6 '분신 소환' (2026-12-09 2차): 작은 검 2개 지속·재사용 간격(초)
+	property number MiniSummonDur = 8
+	property number MiniSummonCd = 15
+	-- 콤보 인스팅트 공간의 상처 최대 대상 수
+	property integer RiftMaxTargets = 5
 	property integer SwordEnhEvery = 3
 	property number SwordComboPct = 15
 	property number SwordMiniPct = 30
@@ -579,6 +586,10 @@ script HeroCombat extends Component
 		t.illusionStack = 0
 		t.comboRefund = 0
 		t.summonBoost = 0
+		t.bleedCapTill = 0
+		t.echoSwordAt = 0
+		t.miniCdUntil = 0
+		t.h22b6Log = {}
 		t.lastActionTime = 0
 		t.monTop = 1.0
 		t.monMid = 0.45
@@ -865,11 +876,31 @@ script HeroCombat extends Component
 		-- 돌파 카드 등장 조건: 소환검·자상 소비·다른 검술 연계 옵션은 그 조건을 갖췄을 때만.
 		local summonOpts = { H05_B5 = true, H07_B5 = true }
 		if summonOpts[breakId] then return self:Learned("H12") end
-		local bleedUse = { H03_B5 = true, H08_B4 = true, H14_B3 = true }
+		local bleedUse = { H03_B5 = true, H08_B4 = true, H14_B3 = true, H06_B5 = true }
 		if bleedUse[breakId] then
+			-- 2026-12-09 빌드 개편: 이번 풀의 자상 공급원(흉터 돌파들)도 더한다
 			return self:Has("H06", 2) or self:Has("H01", 4) or self:Has("H03", 5) or self:Has("H04", 5) or self:Has("H05", 4) or self:Has("H10", 4) or self:Has("H14", 4)
+				or self:Has("H09", 6) or self:Has("H32", 4) or self:Has("H33", 4) or self:Has("H22", 4)
 		end
 		if breakId == "H09_B4" then return self:Learned("H02") or self:Learned("H07") or self:Learned("H08") or self:Has("H01", 5) end
+		-- 빌드 3 '꺼지지 않는 투지' ↔ 빌드 4 '투지 해방' 갈림길: 한쪽 핵심 돌파를 가졌으면 반대쪽은 나오지 않는다
+		local release = { H06_B6 = { "H06", 6 }, H09_B1 = { "H09", 1 }, H09_B2 = { "H09", 2 }, H32_B2 = { "H32", 2 }, H33_B3 = { "H33", 3 }, H12_B3 = { "H12", 3 } }
+		if release[breakId] ~= nil and self:Has("H33", 5) then
+			log("[VRF] brk allow " .. breakId .. "=false (H33_B5)")
+			return false
+		end
+		if breakId == "H33_B5" then
+			for _, v in pairs(release) do
+				if self:Has(v[1], v[2]) then
+					log("[VRF] brk allow H33_B5=false (" .. v[1] .. "_B" .. tostring(v[2]) .. ")")
+					return false
+				end
+			end
+		end
+		-- 조건부 등장: 소환검(또는 분신 소환 작은 검)·업라이징·콤보 소모 스킬이 있을 때만
+		if breakId == "H09_B3" or breakId == "H32_B3" or breakId == "H22_B6" then return self:Learned("H12") or self:Has("H08", 6) end
+		if breakId == "H22_B1" then return self:Learned("H09") end
+		if breakId == "H32_B2" or breakId == "H33_B3" then return self:Learned("H06") or self:Learned("H09") end
 		return true
 	end
 
@@ -941,6 +972,12 @@ script HeroCombat extends Component
 		-- 콤보 1당 기본 공격력 % (콤보 어택 레벨).
 		if self.ComboLv <= 0 then return 0 end
 		return self.ComboAtkBase + (self.ComboLv - 1) * self.ComboAtkPerLv
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean KeepCombo()
+		-- 콤보 인스팅트 돌파 5 '꺼지지 않는 투지': 콤보를 쓰는 스킬이 콤보를 소모하지 않는다.
+		return self:Equipped("H33") and self:Has("H33", 5)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1035,12 +1072,7 @@ script HeroCombat extends Component
 		if cut[sk.id] ~= nil and self:Has(sk.id, 2) then cost = cut[sk.id] end
 		-- 패닉 '날렵함': 마나 10
 		if sk.id == "H03" and self:Has("H03", 4) then cost = 10 end
-		-- 레이지 업라이징 '맨손의 분노': 마나 절반
-		if sk.id == "H09" and self:Has("H09", 3) then cost = cost / 2 end
-		-- 레이징 블로우 '날렵함': 마나 20 → 12
-		if sk.id == "H08" and self:Has("H08", 5) then cost = 12 end
-		-- 인사이징 '날렵함': 마나 12 → 7
-		if sk.id == "H06" and self:Has("H06", 3) then cost = 7 end
+		-- 2026-12-09: 업라이징 '맨손의 분노'·레이징/인사이징 '날렵함' 폐지 (칸이 화염 폭발·연쇄 반동·되풀이 절개로 바뀜)
 		-- 코마 '완전한 제압': 마나 소모 없음
 		if sk.id == "H04" and self:Has("H04", 4) then cost = 0 end
 		-- 쿨타임 방식 직업은 마나를 쓰지 않는다
@@ -1090,18 +1122,14 @@ script HeroCombat extends Component
 		if sk.id == "H13" and self:Has("H13", 2) then cd = 0 end
 		-- 발할라 돌파 5 '1회 발동': 쿨타임 3초
 		if sk.id == "H10" and self:Has("H10", 5) then cd = self.ValhallaOneShotCd end
-		-- 인사이징 '날렵함': 쿨타임 3초
-		if sk.id == "H06" and self:Has("H06", 3) then cd = 3 end
 		if cut[sk.id] ~= nil and self:Has(sk.id, 2) then cd = cut[sk.id] end
 		-- 슬래시 블러스트는 1번 돌파가 쿨타임 감소
 		if sk.id == "H01" and self:Has("H01", 1) then cd = 3 end
 		-- 패닉 '날렵함': 쿨타임 4초
 		if sk.id == "H03" and self:Has("H03", 4) then cd = 4 end
-		-- 레이징 블로우 '날렵함': 쿨타임 6초
-		if sk.id == "H08" and self:Has("H08", 5) then cd = math.min(cd, 6) end
-		-- 2026-12-01 돌파: 브레이브 슬래시 '끝없는 베기' 2초, 스피릿 블레이드·스카링 소드 '빠른 ~' 10초
+		-- 2026-12-01 돌파: 브레이브 슬래시 '끝없는 베기' 2초, 스피릿 블레이드 '빠른 영혼' 10초 (스카링 소드 '빠른 예기'는 2026-12-09 '예기의 반향'으로 바뀜)
 		if sk.id == "H21" and self:Has("H21", 1) then cd = math.min(cd, 2) end
-		if (sk.id == "H30" or sk.id == "H22") and self:Has(sk.id, 2) then cd = math.min(cd, 10) end
+		if sk.id == "H30" and self:Has(sk.id, 2) then cd = math.min(cd, 10) end
 		-- 장신구 '미스틱 이어링' 등: 재사용 대기시간 감소
 		local mgr = self._T.mgr
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - (mgr:AccessoryBonus(self.Entity, "CdReduce") + mgr:Bonus("RelicCd")) / 100) end
@@ -1681,6 +1709,8 @@ script HeroCombat extends Component
 		local id = sk.id
 		local p = sk.proc
 		local r = self:NewCast(sk)
+		-- 시전 순간 콤보 최대였는지 (콤보 소모 전에 판정: 고대의 격노 등)
+		r.fullAtCast = self.Combo >= self:ComboCap()
 		local hpLow = mgr.MonsterHp <= mgr.MonsterMaxHp * 0.5
 		if id == "H01" then
 			self:AddHits(r, p.hits, p.pct, 0, false)
@@ -1798,6 +1828,11 @@ script HeroCombat extends Component
 			end
 			-- 돌파 6 '영혼 메아리' (스킬 Lv.7): 0.4초 뒤 원래 피해의 40%로 한 번 더
 			if self:Has(id, 6) then table.insert(r.after, { delay = p.hits * r.gap + 0.4, dmg = math.floor(self:SumHits(r) * 0.4 + 0.5), fx = p.fx }) end
+			-- 돌파 5 '흉터 파열' (2026-12-09 2차, 스킬 Lv.5): 자상 5중첩 이상이면 오래된 3중첩을 터트림 (중첩당 150%, 시전 순간 계산)
+			if self:Has(id, 5) and #(self:MS()._T.bleed or {}) >= 5 then
+				local b = self:BleedBurst(3, 150, "H06")
+				if b > 0 then table.insert(r.after, { delay = p.hits * r.gap + 0.1, dmg = b, fx = self.RagingBurstFxRUID }) end
+			end
 		elseif id == "H07" then
 			local bonus = 0
 			if self:Has(id, 1) then
@@ -1823,8 +1858,10 @@ script HeroCombat extends Component
 				r.hitSound = self.RagingStormHitSound
 				r.policy = "once"
 			end
-			-- 돌파 3 '광속의 검': 이 스킬 공격(동작) 속도 +50%
-			if self:Has(id, 3) then
+			if self:Has(id, 1) then log("[VRF] brk H08_B1 hits=" .. tostring(hits)) end
+			-- 돌파 3 '투지의 칼날': 시전 순간 콤보 최대일 때만 이 스킬 공격(동작) 속도 +50%
+			if self:Has(id, 3) then log("[VRF] brk H08_B3 speed full=" .. tostring(r.fullAtCast)) end
+			if self:Has(id, 3) and r.fullAtCast then
 				local speed = self:Star(id, "StarTempo") + self.RagingSpeedPct
 				r.actionFrames = self:ScaleFrames(p.actionFrames or "", speed)
 				r.actionTime = (p.actionTime or 0.8) / (1 + speed / 100)
@@ -1833,41 +1870,29 @@ script HeroCombat extends Component
 			self:AddHits(r, hits, p.pct, 0, false)
 			-- 돌파 4 '자상 폭발': 마지막 타격 뒤 쌓인 자상 전부 폭발 (ApplyStrikes)
 			if self:Has(id, 4) then r.rageBurst = true end
-			-- 돌파 6 '흉터 베기' (스킬 Lv.7): 자상 2중첩
-			if self:Has(id, 6) then
-				r.bleedAdd = math.max(r.bleedAdd or 0, 2)
-				r.bleedSrc = id
-			end
+			-- 돌파 6 '분신 소환' (2026-12-09 2차): 소환검이 있으면 따라 베고, 없으면 작은 검 2개 8초 (ApplyCast → MiniFollowOrSummon)
+			if self:Has(id, 6) then r.miniSummon = true end
 		elseif id == "H09" then
 			local bonus = 0
-			-- 돌파 1 '고대의 격노': 피해 +60%, 시전 그림이 effect 대신 effect0 + effect1
+			-- 돌파 1 '고대의 격노' (2026-12-09 피드백): 시전 순간 콤보 최대면 피해 +60%·강화 그림(effect0 + effect1), 아니면 콤보 1개당 +5% (기다림 없음)
+			r.ragePct = 0
 			if self:Has(id, 1) then
-				bonus = bonus + 60
-				r.casterFx = self:TagScale(self.UprisingEnhCasterFx, p.fxScale or 1)
-			end
-			-- 돌파 3: 캐릭터 동작 없이 시전 (마나 절반은 CastCost)
-			if self:Has(id, 3) then
-				r.actionFrames = ""
-				r.actionTime = 0
-			end
-			local s = self:Strike(id, p.pct, bonus, true, false)
-			if self:Has(id, 2) then
-				-- 돌파 2 '연쇄 분출': 같은 총 피해를 5타로 나눠 0.5초마다
-				local n = self.UprisingSplitHits
-				local each = math.max(1, math.floor(s.dmg / n + 0.5))
-				for i = 1, n do
-					table.insert(r.hitDmg, each)
-					table.insert(r.hitCrit, s.crit)
+				if r.fullAtCast then
+					r.ragePct = 60
+					r.casterFx = self:TagScale(self.UprisingEnhCasterFx, p.fxScale or 1)
+				else
+					r.ragePct = self.Combo * 5
 				end
-				r.gap = self.UprisingSplitGap
-				r.policy = "per_hit"
-			else
-				table.insert(r.hitDmg, s.dmg)
-				table.insert(r.hitCrit, s.crit)
+				bonus = bonus + r.ragePct
+				log("[VRF] brk H09_B1 full=" .. tostring(r.fullAtCast) .. " bonus=" .. tostring(r.ragePct))
 			end
-			-- 돌파 5 '화염의 분노': 화상 (디버프 표 Burn)
-			if self:Has(id, 5) then r.debuff = "Burn" end
-			-- 돌파 6 '분노의 흉터' (스킬 Lv.7): 자상 2중첩
+			-- (2026-12-09: 옛 '연쇄 분출' 5타 분할·'맨손의 분노' 동작 없는 시전·'화염의 분노' 화상 폐지 — 해방의 일격·검의 분노·투지의 분노로 바뀜)
+			local s = self:Strike(id, p.pct, bonus, true, false)
+			table.insert(r.hitDmg, s.dmg)
+			table.insert(r.hitCrit, s.crit)
+			-- 돌파 3 '검의 분노' (스킬 Lv.7): 소환검(작은 검 포함)이 강화 공격 1회 + 소환 시간 +3초 (ApplyCast → SwordRage)
+			if self:Has(id, 3) then r.swordRage = true end
+			-- 돌파 6 '흉터': 자상 2중첩
 			if self:Has(id, 6) then
 				r.bleedAdd = math.max(r.bleedAdd or 0, 2)
 				r.bleedSrc = id
@@ -1878,7 +1903,13 @@ script HeroCombat extends Component
 			-- 기본: 가진 콤보를 전부 소비 (시전 조건 콤보 5 이상)
 			-- 스킬 V2: 콤보 최대 ComboUse(6)개 소모, 1개당 피해 +ComboBonus(15)% (모자라면 있는 만큼)
 			local n = math.min(self.Combo, math.max(1, sk.comboUse or 6))
-			local used = self:UseCombo(n)
+			local used = false
+			-- 콤보 인스팅트 돌파 5 '꺼지지 않는 투지': 콤보를 소모하지 않음 (소모 보너스 없음)
+			if self:KeepCombo() then
+				log("[VRF] brk H33_B5 keep combo=" .. tostring(self.Combo) .. " id=" .. id)
+			else
+				used = self:UseCombo(n)
+			end
 			if not used then n = 0 end
 			local bonus = n * (sk.comboBonus or 15)
 			-- 돌파 1: 소비한 콤보 1당 피해 +20%
@@ -1946,8 +1977,7 @@ script HeroCombat extends Component
 				table.insert(rec.crit, r.hitCrit[i] == true)
 			end
 			r.recast = rec
-			-- 업라이징 돌파 '재발동의 탄력': 재발동마다 업라이징 쿨타임 -2초
-			if self:Learned("H09") and self:Has("H09", 4) then self._T.cd["H09"] = math.max(0, (self._T.cd["H09"] or 0) - 2) end
+			-- 재발동 공통 처리(재발동의 탄력·검의 메아리·추격 재발동)는 재발동이 실제로 나갈 때 PlayRecast → OnRecast
 			log("[VRF] hero recast " .. id)
 		end
 		-- 발할라: 직접 공격 스킬 적중마다 충전 1회로 추가타
@@ -1997,15 +2027,15 @@ script HeroCombat extends Component
 			end
 			r.v2Enhanced = full
 			-- 패시브3 콤보 인스팅트: 콤보 8 이상이면 공간의 상처 (생성 + 480ms부터 3타, 간격 60ms)
-			self:AddRift(r)
+			self:AddRift(r, false)
 		end
 		-- 공간의 상처: 레이징 블로우 돌파 1을 얻어 위 분기를 건너뛴 경우에도 콤보 8 이상이면 발동 (2026-11-25 수정)
-		if id == "H08" and self:Has(id, 1) and not r.v2Rift then self:AddRift(r) end
+		if id == "H08" and self:Has(id, 1) and not r.v2Rift then self:AddRift(r, false) end
 		if r.v2Rift then log("[VRF] v2 rift H33 n=" .. tostring(#(r.after or {}))) end
-		-- 하이퍼 레이지 업라이징: 4타로 (돌파 2 '연쇄 분출'은 그대로)
-		if id == "H09" and not self:Has(id, 2) and #r.hitDmg < p.hits then
+		-- 하이퍼 레이지 업라이징: 항상 4타 (고대의 격노 보너스는 MakeCast에서 정한 r.ragePct)
+		if id == "H09" and #r.hitDmg < p.hits then
 			local b = 0
-			if self:Has(id, 1) then b = 60 end
+			if self:Has(id, 1) then b = r.ragePct or 0 end
 			r.hitDmg = {}
 			r.hitCrit = {}
 			self:AddHits(r, p.hits, p.pct, b, false)
@@ -2013,12 +2043,34 @@ script HeroCombat extends Component
 		-- 액티브3·하이퍼 콤보 소모: 오라 블레이드·인사이징 2개(+25%), 레이지 업라이징 전부(+12%) — 데스폴트는 자기 분기에서
 		if (id == "H07" or id == "H06" or id == "H09") and #r.hitDmg > 0 then
 			local n = math.min(self.Combo, math.max(0, sk.comboUse or 0))
+			local per = sk.comboBonus or 0
+			-- 인사이징 돌파 6 '응축 절개' (스킬 Lv.7): 콤보 최대면 전부 소모, 1개당 +20% · 붉은 베기
+			local dense = id == "H06" and self:Has("H06", 6) and self.Combo >= self:ComboCap()
+			if dense then
+				n = self.Combo
+				per = 20
+				r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1)
+			end
+			-- 업라이징 돌파 2 '해방의 일격': 콤보 1개당 +12% → +20%
+			if id == "H09" and self:Has("H09", 2) then per = 20 end
 			local mul = 1
-			if n > 0 and self:UseCombo(n) then
-				mul = 1 + n * (sk.comboBonus or 0) / 100
+			if n > 0 and self:KeepCombo() then
+				-- 콤보 인스팅트 돌파 5 '꺼지지 않는 투지': 소모하지 않음 (소모 보너스 없음)
+				log("[VRF] brk H33_B5 keep combo=" .. tostring(self.Combo) .. " id=" .. id)
+				n = 0
+			elseif n > 0 and self:UseCombo(n) then
+				mul = 1 + n * per / 100
 				r.consumed = true
+				if dense then log("[VRF] brk H06_B6 spend=" .. tostring(n) .. " per=20") end
 			else
 				n = 0
+			end
+			-- 콤보 인스팅트 돌파 3 '해방의 균열': 콤보 6개 이상 쓰면 그 자리에 공간의 상처 (콤보 조건 무시)
+			if n >= 6 and self:Equipped("H33") and self:Has("H33", 3) and not r.v2Rift then self:AddRift(r, true) end
+			-- 업라이징 돌파 5 '투지의 분노' (2026-12-09 2차): 콤보를 쓰지 않고(꺼지지 않는 투지 등) 시전 순간 콤보 최대면 피해 +40%
+			if id == "H09" and self:Has("H09", 5) and n == 0 and r.fullAtCast then
+				mul = mul * 1.4
+				log("[VRF] brk H09_B5 keep full mul=1.40")
 			end
 			-- 인사이징: 일반 몬스터(보스 아님) 피해 +30%
 			if id == "H06" and mgr ~= nil and mgr.StageKind ~= "boss" then mul = mul * 1.3 end
@@ -2033,56 +2085,68 @@ script HeroCombat extends Component
 		-- 액티브2 버프 칸
 		if id == "H30" or id == "H22" or id == "H10" then r.buff = true end
 		-- 패시브2 파이널 어택: 액티브·하이퍼 적중 후 확률로 추가타 (원 스킬 마지막 타 + 120ms)
-		local slot = (self._T.slotOf or {})[id]
-		if #r.hitDmg > 0 and (slot == "Main" or slot == "Sub" or slot == "Tech" or slot == "Hyper" or slot == "Fifth") then
-			local fid = ""
-			if self:Equipped("H32") then fid = "H32" elseif self:Equipped("H31") then fid = "H31" end
-			local fsk = self._T.skills[fid]
-			-- 2026-12-01 돌파 (H31·H32 같은 번호 같은 효과): 1 확률 +15%p, 2 추가타 +1, 3 피해 +60%, 4 자상 1중첩, 5 콤보 +1
-			local fChance = 0
-			if fsk ~= nil then
-				fChance = fsk.proc.chance
-				if self:Has(fid, 1) then fChance = fChance + 15 end
-			end
-			if fsk ~= nil and _UtilLogic:RandomDouble() * 100 < fChance then
-				local fx = self.V2FinalHitFx
-				if fid == "H32" then fx = self.V2AdvFinalHitFx end
-				local last = (#r.hitDmg - 1) * (r.gap or 0.06) + 0.12
-				local fHits = math.max(1, fsk.proc.hits)
-				if self:Has(fid, 2) then fHits = fHits + 1 end
-				local fBonus = 0
-				if self:Has(fid, 3) then fBonus = 60 end
-				local fBleed = 0
-				if self:Has(fid, 4) then fBleed = 1 end
-				for k = 1, fHits do
-					local st = self:Strike(fid, fsk.proc.pct, fBonus, true, false)
-					-- 돌파 6 '넓은 추격' (스킬 Lv.7): 추가타 대상 2
-					local fTg = 1
-					if self:Has(fid, 6) then fTg = 2 end
-					table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = fTg, bleed = fBleed, bleedSrc = fid })
-				end
-				if self:Has(fid, 5) then r.comboGain = (r.comboGain or 0) + 1 end
-				log("[VRF] v2 final attack " .. fid .. " after " .. id .. " chance=" .. tostring(fChance) .. " hits=" .. tostring(fHits) .. " bonus=" .. tostring(fBonus) .. " bleed=" .. tostring(fBleed) .. " combo=" .. tostring(self:Has(fid, 5)))
-			end
-		end
+		self:RollFinal(r, id, false)
 	end
 
 	@ExecSpace("ServerOnly")
-	method void AddRift(table r)
-		-- 패시브3 콤보 인스팅트 공간의 상처: 콤보 8(돌파 2 '본능 각성' 6) 이상이면 0.48초 뒤부터 3타(돌파 1 5타), 돌파 3 피해 +60%, 돌파 4 자상 2중첩, 돌파 5 대상 +2.
+	method integer RollFinal(table r, string id, boolean fromSword)
+		-- 파이널 어택 판정: 액티브·하이퍼 적중 뒤 확률로 추가타를 r.after에 넣는다 (재발동도 '추격 재발동'이면 여기로). 넣은 타수를 돌려준다.
+		-- 2026-12-09 돌파: 1 콤보 최대일 때 확률 +20%p, 2 콤보 5개 이상 쓴 스킬 뒤 확정, 3 '검의 추격' 소환검 공격 뒤에도 판정(fromSword, 확률 절반), 4 자상 1중첩, 5 콤보 +1, 6 재발동 때도 판정(PlayRecast)
+		local slot = (self._T.slotOf or {})[id]
+		if #r.hitDmg <= 0 then return 0 end
+		if not fromSword and not (slot == "Main" or slot == "Sub" or slot == "Tech" or slot == "Hyper" or slot == "Fifth") then return 0 end
+		local fid = ""
+		if self:Equipped("H32") then fid = "H32" elseif self:Equipped("H31") then fid = "H31" end
+		local fsk = self._T.skills[fid]
+		if fsk == nil then return 0 end
+		local fChance = fsk.proc.chance
+		if self:Has(fid, 1) and self.Combo >= self:ComboCap() then fChance = fChance + 20 end
+		if self:Has(fid, 2) and (r.comboSpent or 0) >= 5 then
+			fChance = 100
+			log("[VRF] brk H32_B2 sure spent=" .. tostring(r.comboSpent))
+		end
+		if fromSword then
+			fChance = fChance * 0.5
+			if self:Now() >= (self._T.h32b3Log or 0) then
+				self._T.h32b3Log = self:Now() + 2
+				log("[VRF] brk H32_B3 sword final chance=" .. tostring(fChance))
+			end
+		end
+		if _UtilLogic:RandomDouble() * 100 >= fChance then return 0 end
+		if r.after == nil then r.after = {} end
+		local fx = self.V2FinalHitFx
+		if fid == "H32" then fx = self.V2AdvFinalHitFx end
+		local last = (#r.hitDmg - 1) * (r.gap or 0.06) + 0.12
+		local fHits = math.max(1, fsk.proc.hits)
+		local fBonus = 0
+		local fBleed = 0
+		if self:Has(fid, 4) then fBleed = 1 end
+		for k = 1, fHits do
+			local st = self:Strike(fid, fsk.proc.pct, fBonus, true, false)
+			table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = 1, bleed = fBleed, bleedSrc = fid })
+		end
+		if self:Has(fid, 5) then r.comboGain = (r.comboGain or 0) + 1 end
+		log("[VRF] v2 final attack " .. fid .. " after " .. id .. " chance=" .. tostring(fChance) .. " hits=" .. tostring(fHits) .. " bonus=" .. tostring(fBonus) .. " bleed=" .. tostring(fBleed) .. " combo=" .. tostring(self:Has(fid, 5)) .. " sword=" .. tostring(fromSword))
+		return fHits
+	end
+
+
+	@ExecSpace("ServerOnly")
+	method void AddRift(table r, boolean force)
+		-- 패시브3 콤보 인스팅트 공간의 상처: 콤보 8(돌파 2 '본능 각성' 6) 이상이면 0.48초 뒤부터 3타(돌파 1 5타), 돌파 4 자상 2중첩.
+		-- force: 돌파 3 '해방의 균열'(콤보 6개 이상 소모)로 콤보 조건 없이 생성.
 		local rk = self._T.skills["H33"]
 		if rk == nil or not self:Equipped("H33") then return end
 		local need = 8
 		if self:Has("H33", 2) then need = 6 end
-		if self.Combo < need then return end
+		if not force and self.Combo < need then return end
 		r.v2Rift = true
 		if r.after == nil then r.after = {} end
 		local hits = math.max(1, rk.proc.hits)
 		if self:Has("H33", 1) then hits = hits + 2 end
 		local bonus = 0
-		if self:Has("H33", 3) then bonus = 60 end
-		local tg = r.targets or 1
-		if self:Has("H33", 5) then tg = tg + 2 end
+		-- 2026-12-09 피드백: 대상 수는 시전 스킬을 따르되 최대 RiftMaxTargets(5)명 (대상 수 돌파가 생기면 그 값 우선)
+		local tg = math.min(r.targets or 1, self.RiftMaxTargets)
 		local bleed = 0
 		if self:Has("H33", 4) then bleed = 2 end
 		for k = 1, hits do
@@ -2091,7 +2155,7 @@ script HeroCombat extends Component
 			-- 돌파 6 '갈라진 틈' (스킬 Lv.7): 0.4초 뒤 한 번 더 (피해 50%)
 			if self:Has("H33", 6) then table.insert(r.after, { delay = self.V2RiftDelay + 0.4 + (k - 1) * 0.06, dmg = math.floor(st.dmg * 0.5 + 0.5), fx = self.V2RiftHitFx, targets = tg }) end
 		end
-		log("[VRF] brk H33 rift need=" .. tostring(need) .. " hits=" .. tostring(hits) .. " bonus=" .. tostring(bonus) .. " tg=" .. tostring(tg) .. " bleed=" .. tostring(bleed))
+		log("[VRF] brk H33 rift need=" .. tostring(need) .. " hits=" .. tostring(hits) .. " tg=" .. tostring(tg) .. " bleed=" .. tostring(bleed) .. " force=" .. tostring(force))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2100,21 +2164,32 @@ script HeroCombat extends Component
 		local mgr = self._T.mgr
 		local id = sk.id
 		if mgr == nil or (sk.type1 or "") == "" then return end
-		if self.Combo >= self:ComboCap() then
+		local full = self.Combo >= self:ComboCap()
+		if full then
 			dur = dur * 1.5
 			self._T.till[id] = self:Now() + dur
+			-- 스카링 소드 돌파 1 '해방의 함성': 콤보 최대에서 발동하면 레이지 업라이징 쿨타임 즉시 0
+			if id == "H22" and self:Has("H22", 1) and self:Learned("H09") then
+				self._T.cd.H09 = 0
+				log("[VRF] brk H22_B1 reset H09")
+			end
 		end
 		for _, e in ipairs({ { sk.type1, sk.v1 }, { sk.type2, sk.v2 } }) do
 			local key = e[1] or ""
 			local v = e[2] or 0
-			-- 2026-12-01 돌파: 스피릿 블레이드 3 파티 피해 14 · 4 받는 피해 감소 20, 스카링 소드 3 흉터 10 · 5 파티 피해 16
+			-- 2026-12-01 돌파: 스피릿 블레이드 3 파티 피해 14 · 4 받는 피해 감소 20
 			if id == "H30" and key == "PartyDmg" and self:Has(id, 3) then v = 14 end
 			if id == "H30" and key == "DmgReduce" and self:Has(id, 4) then v = 20 end
-			if id == "H22" and key == "Scar" and self:Has(id, 3) then v = 10 end
-			if id == "H22" and key == "PartyDmg" and self:Has(id, 5) then v = 16 end
+			-- 스카링 소드 돌파 5 '투지의 예기': 콤보 최대에서 발동할 때만 파티 피해 16
+			if id == "H22" and key == "PartyDmg" and self:Has(id, 5) and full then v = 16 end
 			if key == "Scar" then
 				self._T.till.H22v2 = self:Now() + dur
 				self._T.scarPct = v
+				-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 자상 최대 15중첩 (몬스터 상태 담당 쪽에 기한을 넣는다)
+				if id == "H22" and self:Has(id, 3) then
+					self:MS()._T.bleedCapTill = self._T.till.H22v2
+					log("[VRF] brk H22_B3 cap=15 dur=" .. string.format("%.1f", dur))
+				end
 			elseif key ~= "" and v > 0 then
 				mgr:AddBuff("v2" .. key .. id, key, v, dur, 0)
 			end
@@ -2124,8 +2199,7 @@ script HeroCombat extends Component
 			self.Combo = self:ComboCap()
 			self:UpdateOrb()
 		end
-		-- 스카링 소드 돌파 6 '전장의 함성' (스킬 Lv.7): 지속 중 파티 받는 피해 -10%
-		if id == "H22" and self:Has(id, 6) then mgr:AddBuff("v2H22def", "DmgReduce", 10, dur, 0) end
+		-- (2026-12-09: 스카링 소드 옛 '전장의 함성' 폐지 — 칸 6은 '불꽃 낙인', 소환검·추가타 쪽에서 처리)
 		-- 스피릿 블레이드 돌파 5 '검과 영혼': 지속 중 파티 공격력 +15%
 		if id == "H30" and self:Has(id, 5) then mgr:AddBuff("v2H30atk", "AtkPct", 15, dur, 0) end
 		-- 스피릿 블레이드: 아군 몸에 affected 1회 (버프 적용 시각 = 원본 동작 음수 합 180ms)
@@ -2134,7 +2208,7 @@ script HeroCombat extends Component
 				if isvalid(h.Entity) then _EffectService:PlayEffectAttached(self.V2AffectedFx, h.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
 			end
 		end
-		if id == "H30" or id == "H22" then log("[VRF] brk " .. id .. " b1=" .. tostring(self:Has(id, 1)) .. " b3=" .. tostring(self:Has(id, 3)) .. " b4=" .. tostring(self:Has(id, 4)) .. " b5=" .. tostring(self:Has(id, 5))) end
+		if id == "H30" or id == "H22" then log("[VRF] brk " .. id .. " b1=" .. tostring(self:Has(id, 1)) .. " b3=" .. tostring(self:Has(id, 3)) .. " b4=" .. tostring(self:Has(id, 4)) .. " b5=" .. tostring(self:Has(id, 5)) .. " full=" .. tostring(full)) end
 		log("[VRF] v2 buff " .. id .. " " .. tostring(sk.type1) .. "=" .. tostring(sk.v1) .. " " .. tostring(sk.type2) .. "=" .. tostring(sk.v2) .. " dur=" .. string.format("%.1f", dur))
 	end
 
@@ -2150,22 +2224,52 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method number RecastChanceOf(string id)
 		-- 재발동 확률 %: 브랜디쉬·오라 블레이드 기본 RecastChance (브랜디쉬 돌파 '연속 재발동' 55%), 슬래시 블러스트 돌파 '연쇄 베기' 25%.
+		local c = 0
 		if id == "H02" then
-			if self:Has("H02", 4) then return 55 end
-			return self.RecastChance
+			c = self.RecastChance
+			if self:Has("H02", 4) then c = 55 end
 		elseif id == "H07" then
-			return self.RecastChance
+			c = self.RecastChance
 		elseif id == "H08" then
 			-- 레이징 블로우: 낮은 확률, 돌파 2 '연속 재발동'이면 증가
-			if self:Has("H08", 2) then return self.RagingRecastChanceUp end
-			return self.RagingRecastChance
+			c = self.RagingRecastChance
+			if self:Has("H08", 2) then c = self.RagingRecastChanceUp end
+		elseif id == "H06" and self:Has("H06", 3) then
+			-- 2026-12-09 인사이징 돌파 3 '되풀이 절개'
+			c = 25
 		elseif id == "H01" and self:Has("H01", 5) then
-			return 25
+			c = 25
 		elseif id == "H21" and self:Has("H21", 5) then
 			-- 2026-12-01 브레이브 슬래시 돌파 5 '연쇄 베기'
-			return 25
+			c = 25
 		end
-		return 0
+		-- 스카링 소드 돌파 2 '예기의 반향': 지속 중 재발동 확률 +10%p (원래 재발동하는 스킬만)
+		if c > 0 and self:On("H22v2") and self:Has("H22", 2) then
+			c = c + 10
+			if self:Now() >= (self._T.h22b2Log or 0) then
+				self._T.h22b2Log = self:Now() + 2
+				log("[VRF] brk H22_B2 chance=" .. tostring(c) .. " id=" .. id)
+			end
+		end
+		return c
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnRecast(Component mgr, table r, Entity target)
+		-- 재발동 공통 처리 (재발동이 실제로 나갈 때마다, 연쇄 반동 포함): 재발동의 탄력·검의 메아리·추격 재발동.
+		local now = self:Now()
+		-- 업라이징 돌파 4 '재발동의 탄력': 재발동마다 업라이징 쿨타임 -2초
+		if self:Learned("H09") and self:Has("H09", 4) then
+			self._T.cd["H09"] = math.max(0, (self._T.cd["H09"] or 0) - 2)
+			log("[VRF] brk H09_B4 cd=" .. string.format("%.1f", self._T.cd["H09"]))
+		end
+		-- 소환검 돌파 5 '검의 메아리': 재발동마다 소환검 60% 공격 1회 (0.5초에 1번까지)
+		if self._T.summon ~= nil and self:Has("H12", 5) and now >= (self._T.echoSwordAt or 0) and mgr ~= nil and self:Alive(mgr:HeroMonster()) then
+			self._T.echoSwordAt = now + 0.5
+			self._T.summonBoost = (self._T.summonBoost or 0) - 40
+			log("[VRF] brk H12_B5 echo sword id=" .. tostring(r.id))
+			self:SwordAttack(false, true)
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2180,6 +2284,8 @@ script HeroCombat extends Component
 			casterFx = self:TagScale(self.BrandishRecastCasterFx, r.fxScale or 1)
 			hitFx = self.BrandishRecastHitFx
 		end
+		-- 인사이징 '되풀이 절개': 시전 그림이 시간표(SkillFxTable H06)라 비어 있으면 같은 원본(1121015 effect·effect0)으로
+		if r.id == "H06" and casterFx == "" then casterFx = self.IncisingRecastCasterFx end
 		if isvalid(player) then
 			for entry in string.gmatch(casterFx, "[^|]+") do
 				local ruid, sc = string.match(entry, "^([^@]+)@?(.*)$")
@@ -2213,6 +2319,51 @@ script HeroCombat extends Component
 			s.charge = s.charge + 1
 			self.SwordCharge = s.charge
 		end
+		-- 재발동 공통 처리 (재발동의 탄력·검의 메아리)
+		self:OnRecast(mgr, r, live)
+		-- 파이널 어택 돌파 6 '추격 재발동' (스킬 Lv.7): 재발동 때도 추가타 판정
+		if self:Equipped("H32") and self:Has("H32", 6) then
+			r2.after = {}
+			r2.comboGain = 0
+			local fh = self:RollFinal(r2, r.id, false)
+			if fh > 0 then
+				self:ScheduleAfter(r2, live)
+				if (r2.comboGain or 0) > 0 then self:AddCombo(r2.comboGain) end
+				log("[VRF] brk H32_B6 recast final hits=" .. tostring(fh))
+			end
+		end
+		-- 레이징 블로우 돌파 5 '연쇄 반동' (스킬 Lv.7): 재발동이 같은 확률로 다시 재발동 (최대 2번 더)
+		if r.id == "H08" and self:Has("H08", 5) and (r.chain or 0) < 2 and _UtilLogic:RandomDouble() * 100 < self:RecastChanceOf("H08") then
+			local r3 = {}
+			for k, v in pairs(r) do r3[k] = v end
+			r3.chain = (r.chain or 0) + 1
+			log("[VRF] brk H08_B5 chain=" .. tostring(r3.chain))
+			_TimerService:SetTimerOnce(function() self:PlayRecast(mgr, r3, live) end, #rec.dmg * (r.gap or 0.06) + self.RecastDelay)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ScheduleAfter(table r, Entity target)
+		-- 추가 공격(r.after) 예약: 잔상·파이널 어택·공간의 상처. 흉터(자상)·불꽃 낙인(인사이징 화상)도 맞은 몬스터마다.
+		for _, a in ipairs(r.after or {}) do
+			local info = a
+			_TimerService:SetTimerOnce(function()
+				local hitList = self:ApplyExtra(target, info.dmg, info.fx, false, r.hitSound, info.targets or r.targets or 1)
+				-- 2026-12-01 돌파 '흉터' (파이널 어택·공간의 상처): 추가타에 맞은 몬스터 자상
+				if (info.bleed or 0) > 0 then
+					for _, e in ipairs(hitList) do self:AddBleedTo(info.bleed, info.bleedSrc or r.id, e) end
+				end
+			end, info.delay)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LogH22B6(string key, string text)
+		-- 검의 함성 확인 로그 (종류별 2초에 1번).
+		if self._T.h22b6Log == nil then self._T.h22b6Log = {} end
+		if self:Now() < (self._T.h22b6Log[key] or 0) then return end
+		self._T.h22b6Log[key] = self:Now() + 2
+		log("[VRF] brk H22_B6 sword " .. text)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2320,6 +2471,9 @@ script HeroCombat extends Component
 		if r.id == "H13" and self:Has("H13", 4) then self._T.till.H13w = self:Now() + 4 end
 		if r.summonBoost ~= nil then self._T.summonBoost = r.summonBoost end
 		if r.swordCommand then self:SwordCommand() end
+		-- 2026-12-09 2차: 레이징 '분신 소환', 업라이징 '검의 분노' (공격 동작 타격 순간)
+		if r.miniSummon then self:MiniFollowOrSummon() end
+		if r.swordRage then self:SwordRage() end
 		if r.rift and self:Has("H15", 4) then self:AddMana(1) end
 		-- 발사체 스킬은 발사만 하고, 타격은 발사체가 몬스터에 닿을 때 (TickShots → ApplyStrikes)
 		if (r.shotRuid or "") ~= "" and #r.hitDmg > 0 then
@@ -2361,16 +2515,7 @@ script HeroCombat extends Component
 				log("[VRF] v2 deathfault special k=" .. tostring(k) .. " combo=" .. tostring(r.comboSpent))
 			end
 		end
-		for _, a in ipairs(r.after) do
-			local info = a
-			_TimerService:SetTimerOnce(function()
-				local hitList = self:ApplyExtra(target, info.dmg, info.fx, false, r.hitSound, info.targets or r.targets or 1)
-				-- 2026-12-01 돌파 '흉터' (파이널 어택·공간의 상처): 추가타에 맞은 몬스터 자상
-				if (info.bleed or 0) > 0 then
-					for _, e in ipairs(hitList) do self:AddBleedTo(info.bleed, info.bleedSrc or r.id, e) end
-				end
-			end, info.delay)
-		end
+		self:ScheduleAfter(r, target)
 		-- 재발동: 이번 타수가 끝난 뒤 같은 스킬 한 번 더
 		if r.recast ~= nil then
 			local info = r
@@ -2638,8 +2783,8 @@ script HeroCombat extends Component
 		if id == "H05" and self:Has(id, 2) then dur = dur * (1 + self.InrageDurBonusPct / 100) end
 		-- 에픽 어드벤쳐 돌파 4: 지속 +5초
 		if id == "H11" and self:Has(id, 4) then dur = dur + self.EpicDurUp end
-		-- 2026-12-01 스피릿 블레이드·스카링 소드 돌파 1: 지속 +50%
-		if (id == "H30" or id == "H22") and self:Has(id, 1) then dur = dur * 1.5 end
+		-- 2026-12-01 스피릿 블레이드 돌파 1: 지속 +50% (스카링 소드 '긴 예기'는 2026-12-09 '해방의 함성'으로 바뀜)
+		if id == "H30" and self:Has(id, 1) then dur = dur * 1.5 end
 		self._T.till[id] = self:Now() + dur
 		local power = self:BuffPower(id)
 		self:ApplyBuffV2(sk, dur)
@@ -2936,9 +3081,7 @@ script HeroCombat extends Component
 			local up = self:Star("H06", "StarPower")
 			if self:Has("H06", 4) then up = up + self.IncisingBurnUpPct end
 			pct = pct * self:LvMul("H06") * (1 + up / 100)
-			if self:Has("H06", 5) then
-				extra = math.min(hp * self.IncisingHpPct / 100, mgr:ActorAtk(self.Entity) * self.IncisingHpCapPct / 100)
-			end
+			-- (2026-12-09 2차: 돌파 5 옛 '업화' 현재 체력 % 추가 피해 폐지 — '흉터 파열'로 바뀜)
 		end
 		return math.max(1, math.floor((mgr:ActorAtk(self.Entity) * pct / 100 + extra) * (1 + self:AllDmgPct() / 100) * (1 + defDown / 100) + 0.5))
 	end
@@ -2996,6 +3139,8 @@ script HeroCombat extends Component
 			maxStack = def.maxStack
 			dur = def.duration
 		end
+		-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 최대 15중첩
+		if self:Now() < (self._T.bleedCapTill or 0) then maxStack = math.max(maxStack, 15) end
 		local s = self:QStat(e)
 		local coef = self.BleedPct * lvMul
 		local before = #s.bleed
@@ -3373,6 +3518,8 @@ script HeroCombat extends Component
 			maxStack = def.maxStack
 			dur = def.duration
 		end
+		-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 최대 15중첩 (끝나면 다음 부여 때 아래 while이 원래 최대로 자른다)
+		if self:Now() < (self._T.bleedCapTill or 0) then maxStack = math.max(maxStack, 15) end
 		local coef = self.BleedPct * lvMul
 		-- 새로 만든 표에서 # 길이가 바로 갱신되지 않는 경우가 있어 개수를 따로 세어 넣는다
 		local list = self._T.bleed
@@ -3474,12 +3621,27 @@ script HeroCombat extends Component
 		local comboBonus = 0
 		if self:Has("H12", 3) and self.Combo > 0 then
 			local n = self.Combo
-			if self:UseCombo(n) then comboBonus = n * self.SwordComboPct end
+			if self:KeepCombo() then
+				-- 콤보 인스팅트 돌파 5 '꺼지지 않는 투지': 소모하지 않음 (보너스 없음)
+				log("[VRF] brk H33_B5 keep combo=" .. tostring(self.Combo) .. " id=H12")
+			elseif self:UseCombo(n) then
+				comboBonus = n * self.SwordComboPct
+			end
 		end
 		local s = self._T.summon
+		-- 2026-12-09 2차: '분신 소환' 작은 검 상태면 지우고 진짜 소환검을 새로 시작
+		if s ~= nil and s.mini then
+			self:RemoveSerial("mini1")
+			self:RemoveSerial("mini2")
+			self._T.summon = nil
+			s = nil
+			log("[VRF] brk H08_B6 mini replaced by summon")
+		end
 		if s ~= nil then
 			s.left = dur
 			s.ext = 0
+			-- 2026-12-09 피드백: 다시 소환할 때 '투지의 불꽃' 보너스는 기존 값과 새 값 중 큰 쪽 유지
+			comboBonus = math.max(s.comboBonus or 0, comboBonus)
 			s.comboBonus = comboBonus
 			self.SummonLeft = s.left
 			log("[VRF] hero summon refresh dur=" .. tostring(dur) .. " comboBonus=" .. tostring(comboBonus))
@@ -3504,6 +3666,15 @@ script HeroCombat extends Component
 		if self._T.summon == nil or mgr == nil then return end
 		local player = self.Entity
 		if not isvalid(player) then return end
+		-- '분신 소환' 작은 검 상태: 작은 검 2개만 대기 그림
+		if self._T.summon.mini then
+			local msc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
+			self:RemoveSerial("mini1")
+			self:RemoveSerial("mini2")
+			self._T.serials.mini1 = _EffectService:PlayEffectAttached(self.SwordStandRUID, player, self.MiniOffset1, 0, msc, true, self:SwordFxOpts())
+			self._T.serials.mini2 = _EffectService:PlayEffectAttached(self.SwordStandRUID, player, self.MiniOffset2, 0, msc, true, self:SwordFxOpts())
+			return
+		end
 		self:RemoveSerial("sword")
 		self._T.serials.sword = _EffectService:PlayEffectAttached(self.SwordStandRUID, player, self.SwordOffset, 0, Vector3(1, 1, 1), true, self:SwordFxOpts())
 		-- 돌파 4: 작은 검 2개
@@ -3515,9 +3686,62 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void StartMiniSummon()
+		-- 레이징 블로우 돌파 6 '분신 소환': 소환검이 없을 때 작은 검 2개를 8초 (소환검과 같은 상태라 소환검을 보는 돌파도 돈다).
+		local s = { left = self.MiniSummonDur, timer = 0.6, charge = 0, auto = 2, ext = 0, count = 0, comboBonus = 0, mini = true }
+		self._T.summon = s
+		self.SummonLeft = s.left
+		self.SwordCharge = 0
+		local player = self.Entity
+		if not isvalid(player) then return end
+		local sc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
+		_EffectService:PlayEffectAttached(self.SwordSummonedRUID, player, self.MiniOffset1, 0, sc, false, self:SwordFxOpts())
+		_EffectService:PlayEffectAttached(self.SwordSummonedRUID, player, self.MiniOffset2, 0, sc, false, self:SwordFxOpts())
+		local wait = self:ClipLen(self.SwordSummonedRUID)
+		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, math.max(0.1, wait - 0.02))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MiniFollowOrSummon()
+		-- 레이징 블로우 돌파 6 '분신 소환': 소환검(작은 검 포함)이 있으면 0.3초 뒤 60%로 따라 베고, 없으면 작은 검 2개 소환 (15초에 1번).
+		if self._T.summon ~= nil then
+			_TimerService:SetTimerOnce(function()
+				local mgr = self._T.mgr
+				if self._T.summon == nil or mgr == nil or not self:Alive(mgr:HeroMonster()) then return end
+				self._T.summonBoost = (self._T.summonBoost or 0) - 40
+				log("[VRF] brk H08_B6 follow")
+				self:SwordAttack(false, true)
+			end, 0.3)
+			return
+		end
+		local now = self:Now()
+		if now < (self._T.miniCdUntil or 0) then return end
+		self._T.miniCdUntil = now + self.MiniSummonCd
+		self:StartMiniSummon()
+		log("[VRF] brk H08_B6 mini on cd=" .. tostring(self.MiniSummonCd))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SwordRage()
+		-- 레이지 업라이징 돌파 3 '검의 분노': 소환검(작은 검 포함)이 강화 공격 1회 + 소환 시간 +3초 (소환당 최대 9초).
+		local s = self._T.summon
+		if s == nil then return end
+		local add = 0
+		if s.ext < 9 then
+			add = math.min(3, 9 - s.ext)
+			s.ext = s.ext + add
+			s.left = s.left + add
+			self.SummonLeft = s.left
+		end
+		log("[VRF] brk H09_B3 sword enh ext=" .. tostring(s.ext) .. " add=" .. tostring(add) .. " mini=" .. tostring(s.mini == true))
+		self:SwordAttack(true, true)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void EndSummon()
 		-- 소환 종료: 사라지는 그림.
 		local mgr = self._T.mgr
+		local wasMini = self._T.summon ~= nil and self._T.summon.mini == true
 		self._T.summon = nil
 		self.SummonLeft = 0
 		self.SwordCharge = 0
@@ -3525,7 +3749,12 @@ script HeroCombat extends Component
 		self:RemoveSerial("mini1")
 		self:RemoveSerial("mini2")
 		local player = self.Entity
-		if isvalid(player) then
+		if isvalid(player) and wasMini then
+			local msc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
+			_EffectService:PlayEffectAttached(self.SwordDieRUID, player, self.MiniOffset1, 0, msc, false, self:SwordFxOpts())
+			_EffectService:PlayEffectAttached(self.SwordDieRUID, player, self.MiniOffset2, 0, msc, false, self:SwordFxOpts())
+			self:PlaySound(self.SwordDieSound)
+		elseif isvalid(player) then
 			_EffectService:PlayEffectAttached(self.SwordDieRUID, player, self.SwordOffset, 0, Vector3(1, 1, 1), false, self:SwordFxOpts())
 			if self:Has("H12", 4) then
 				local sc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
@@ -3534,7 +3763,7 @@ script HeroCombat extends Component
 			end
 			self:PlaySound(self.SwordDieSound)
 		end
-		log("[VRF] hero summon end")
+		log("[VRF] hero summon end mini=" .. tostring(wasMini))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -3564,6 +3793,12 @@ script HeroCombat extends Component
 		local crit = _UtilLogic:RandomDouble() * 100 < rate
 		if crit then base = base * (mgr:ActorCritDmg(self.Entity) + self:Star("H12", "StarCrit") * 2) / 100 end
 		local dmg = math.max(1, math.floor(base + 0.5))
+		-- 2026-12-09 2차: '분신 소환' 작은 검 상태는 작은 검 2개만 (각 원본 피해의 SwordMiniPct%)
+		local ss = self._T.summon
+		if ss ~= nil and ss.mini then
+			self:MiniSwordAttack(target, dmg, crit, enhanced, command, bonus)
+			return
+		end
 		local clip = self.SwordAttackRUID
 		local hitFx = self.SwordHitRUID
 		local snd = self.SwordAttackSound
@@ -3605,6 +3840,7 @@ script HeroCombat extends Component
 			if pc ~= nil then pc:ShowProcDamage(target, d1, crit) end
 			local splash = mgr:SplashTargets((sk.proc.targets or 1) - 1)
 			mgr:ApplyRolledDamage(d1)
+			self:AfterSwordHit(target, dmg)
 			for _, e in ipairs(splash) do
 				if not isvalid(e) or e.TransformComponent == nil then continue end
 				_EffectService:PlayEffect(hitFx, e, self:HitPos(e, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
@@ -3620,6 +3856,62 @@ script HeroCombat extends Component
 			end
 		end, math.min(0.45, math.max(0.15, len * 0.45)))
 		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(dmg) .. " bonus=" .. tostring(bonus) .. " mini=" .. tostring(mini))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AfterSwordHit(Entity target, integer dmg)
+		-- 소환검(작은 검 포함, 첫 검만) 적중 뒤: 스카링 소드 '검의 함성' 인사이징 화상, 파이널 어택 '검의 추격' 추가타 판정.
+		-- 스카링 소드 돌파 6 '검의 함성': 지속 중 소환검 적중이 인사이징 화상을 건다 (확률 굴림 없이, 갱신)
+		if self:On("H22v2") and self:Has("H22", 6) and self:Alive(target) then
+			self:ApplyDebuffTo("IncisingBurn", target)
+			self:LogH22B6("burn", "burn")
+		end
+		-- 파이널 어택 돌파 3 '검의 추격': 소환검 공격 뒤에도 추가타 판정 (확률 절반)
+		if self:Equipped("H32") and self:Has("H32", 3) then
+			local fr = { id = "H12", hitDmg = { dmg }, gap = 0, after = {}, targets = 1, hitSound = "", comboGain = 0 }
+			if self:RollFinal(fr, "H12", true) > 0 then
+				self:ScheduleAfter(fr, target)
+				if (fr.comboGain or 0) > 0 then self:AddCombo(fr.comboGain) end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MiniSwordAttack(Entity target, integer dmg, boolean crit, boolean enhanced, boolean command, number bonus)
+		-- '분신 소환' 작은 검 2개 공격: 첫 검 원본의 SwordMiniPct%, 둘째 검 MiniDelay1 뒤 같은 피해. 공격 그림은 미니 위치·크기.
+		local player = self.Entity
+		local clip = self.SwordAttackRUID
+		local hitFx = self.SwordHitRUID
+		local snd = self.SwordAttackSound
+		if enhanced then
+			clip = self.SwordAttack2RUID
+			hitFx = self.SwordHit2RUID
+			snd = self.SwordAttack2Sound
+		end
+		local small = math.max(1, math.floor(dmg * self.SwordMiniPct / 100 + 0.5))
+		local sc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
+		local len = self:ClipLen(clip)
+		self:RemoveSerial("mini1")
+		_EffectService:PlayEffectAttached(clip, player, self.MiniOffset1, 0, sc, false, self:SwordFxOpts())
+		_TimerService:SetTimerOnce(function()
+			if self._T.summon == nil then return end
+			self:RemoveSerial("mini2")
+			_EffectService:PlayEffectAttached(clip, player, self.MiniOffset2, 0, sc, false, self:SwordFxOpts())
+		end, self.MiniDelay1)
+		self:PlaySound(snd)
+		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, self.MiniDelay1 + math.max(0.2, len - 0.02))
+		local hitAt = math.min(0.45, math.max(0.15, len * 0.45))
+		_TimerService:SetTimerOnce(function()
+			if not self:Alive(target) then return end
+			local mgr = self._T.mgr
+			if mgr == nil then return end
+			local prevSrc = mgr:SetHitSrc(self.Entity, "H12", false)
+			local hit = self:ApplyExtra(target, small, hitFx, crit, self.SwordHitSound, 1)
+			mgr:ClearHitSrc(prevSrc)
+			if #hit > 0 then self:AfterSwordHit(target, small) end
+		end, hitAt)
+		_TimerService:SetTimerOnce(function() self:ApplyExtra(target, small, hitFx, false, "", 1) end, hitAt + self.MiniDelay1)
+		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(small) .. " bonus=" .. tostring(bonus) .. " mini2=true")
 	end
 
 	@ExecSpace("ServerOnly")
@@ -3650,8 +3942,12 @@ script HeroCombat extends Component
 		if s.timer > 0 then return end
 		local speed = self:Star("H12", "StarTempo")
 		s.timer = self.SummonPeriod / (1 + speed / 100)
-		-- 돌파 5: 공격 간격 -30%
-		if self:Has("H12", 5) then s.timer = s.timer * (1 - self.SwordSpeedCutPct / 100) end
+		-- (2026-12-09: 돌파 5 옛 '질풍의 검' 공격 간격 -30% 폐지 — '검의 메아리'로 바뀜, OnRecast)
+		-- 스카링 소드 돌파 6 '검의 함성' (2026-12-09 2차): 지속 중 소환검 공격 간격 -30%
+		if self:On("H22v2") and self:Has("H22", 6) then
+			s.timer = s.timer * 0.7
+			self:LogH22B6("gap", "gap=" .. string.format("%.2f", s.timer))
+		end
 		-- 기본은 일반 공격만, 돌파 2면 공격 3회마다 강화 공격
 		s.count = (s.count or 0) + 1
 		local enhanced = self:Has("H12", 2) and s.count % self.SwordEnhEvery == 0

@@ -1,17 +1,17 @@
 # 오르비스탑 RPG — As-built log
 
-> 최신 기준: 2026-12-08 · 상태: 현재 유효
+> 최신 기준: 2026-12-10 · 상태: 현재 유효
 > 월드 구현의 현재 상태 기록. 마일스톤이 바뀌어도 유지된다. ⚠️확인 = 조사 추정, 사용자 확인 필요. 문서 색인: `Docs/README.md`.
 
-## Current state (by system)   (2026-12-08 갱신)
+## Current state (by system)   (2026-12-10 갱신)
 | System | Built | Where (key files) | Notes / gotchas |
 |---|---|---|---|
 | 맵 | `.map` 6개, 모두 MapleTile(0) | `map/Lobby` · `OrbisTower` · `SkillTest` · `SkillLab` · `FloorLookTest` · `MapImportTest` | 월드 시작 = Lobby. SkillTest·SkillLab·FloorLookTest·MapImportTest는 테스트용(출시 전 정리 대상, 로드맵 M3) |
 | 로비·하단 메뉴 | `@Logic` + UI | `Lobby/LobbyManager`·`LobbyUILogic`·`MainNavUILogic`·`RegionSelectLogic`·`BossSelectLogic` · `ui/LobbyUI`·`MainNavUI` | 하단 탭(로비·캐릭터·성장·재화). 로비 지갑 메소·다이아·레드 다이아. 지역 선택 배수는 패키지 단계까지(`PlayerRoster.MaxMul`). 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김(`Account/UnlockRules`, `Data/UnlockTable`: 슬롯 3·각인 5·유물 8·펫 12·축복 15·큐브 20층) |
 | 판 진행 | 맵 `@Component` | `Tower/TowerRunManager` (OrbisTower) · `AutoRunLogic` · `FloorBackdrop`·`FloorGround` | 층 = 지역, 스테이지 30개(정예 5배수, 30 보스, `RunConfig.StagesPerFloor`), 별 3개 결과(`StarTimeLimit` 1200). 층 난이도 `FloorDiffList`(1년 25층 설계). 입장 에너지 5×배수, 600초당 1, 기본 최대 30(패키지 45·60, `PlayerEngrave.EnergyCap`). 디버그 판(`DebugStartFloor`/`DebugStartBoss`)은 저장·지급 없음 |
 | 5직업 파티 전투 | 직업별 컴포넌트 | `Tower/HeroCombat`·`BishopCombat`·`JobCombat`(나이트로드·보우마스터·바이퍼)·`HeroCombatLogic`·`BossMechanics` | 직업 스킬·돌파는 `Data/CharSkillPoolTable`·`SkillBreakTable`. JobCombat는 `Breaks()` 선언 표, 히어로·비숍은 스킬별 코드(`Has(id,n)`) |
-| 판 안 성장 | `@Logic` + UI | `Tower/MainPanelLogic`·`RunShopUILogic`(하단 상점)·`WorkshopUILogic`(장신구 공방)·`MysteryUILogic`·`Tarot/TarotLogic`(돌파·축복 카드)·`DealUILogic`(여신의 제안)·`MagicBookUILogic` · `AccessoryHUDLogic` | 하단 상점 롤토체스식, 장비 드롭, 장신구 공방, 돌파는 스킬 레벨 3배수마다. 덱의 `breakLv`로 Lv.3·5·7 특수 돌파 거름 |
-| 판 다양화 | TowerRunManager 안 | `Data/SurpriseMissionTable` · 보물 방·갈림길 포탈·미스터리 | 돌발 미션 25%(판당 최대 4), 보물 방 9·16 중 하나 |
+| 판 안 성장 | `@Logic` + UI | `Tower/MainPanelLogic`·`RunShopUILogic`(하단 상점)·`WorkshopUILogic`(장신구 공방)·`MysteryUILogic`·`Tarot/TarotLogic`(돌파·축복 카드)·`DealUILogic`(여신의 제안)·`MagicBookUILogic` · `AccessoryHUDLogic` | 하단 상점 롤토체스식(이자 `+n`·점 10개, 리롤 행운 막대, 황금 진열 `ShopGoldMask`/`ShopLuckPct`/`ShopGoldSeq`, `RunConfig` `Gold*`, UI 패치 `.builder-work/run_shop/gold_shop/patch_gold.cjs`; 2단계: 돼지 저금통 `ShopPiggy*`·탐욕 카드 `Greed*`/`ShopGreedPct`·황금 결과 `ShopGoldKind`(1 기본/2 삼연/3 메소 비), `RunConfig` `Piggy*`·`Greed*`·`GoldTriple*`·`GoldRain*`; 3단계: 레벨업 기다림 할인 `ShopLevelUpBaseCost`·`ShopLevelWaitStep`·`ShopLevelUpMinCost`, 도박꾼 `RequestGamble`/`DoGamble`·`MysteryBet`·`GambleSeq`·`Gamble*`(UI `.builder-work/mystery/gamble2.cjs` → `Win/Bet2`), 재물 길 각인 효과 키 `StartMeso`·`StageMeso`·`InterestMax`·`PiggyGrowUp`·`PiggyBigUp`·`GoldStageUp`·`ShopXpUp`, 행운 툴팁 `ShopGoldLuckBonus`; 마지막 다듬기: 무료 리롤 표시 `ShopFreeRerollSeq`(가격 칸 0.5초 초록 0), 오토 황금 연출 대기 `ShopAutoBuyLater`·`GoldAutoBuyDelay`·`_T.autoBuyToken`, 깨달음 배너 `@Sync BreakBothFx`="순번|아이콘", 큰 순간 배너 `_BattleHUDLogic:ShowRuleBanner`·낮은 배너 `SetBannerCompact`. 현재 규칙 요약 = `Docs/Run-Shop-Redesign.md` 2-1절), 장비 드롭, 장신구 공방, 돌파는 스킬 레벨 3배수마다. 덱의 `breakLv`로 Lv.3·5·7 특수 돌파 거름 |
+| 판 다양화 | TowerRunManager 안 | `Data/SurpriseMissionTable` · 보물 방·갈림길 포탈·미스터리 | 돌발 미션 25% + 각인 `MysteryUp`(판당 최대 4), 보물 방 9·16 중 하나 |
 | 캐릭터 (영구) | 서버 컴포넌트 + UI | `Character/PlayerRoster`(레벨·성장의 비약)·`PlayerSkillDeck`(스킬 레벨·강화 보정)·`PlayerGear`·`PlayerTalent`·`CharacterUILogic` · `ui/CharacterUI` | 탭 5개(배치·정보·레벨·스킬·장신구). 스킬 7개 고정(+고유 패시브), 최대 Lv7, 강화 = 메소 + 확률(100→30%) + 실패 보정 +10%p, 초기화 없음. 덱 저장 v4(직업별 "p" 보정). `Docs/Character-Skill-System.md` |
 | 장비·장신구·펫·유물 (영구) | 서버 컴포넌트 + UI | `Character/PlayerGear`·`PlayerPet` · `Equip/*` (뽑기·합성·잠재) · `Lobby/RelicUILogic`·`GrowthUILogic` · `Slot/*`(큐브) | 장비 = 탑 드롭(일반 1%·정예 35%·보스 100%) + 합성·잠재(큐브 F/R/B/P). 뽑기 3종 = 장신구·펫(펫 뽑기권)·유물(탑의 열쇠). 장비·캐릭터·스킬 뽑기는 폐지(코드 일부 남음, 탭 숨김). 주문서는 들어오는 즉시 장비 뽑기 경험치 |
 | 각인·심볼·은총 | 서버 컴포넌트 + UI | `Engrave/*` · `Symbol/SymbolUILogic` · `Grace/GraceUILogic` | 축복(옛 은총) 비용 20/20. 성장 탭 3번이 유물로 바뀌어 옛 심볼 창은 진입 경로 없음 |
@@ -26,6 +26,9 @@
 ## Standing issues & handoff rules   (update in place — never re-append)
 | Issue / rule | Workaround / rule | Count | First → last seen |
 |---|---|---|---|
+| 판 안 알림 `SetEnhanceMsg`가 예전 장비·스킬 탭 칸(판 안에서 늘 닫힘)으로만 가서 안 보임 | 상점 판(`ShopOn()`)이면 `SetEnhanceMsg`가 머리 위 글자(`ShowPlayerText`)로도 보낸다. 큰 순간은 `_BattleHUDLogic:ShowRuleBanner`. 판 안 알림은 스크린샷으로 확인 | 1 | 12-10 → 12-10 |
+| 원본 소리 mp3 직접 올리기가 2단계(`fileUrl`)에서 "unexpected error" | ogg로 바꿔 올린다(`Docs/UI/UI-Kit-Guide.md` "UI 소리 기준" 끝). 2단계 `fileUrl`은 쿼리 없는 경로로 됨 | 1 | 12-10 → 12-10 |
+| `DebugSetBonus`는 다음 틱 타이머에서 값을 넣어, 같은 스크립트에서 곧바로 확인하면 반영 전 값이 보임 | 다음 스크립트(또는 0.1초 이상 뒤)에서 확인하거나 `_T.debugBonus`에 직접 넣기 | 1 | 12-10 → 12-10 |
 | 테스트 플래그가 켜진 채 남음 | `TowerRunManager`의 테스트 플래그는 false 유지(M2 Phase 1-1에서 해제 확인). 새 테스트 플래그를 만들면 출시 전 끄기 | 1 | 10-14 → 10-20 |
 | UITransform의 UIScale만으로는 화면에 반영 안 됨 | Scale에도 같은 값 지정 | 1 | 10-17 → 10-17 |
 | 스크롤 목록 안 줄의 WorldPosition에 스크롤 이동량 미반영 | 정규화 스크롤 위치 × 스크롤 범위를 직접 더함 | 1 | 10-17 → 10-17 |
@@ -66,3 +69,21 @@ M1 GDD·코드·데이터·맵 구조를 조사해 위 현재 상태를 작성. 
 - 2026-12-08 성장 장비창 보유 격자: 복제형 `Equip/Grid`(ScrollLayoutGroup) 삭제 → 영역 배경 `Equip/GridArea`(growth panel_inner) + 고정 칸 `C1..C27`(9열×3줄) + 얇은 막대 `Track/Thumb`(밝은 막대·차콜 손잡이). 스크롤은 `_T.gridTop` 한 줄씩 바꾸고 `PaintGrid`가 칸 안 그림만 교체(휠=격자 위에서만, 드래그 60px=1줄, 드래그 뒤 클릭 무시). 부위·편성 칸·직업이 바뀌면 맨 위로. 앞으로 칸 많은 스크롤은 모두 이 방식(사용자 확정).
 - 2026-12-08 성장 장비창: 오른쪽 정보 글자 `Slot/Info`를 850×190·중심 y214(위쪽 정렬)로 옮겨 글자 윗선을 미리보기 칸 윗선에 맞춤. 부위 칸 선택 표시에 굵은 파랑+안쪽 흰 선 테두리 `Slot_*/SelRing`(RUID 8d3b050ece9c49abb0f588d3bcb9ff90, 9-slice 16) 추가 — 파란 등급 배경과 구분. 빌더 `.builder-work/gear_slot/align_sel.cjs`.
 - 2026-12-08 성장 장비창 정보 카드(A안, 비교 없음): `Slot/Info` 글자 끄고 `Slot/EqCard`(Name 34 굵게 → Tier·Grade 알약 칩(RUID d63a11063b824981adf16044e0b9976b, 폭은 글자 폭) → StatName 20 회색 → StatVal 46 굵게 + Pot 초록 칩). `SlotUILogic.PaintEqCard`/`SetChip`. 고른 보유 장비 비교·직업 경고 글자는 없앰(자동 장착 사용). 빌더 `.builder-work/gear_slot/eq_card.cjs`.
+- 2026-12-09 빌드 개편: 직업별 빌드 5개(`Docs/Skills/Builds/`), 돌파 210개 재편(`SkillBreakTable.Build`), 새 표 `SkillBuildTable`, 상점 빌드 가중치(`PickBuildWeighted`)·카드 모서리 빌드 아이콘·색. 비숍 가호 대상(`AddActorBuff`)·기적·회복 배율(`HealMul`), 보우마스터 추가 소환물(`TickSummons` def 일반화)·환영 자원, 나이트로드 약점 노출 호출 복구·분신 돌파 패시브화, 바이퍼 넵투누스 기본 효과·덤 주사위. 원본 이펙트 20개 업로드(`Docs/Skills/Builds/FX-Upload-Queue.md`).
+- 2026-12-09 1층 난이도: 몬스터 체력 ×4(80+40/Lv), 공격 2.5(2+0.5/Lv), 스테이지당 10마리(2무리×5), 드롭률 보정 — `Docs/Combat/Difficulty-Floor1.md`.
+### 2026-12-10 죽은 영구 효과 정리 1차 ([Docs/Plans/20261210-Dead-Effects-Cleanup.md](../Docs/Plans/20261210-Dead-Effects-Cleanup.md))
+상점 판에서 0이던 효과를 판 안 경제로 연결. `TowerRunManager`: 클리어 메소 + `Bonus("MesoPct")`×`ShopMesoPctRate`%, 리롤 무료 확률(`ShopDiscount`+펫, 상한 `ShopFreeRerollCap`), `ShopRollTier`의 `ShopEpic`, `ShopRollCard`의 `SkillKindUp`, 돌발 미션 `MysteryUp`, 돌파 상점 `ShopOpenBreak`(n장·`BreakMeso`)·`ShopFillBreakCards`·`ShopBreakReroll`(`Rerolls`)·`ShopPickBreak`(`BreakBoth`, `@Sync BreakBothSeq`), `ShopGoldResult`의 `GoldTripleUp`, `Bonus` 펫 `GoldStageUp`. `RunShopUILogic`: 돌파 상점 중 리롤 버튼(가격 0 초록은 다시 굴리기 가능할 때만, 비활성은 처음 색 + 글자 알파 0.35), 카드 효과 글자 `WrapTag`(한 줄에 안 들어가면 가운뎃점·띄어쓰기 자리에서 두 줄, 색 태그 빼고 셈). 표: Talent·TalentRoute·GraceOption·Relic·Pet·RunConfig, `AccountRules` 5줄, **2차: `SlotMilestoneTable` 17줄**(5·10·25단계 + 투구 30·망토 15를 부위 성격별 `Bonus` 키로 — 무기 `AtkPct`, 투구 `HpPct`·`ShopXpUp`·`ClearHeal`, 옷 `DefPct`·`PiggyGrowUp`·`InterestMax`, 장갑 `GoldLuck`·`GoldStageUp`·`ShopDiscount`, 망토 `MesoPct`·`StageMeso`. 경제 키는 1칸 장비 단계 기준 `_T.slotBonus`). `PlayerPet.LoadTables`는 `_T.cfg`를 먼저 채움. 저장 형식 그대로. 남은 것: 마법의 서·거래 정리(결정 필요).
+### 2026-12-10 밤샘 — 판 안 경제(모으기·쓰기·대박) 1~3단계 + 죽은 효과 2차 + 단순함 다듬기
+- 무엇이 바뀌었나(현재 규칙 요약은 `Docs/Run-Shop-Redesign.md` 2-1절, 이력은 `Docs/Plans/20261210-*.md` 6개):
+  - 1단계: 이자 보이기(메소 칩 `+n`·점 10개·"다음 +1까지 n메소" 툴팁), 황금 진열(리롤 k번째 `min(2k,30)%`, 클리어 진열 1%, 금테 등급 +1·가격 1, 행운 막대, 금테 연출·`gold_star1~5`/`gold_jackpot`/`gold_buy` 소리).
+  - 2단계: 돼지 저금통(클리어마다 3,4,5… 상한 40, 깰 때 ×2 12%·×4 3%), 탐욕 카드(보유 10당 등급×1%, 최대 50%), 황금 결과 3갈래(기본·삼연 15%·메소 비 8%), 각인 '대박' `GoldLuck`.
+  - 3단계: 각인 재물 길 9칸을 판 안 경제 키로 교체, 도박꾼 두 갈래(안전 70% 두 배 / 대박 30% 다섯 배, 상한 25, `Win/Bet2`), 레벨업 기다림 할인(−1씩 최소 2), 황금 소모품 같은 등급 보장, 툴팁 다시 띄우기.
+  - 죽은 효과 정리 1·2차: `MesoPct`·`ShopDiscount`(무료 리롤)·`ShopEpic`·`SkillKindUp`·`MysteryUp`·돌파 상점(선택지 +1·다시 굴리기·장학금·깨달음·삼연 감각) 연결, 각인 돌파·탐험 루트·계정 5줄·은총·유물·펫 표 교체, 슬롯 단계 보상 17줄(부위 성격별), 카드 글자 두 줄 나눔 `WrapTag`.
+  - 단순함 다듬기: 판 안 알림을 머리 위 글자로, 큰 순간 배너("황금 진열"·"황금 삼연"·"메소 비 +20"·"저금통 ×4 +n"·"돌파 2개"·"대박 +n", 설명 없으면 낮은 배너), 무료 리롤 = 가격 칸 0.5초 초록 0, 돌파 상점 리롤 가격 `×남은 횟수`, 행운 막대를 리롤 버튼 위에 붙임, 자연 레벨업 때도 기다림 할인 초기화(통합 테스트 이상 B), 오토 황금 연출 1.5초 대기(이상 A), 붉은 길 포탈 검은 조각 수정본 14프레임 업로드(`TowerPortal.TrialFrameRUIDs`, 보스 포탈은 원본 유지).
+  - 통합 테스트(디버그 값 없이 실제 판 22스테이지): 오류·LEA 0, 프레임 약 50. 남은 관찰: 오토는 메소를 거의 다 써서 이자·몰아 리롤이 잘 안 일어남(이상 C), 오토 돌파 상점은 화면에 안 보임(이상 D, 의도로 둠).
+- 주의점:
+  - **판 안 알림 경로**: `SetEnhanceMsg`는 상점 판이면 머리 위 글자(한 번에 하나, 같은 프레임이면 마지막 것만). 예전 장비·스킬 탭 칸으로만 보내면 안 보인다. 배너는 하나라 정예·층의 기운 배너와 겹치면 나중 것이 이김. 순번과 내용은 `BreakBothFx`처럼 **한 값으로 묶어** 동기화(따로 보내면 도착 순서가 어긋남. `GambleSeq`/`GambleGain`은 아직 따로).
+  - **ogg 소리 업로드**: mp3는 업로드 2단계 실패 → `ffmpeg -c:a vorbis -strict -2 -ac 2`로 ogg. 원본 `EnchantStar1`·`EnchantStar2`는 같은 파일이라 같은 RUID.
+  - **`patch_gold.cjs` 멱등**: `.builder-work/run_shop/gold_shop/patch_gold.cjs`는 지금 `ui/RunShopUI`와 엔티티별로 비교해 차이가 없으면 쓰지 않는다(`IDEMPOTENT 변경 없음`). 뒤 단계 패치(`simplicity/luck_bar_f4.cjs` 등)를 덮어쓰지 않게 하려는 것이니, 값을 바꿀 때는 두 스크립트를 같이 고친다. 도박꾼 창은 `.builder-work/mystery/gamble2.cjs --write`(멱등, 흰 안쪽 기준 안전 검사).
+  - **오토 구매 지연 토큰**: 황금이 터지면 오토 구매를 `GoldAutoBuyDelay` 1.5초 뒤로 미루고, `_T.autoBuyToken`을 미룰 때와 매 `ShopStageClear`마다 올린다. 타이머 때 토큰이 다르면 `skip reason=token`, 판 상태가 바뀌었거나 오토가 꺼졌으면 `skip reason=state`. 오토 관련 코드를 고칠 때 이 토큰을 우회하는 새 구매 경로를 만들지 않는다.
+  - 오늘 표 교체는 모두 Id·최대 레벨을 유지해 저장 형식 변화 없음(효과만 표에서 다시 계산).

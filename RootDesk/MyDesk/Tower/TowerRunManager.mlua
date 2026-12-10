@@ -16,9 +16,10 @@ script TowerRunManager extends Component
 	-- 몬스터 능력치 = (기본 + 레벨당 증가 × 몬스터 레벨) × 타입 배율 (MonsterTable / MonsterTypeTable)
 	property string MonsterTableName = "MonsterTable"
 	property string MonsterTypeTableName = "MonsterTypeTable"
-	property number MonsterHpBase = 20
-	property number MonsterHpPerLevel = 10
-	property number MonsterAtkBase = 5
+	-- 2026-12-09 1층 난이도 상향 (RunConfig 같은 키가 덮어씀, Docs/Combat/Difficulty-Floor1.md)
+	property number MonsterHpBase = 80
+	property number MonsterHpPerLevel = 40
+	property number MonsterAtkBase = 4
 	property number MonsterAtkPerLevel = 1
 	property number MonsterAttackInterval = 1.6
 	-- 층 / 스테이지: 층마다 한 종류 몬스터(FloorTable), 층당 10스테이지, 마지막 스테이지는 접두사 강화 몬스터
@@ -26,7 +27,8 @@ script TowerRunManager extends Component
 	property string PrefixTableName = "MonsterPrefixTable"
 	@Sync
 	property integer StagesPerFloor = 30
-	property number LastStageStatMul = 2.5
+	property number LastStageStatMul = 8
+	property number StageMulPow = 2
 	property number EliteScale = 1.5
 	property number EliteRewardMul = 3
 	property number MonsterCritDmg = 150
@@ -101,7 +103,7 @@ script TowerRunManager extends Component
 	-- 층 안 갈림길 (Docs/Stage-Route-Portal-Design.md): 스테이지마다 웨이브 수 (층당 스테이지 수는 StagesPerFloor)
 	property integer WavesPerStage = 4
 	property string PortalModelId = "towerportal"
-	property string PortalRUIDs = "normal:764d78c31de04255aefda10e0a4d1979,elite:b33aeed90361495a860ddc5c494bd45f,boss:81d5dd4353604d938fb0a8ae85e8fb4a,shop:34cf6163162741aaa58b921acd6b075e,deal:6f715a766ef84b44a5da9d4a0d3305d1,mystery:33346643ce454feab2add4c90b1f0223,trial:81d5dd4353604d938fb0a8ae85e8fb4a"
+	property string PortalRUIDs = "normal:764d78c31de04255aefda10e0a4d1979,elite:b33aeed90361495a860ddc5c494bd45f,boss:81d5dd4353604d938fb0a8ae85e8fb4a,shop:34cf6163162741aaa58b921acd6b075e,deal:6f715a766ef84b44a5da9d4a0d3305d1,mystery:33346643ce454feab2add4c90b1f0223,trial:b10dd23ec4594da7b4391a4f7e9e9aa4"
 	property string PortalLabels = "normal:일반 전투,elite:정예 전투,boss:보스,shop:마법의 서,deal:거래,mystery:물음표,trial:붉은 길"
 	-- 포탈 x 위치 (왼쪽부터), 특별 포탈 확률(%), 정비소가 반드시 나오는 전투 횟수
 	property string PortalXs = "0.8,2.2,3.6"
@@ -157,6 +159,17 @@ script TowerRunManager extends Component
 	property boolean ShopDupSkill = true
 	@Sync
 	property string ShopBreakSkill = ""
+	-- 죽은 효과 정리(Docs/Plans/20261210-Dead-Effects-Cleanup.md): 돌파 상점 다시 굴리기 가능(남은 돌파 > 진열 수) · 깨달음 두 장 모두 신호
+	@Sync
+	property boolean ShopBreakRerollable = false
+	@Sync
+	property integer BreakBothSeq = 0
+	-- 깨달음 배너용 "순번|아이콘" 한 값(순번과 아이콘이 따로 도착해 이전 아이콘이 남던 동기화 순서 문제 방지)
+	@Sync
+	property string BreakBothFx = ""
+	-- 메소 획득 %(MesoPct)를 상점 판 클리어 메소에 반영하는 비율 · 무료 리롤 확률 상한(%)
+	property number ShopMesoPctRate = 1
+	property number ShopFreeRerollCap = 50
 	@Sync
 	property integer RunShopSeq = 0
 	@Sync
@@ -165,13 +178,116 @@ script TowerRunManager extends Component
 	property integer ShopRerollCost = 2
 	@Sync
 	property integer ShopLevelUpCost = 4
+	-- 3단계: 행운 툴팁 "최대" 에 더할 각인 GoldLuck 몫
+	@Sync
+	property number ShopGoldLuckBonus = 0
+	-- 3단계 C 레벨업 기다림 할인: 기준 가격(설정 ShopLevelUpCost), 스테이지당 감소, 최소 가격
+	@Sync
+	property integer ShopLevelUpBaseCost = 4
+	property integer ShopLevelWaitStep = 1
+	property integer ShopLevelUpMinCost = 2
 	property boolean ShopEnabled = true
 	property integer ShopStartMeso = 5
 	property integer ShopStageMesoNormal = 5
 	property integer ShopStageMesoElite = 8
 	property integer ShopStageMesoBoss = 10
+	@Sync
 	property integer ShopInterestPer = 10
 	property integer ShopInterestMax = 10
+	-- ===== 황금 진열(행운 리롤) + 이자 보이기 (Docs/Plans/20261210-Save-Spend-Jackpot.md) =====
+	-- 이자 상한(기본 + 축복·층의 기운 InterestMax). 클라이언트가 다음 이자 +n 을 같은 식으로 계산한다
+	@Sync
+	property integer ShopInterestCap = 10
+	-- 5칸 "0/1" (1 = 황금 진열 금테 칸: 등급 +GoldTierUp, 가격 GoldCardCost)
+	@Sync
+	property string ShopGoldMask = "00000"
+	-- 다음 리롤의 황금 진열 확률 % (표시용, 판정은 서버)
+	@Sync
+	property number ShopLuckPct = 2
+	-- 황금 진열이 열릴 때마다 +1 (클라이언트 연출 신호)
+	@Sync
+	property integer ShopGoldSeq = 0
+	-- 0 이면 황금 진열 끔 (이자 표시는 유지)
+	property integer GoldEnabled = 1
+	-- 한 스테이지 안 k번째 리롤 확률 = Step × k (%), 상한 Max
+	@Sync
+	property number GoldRerollStep = 2
+	@Sync
+	property number GoldRerollMax = 30
+	-- 스테이지 클리어 무료 진열이 황금일 확률(%)
+	property number GoldStageChance = 1
+	@Sync
+	property integer GoldTierUp = 1
+	@Sync
+	property integer GoldCardCost = 1
+	-- 오토: 보유 메소가 BurstAt 이상이면 Keep 미만이 되거나 황금이 나올 때까지 몰아 리롤(최대 15번)
+	property integer GoldAutoBurstAt = 30
+	property integer GoldAutoKeep = 12
+	-- 통합 이상 A: 황금 진열이 터지면 오토 구매를 이 시간(초) 뒤로 미뤄 금테 5장 등장 연출이 보이게
+	property number GoldAutoBuyDelay = 1.5
+	-- 단순함 점검 F2: 무료 리롤 당첨 신호 (클라가 리롤 가격 칸을 0.5초 초록 0으로)
+	@Sync
+	property integer ShopFreeRerollSeq = 0
+	-- 2단계(Docs/Plans/20261210-Save-Spend-Jackpot-P2.md): 황금 진열 결과 3갈래 — 금테(1) / 같은 스킬 3장(2) / 메소 비(3). 확률 %·메소 비 양
+	property number GoldTripleChance = 15
+	property number GoldRainChance = 8
+	@Sync
+	property integer GoldRainMeso = 20
+	-- 마지막 황금 결과 1 금테·2 삼연·3 메소 비 (ShopGoldSeq 올리기 전에 정함, 클라 마지막 소리)
+	@Sync
+	property integer ShopGoldKind = 1
+	-- 탐욕 카드: 등급당 보유 메소 GreedMesoStep 당 파티 공격력 % / 세는 메소 상한 / 효과 상한 %
+	@Sync
+	property number GreedPer10 = 1
+	@Sync
+	property integer GreedMesoStep = 10
+	@Sync
+	property integer GreedMesoCap = 100
+	@Sync
+	property number GreedCapPct = 50
+	-- 지금 탐욕 공격력 %
+	@Sync
+	property number ShopGreedPct = 0
+	@Sync
+	property string GreedIconRUID = "19f63ae248444eab99193533aea48523"
+	-- 돼지 저금통 카드: 가격 / 카드 색 등급 / 불어나는 양(3,4,5…) / 상한 / 깰 때 배수 / 등장 스테이지
+	property integer PiggyCost = 3
+	property integer PiggyTier = 3
+	@Sync
+	property integer PiggyGrow = 3
+	@Sync
+	property integer PiggyGrowStep = 1
+	@Sync
+	property integer PiggyCap = 40
+	@Sync
+	property number PiggyMidChance = 12
+	@Sync
+	property integer PiggyMidMul = 2
+	@Sync
+	property number PiggyBigChance = 3
+	@Sync
+	property integer PiggyBigMul = 4
+	property integer PiggyFirstStage = 2
+	property integer PiggyLastStage = 24
+	@Sync
+	property string PiggyIconRUID = "95a890641a2141bfa817b7a8abd2d590"
+	-- 설치된 저금통 칸(0 = 없음) / 모인 메소 / 다음 클리어 때 불어날 양
+	@Sync
+	property integer ShopPiggySlot = 0
+	@Sync
+	property integer ShopPiggy = 0
+	@Sync
+	property integer ShopPiggyNext = 0
+	-- 깰 때마다 +1 / 그때 배수 / 그때 칸 (클라 소리·연출)
+	@Sync
+	property integer ShopPiggySeq = 0
+	-- 단순함 점검 F3: 마지막 저금통 깨기로 받은 메소(배너 "저금통 ×4 +n" 용)
+	@Sync
+	property integer ShopPiggyGain = 0
+	@Sync
+	property integer ShopPiggyMul = 1
+	@Sync
+	property integer ShopPiggyBrokeSlot = 0
 	property integer ShopLevelUpXp = 4
 	property integer ShopStageXp = 2
 	property integer ShopBreakEvery = 3
@@ -220,7 +336,8 @@ script TowerRunManager extends Component
 	property integer MissionMaxPerRun = 4
 	property number TrialMul = 1.5
 	property string ShopOdds = "100,0,0,0,0|75,25,0,0,0|55,30,15,0,0|40,33,22,5,0|25,30,30,13,2|18,25,30,20,7|12,18,28,27,15"
-	property string ShopKindWeights = "skill:50,stat:35,item:15"
+	-- 2단계: 탐욕(greed)·돼지 저금통(piggy) 추가. RunConfig 에 넣을 땐 쉼표 대신 | (ShopLoadConfig 가 바꿔 읽음)
+	property string ShopKindWeights = "skill:50,stat:35,item:15,greed:4,piggy:3"
 	-- 칸 → 스킬 카드 등급 (주력·보조 1, 기술·패시브2 2, 패시브3 3, 하이퍼 4, 궁극기 5)
 	property string ShopSlotTier = "Main:1,Sub:1,Tech:2,P2:2,P3:3,P4:4,Hyper:4,Fifth:4,Ult:5"
 	-- 능력치 카드: 효과:등급당 값:아이콘 (원본 아이템 아이콘)
@@ -270,6 +387,21 @@ script TowerRunManager extends Component
 	property string MysteryText = ""
 	@Sync
 	property integer MysterySeq = 0
+	-- 3단계 B 도박꾼 두 갈래: 건 메소, 결과(0 실패·1 안전 성공·2 대박 성공), 결과 신호
+	@Sync
+	property integer MysteryBet = 0
+	@Sync
+	property integer GambleResult = 0
+	@Sync
+	property integer GambleSeq = 0
+	-- 단순함 점검 F3: 도박 결과 메소(대박 배너 "대박 +n" 용)
+	@Sync
+	property integer GambleGain = 0
+	property number GambleSafeChance = 70
+	property number GambleBigChance = 30
+	property integer GambleBigMul = 5
+	property integer GambleBetCap = 25
+	property number GambleLuckPct = 10
 	property string DealTableName = "DealTable"
 	-- 몬스터 처치 후 다음 몬스터 등장까지 대기(초)
 	property number NextSpawnDelay = 0.3
@@ -675,7 +807,7 @@ script TowerRunManager extends Component
 	property number PetScale = 1
 	property number ReviveHpPct = 30
 	-- 4단계: 전투 스테이지 클리어 때 살아 있는 구성원 최대 체력 회복(%), 0이면 끔 (레벨업 전체 회복 대체)
-	property number StageClearHealPct = 30
+	property number StageClearHealPct = 15
 	-- 4-D: 궁극기 게이지 (RunConfig로 덮어씀). 최대 / 기본 공격 적중 1회당 / 스킬 시전 1회당
 	property number UltGaugeMax = 100
 	property number UltGaugeBasic = 4
@@ -1055,6 +1187,10 @@ script TowerRunManager extends Component
 		used[key] = true
 		self._T.wardUsed = used
 		log("[VRF] duo death ward used by " .. key)
+		-- 비숍 빌드 '기적': 헤븐즈 도어 버팀도 쓰러짐을 이겨낸 것으로 센다
+		for _, h in ipairs(self:Heroes()) do
+			if h.JobId == "Bishop" and h.Active then h:AddMiracle("ward") end
+		end
 		return true
 	end
 
@@ -1068,6 +1204,7 @@ script TowerRunManager extends Component
 	method void DebugClearBreaks()
 		-- 검증용: 이번 판에 얻은 돌파를 모두 지운다.
 		self._T.breakTaken = {}
+		self._T.buildPicks = {}
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1642,6 +1779,12 @@ script TowerRunManager extends Component
 			return math.floor(v)
 		end
 		self.MonsterHpBase = n("MonsterHpBase", self.MonsterHpBase)
+		-- 3단계 B 도박꾼
+		self.GambleSafeChance = n("GambleSafeChance", self.GambleSafeChance)
+		self.GambleBigChance = n("GambleBigChance", self.GambleBigChance)
+		self.GambleBigMul = i("GambleBigMul", self.GambleBigMul)
+		self.GambleBetCap = i("GambleBetCap", self.GambleBetCap)
+		self.GambleLuckPct = n("GambleLuckPct", self.GambleLuckPct)
 		self.SkillBookBossBase = n("SkillBookBossBase", self.SkillBookBossBase)
 		self.SkillBookBossPerFloor = n("SkillBookBossPerFloor", self.SkillBookBossPerFloor)
 		self.GoldMesoStageBase = n("GoldMesoStageBase", self.GoldMesoStageBase)
@@ -1655,6 +1798,7 @@ script TowerRunManager extends Component
 		self.StagesPerFloor = i("StagesPerFloor", self.StagesPerFloor)
 		self.EliteEvery = math.max(1, i("EliteEvery", self.EliteEvery))
 		self.LastStageStatMul = n("LastStageStatMul", self.LastStageStatMul)
+		self.StageMulPow = n("StageMulPow", self.StageMulPow)
 		self.StageLevelStep = n("StageLevelStep", self.StageLevelStep)
 		self.FloorDiffFirst = n("FloorDiffFirst", self.FloorDiffFirst)
 		self.FloorDiffDouble = n("FloorDiffDouble", self.FloorDiffDouble)
@@ -2144,7 +2288,7 @@ script TowerRunManager extends Component
 		local bt = _DataService:GetTable("SkillBreakTable")
 		if bt ~= nil then
 			for i = 1, bt:GetRowCount() do
-				local b = { id = bt:GetCell(i, "OptionId"), skill = bt:GetCell(i, "SkillId"), name = bt:GetCell(i, "Name"), desc = bt:GetCell(i, "Desc") or "", effect = bt:GetCell(i, "Effect"), value = tonumber(bt:GetCell(i, "Value")) or 0, unlockLv = math.max(1, math.floor(tonumber(bt:GetCell(i, "UnlockLv")) or 1)) }
+				local b = { id = bt:GetCell(i, "OptionId"), skill = bt:GetCell(i, "SkillId"), name = bt:GetCell(i, "Name"), desc = bt:GetCell(i, "Desc") or "", effect = bt:GetCell(i, "Effect"), value = tonumber(bt:GetCell(i, "Value")) or 0, unlockLv = math.max(1, math.floor(tonumber(bt:GetCell(i, "UnlockLv")) or 1)), build = math.floor(tonumber(bt:GetCell(i, "Build")) or 0) }
 				self._T.breakById[b.id] = b
 				local sk = self._T.skillById[b.skill]
 				if sk ~= nil then
@@ -2154,6 +2298,16 @@ script TowerRunManager extends Component
 					-- 히어로: Lv.1(장착)에서 시작, 별 강화 사이사이 돌파 최대 3개 → Lv.9
 					if sk.pool == "HeroStar" then sk.max = 9 end
 				end
+			end
+		end
+		-- 2026-12-09 빌드: 직업별 빌드 5개(이름·대표 스킬·색). 돌파 Build 열이 이 번호를 가리킨다.
+		self._T.buildInfo = {}
+		local bdt = _DataService:GetTable("SkillBuildTable")
+		if bdt ~= nil then
+			for i = 1, bdt:GetRowCount() do
+				local job = bdt:GetCell(i, "JobId") or ""
+				local no = math.floor(tonumber(bdt:GetCell(i, "Build")) or 0)
+				self._T.buildInfo[job .. ":" .. tostring(no)] = { name = bdt:GetCell(i, "Name") or "", icon = bdt:GetCell(i, "IconSkillId") or "", color = bdt:GetCell(i, "Color") or "" }
 			end
 		end
 		-- 히어로식 성장(HeroStar) 스킬은 돌파가 아직 없어도 최대 Lv.9 (비숍 1차 구현 등)
@@ -2367,6 +2521,55 @@ script TowerRunManager extends Component
 		local key = self:BreakKey(skillId)
 		if self._T.breakTaken[key] == nil then self._T.breakTaken[key] = {} end
 		self._T.breakTaken[key][self:BreakNo(breakId)] = true
+		-- 빌드 가중치: 고른 돌파의 빌드를 센다 (직업:빌드 번호)
+		local b = (self._T.breakById or {})[breakId]
+		if b ~= nil and (b.build or 0) > 0 then
+			local bk = self:BreakJob(b.skill) .. ":" .. tostring(b.build)
+			if self._T.buildPicks == nil then self._T.buildPicks = {} end
+			self._T.buildPicks[bk] = (self._T.buildPicks[bk] or 0) + 1
+			log("[VRF] build pick " .. bk .. " n=" .. tostring(self._T.buildPicks[bk]) .. " by " .. breakId)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string BreakJob(string skillId)
+		-- 돌파 스킬 Id 첫 글자로 직업을 찾는다 (H 히어로 · B 비숍 · N 나이트로드 · A 보우마스터 · V 바이퍼).
+		local c = string.sub(skillId or "", 1, 1)
+		if c == "H" then return "Hero" elseif c == "B" then return "Bishop" elseif c == "N" then return "NightLord" elseif c == "A" then return "Bowmaster" elseif c == "V" then return "Viper" end
+		return ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method table PickBuildWeighted(table pool)
+		-- 남은 돌파 중 하나를 뽑아 pool 에서 뺀다. 이미 고른 빌드의 돌파일수록 잘 나온다 (가중치 1 + 고른 수 × BuildPickWeight).
+		local picks = self._T.buildPicks or {}
+		local sum = 0
+		local ws = {}
+		for i, b in ipairs(pool) do
+			local w = 1
+			if (b.build or 0) > 0 then w = 1 + (picks[self:BreakJob(b.skill) .. ":" .. tostring(b.build)] or 0) * 1.5 end
+			ws[i] = w
+			sum = sum + w
+		end
+		local r = _UtilLogic:RandomDouble() * sum
+		for i = 1, #pool do
+			r = r - ws[i]
+			if r <= 0 then return table.remove(pool, i) end
+		end
+		return table.remove(pool, #pool)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string BuildCardTail(table b)
+		-- 돌파 카드 끝에 붙는 빌드 정보: |빌드색|빌드 대표 아이콘|빌드 이름
+		local info = (self._T.buildInfo or {})[self:BreakJob(b.skill) .. ":" .. tostring(b.build or 0)]
+		if info == nil then return "|||" end
+		local icon = ((self._T.shopSkillView or {})[info.icon] or {}).icon or ""
+		if icon == "" then
+			local sk = (self._T.skillById or {})[info.icon]
+			if sk ~= nil then icon = sk.icon or "" end
+		end
+		return "|" .. info.color .. "|" .. icon .. "|" .. info.name
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2438,6 +2641,8 @@ script TowerRunManager extends Component
 		-- 펫 P-C: 회피율(디노 걸)·판 안 메소 획득(눈냥냥)은 파티 공용 Bonus 경로로
 		if effType == "Evade" then total = total + self:PetEffect("Evade") end
 		if effType == "MesoPct" then total = total + self:PetEffect("MesoGainPct") end
+		-- 죽은 효과 정리: 마족 메투스(GoldStageUp) = 스테이지 클리어 진열 황금 확률
+		if effType == "GoldStageUp" then total = total + self:PetEffect("GoldStageUp") end
 		-- 층의 기운(판 규칙)
 		total = total + self:RuleVal(effType)
 		-- 테스트: DebugSetBonus 값 (판 시작에도 지우지 않음)
@@ -2646,7 +2851,7 @@ script TowerRunManager extends Component
 		for slot = 1, 3 do
 			local key = tostring(slot)
 			local id = ""
-			if #pool > 0 then id = table.remove(pool, _UtilLogic:RandomIntegerRange(1, #pool)).id end
+			if #pool > 0 then id = self:PickBuildWeighted(pool).id end
 			self.ChoiceIds[key] = id
 			self.ChoiceOpts[key] = "option"
 		end
@@ -3327,6 +3532,53 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void AddActorBuff(Entity actor, string tag, string key, number value, number duration)
+		-- 구성원 1명에게만 거는 시간제 버프 (비숍 가호 대상 등). 같은 tag는 새로 고침. GoddessBonus(actor, key)로 합산된다.
+		if not isvalid(actor) then return end
+		local slot = self:ActorSlotNo(actor)
+		local all = self._T.actorBuffs or {}
+		local list = all[slot] or {}
+		for i = #list, 1, -1 do
+			if list[i].tag == tag then table.remove(list, i) end
+		end
+		table.insert(list, { tag = tag, key = key, value = value, t = duration })
+		all[slot] = list
+		self._T.actorBuffs = all
+		self:RecalcStats()
+		log("[VRF] actor buff slot=" .. tostring(slot) .. " key=" .. key .. " v=" .. tostring(value) .. " t=" .. tostring(duration))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorBuffSum(integer slot, string key)
+		-- 구성원 1명 시간제 버프 합계 (편성 칸 번호 기준).
+		local list = (self._T.actorBuffs or {})[slot]
+		if list == nil then return 0 end
+		local total = 0
+		for _, b in ipairs(list) do
+			if b.key == key then total = total + b.value end
+		end
+		return total
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickActorBuffs(number delta)
+		-- 구성원 1명 시간제 버프 시간 감소 (0이면 제거).
+		local all = self._T.actorBuffs
+		if all == nil then return end
+		local changed = false
+		for _, list in pairs(all) do
+			for i = #list, 1, -1 do
+				list[i].t = list[i].t - delta
+				if list[i].t <= 0 then
+					table.remove(list, i)
+					changed = true
+				end
+			end
+		end
+		if changed then self:RecalcStats() end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void HealPlayer(number amount)
 		-- 회복 (돌파 '생명력'·'회복 강화' 반영) + 회복 숫자 표시.
 		local potHeal = 0
@@ -3385,6 +3637,7 @@ script TowerRunManager extends Component
 			end
 		end
 		if changed then self:RecalcStats() end
+		self:TickActorBuffs(delta)
 		if (self._T.stunBurst or 0) > 0 and not self:IsStunned() then
 			local burst = self._T.stunBurst
 			self._T.stunBurst = 0
@@ -4310,9 +4563,11 @@ script TowerRunManager extends Component
 		self._T.runBonus = {}
 		-- 4-F: 돌파는 칸 키("직업.칸") + 번호로 저장 (BeginRun의 RegisterSlots가 칸 키를 채운다)
 		self._T.breakTaken = {}
+		self._T.buildPicks = {}
 		self._T.slotKeyOf = {}
 		self._T.starCount = {}
 		self._T.buffs = {}
+		self._T.actorBuffs = {}
 		self._T.v2vuln = {}
 		self._T.cd = {}
 		self:ClearBurn()
@@ -4389,6 +4644,8 @@ script TowerRunManager extends Component
 		self._T.rule = { id = id, eff = eff }
 		self.FloorRule = id .. "|" .. (t:GetCell(r, "IconRUID") or "") .. "|" .. name .. "|" .. desc
 		log("[VRF] floor rule " .. id .. " " .. name)
+		-- 층의 기운 '탐욕'(InterestMax) 등: 하단 상점 이자 상한 표시 갱신
+		if self:ShopOn() then self:ShopUpdateInterestCap() end
 	end
 
 	method number RuleVal(string key)
@@ -4431,7 +4688,10 @@ script TowerRunManager extends Component
 		if forced == "" then
 			if (self._T.missionCount or 0) >= self.MissionMaxPerRun then return end
 			if self.Stage - (self._T.missionLastStage or -9) <= 1 then return end
-			if _UtilLogic:RandomDouble() * 100 >= self.MissionChance then return end
+			-- 죽은 효과 정리 A4: 각인 호기심·모험심(MysteryUp) = 돌발 미션 확률 +%p
+			local mUp = self:Bonus("MysteryUp")
+			if mUp ~= 0 then log("[VRF] mission chance base=" .. tostring(self.MissionChance) .. " up=" .. tostring(mUp)) end
+			if _UtilLogic:RandomDouble() * 100 >= self.MissionChance + mUp then return end
 		end
 		self:StartMission(forced)
 	end
@@ -4839,6 +5099,7 @@ script TowerRunManager extends Component
 		self:RecalcStats()
 		self:SetEnhanceMsg((t:GetCell(row, "Name") or id) .. "!")
 		self.RunShopSeq = self.RunShopSeq + 1
+		if self:ShopOn() then self:ShopUpdateInterestCap() end
 		log("[VRF] bless pick " .. id .. " atk=" .. tostring(self:Bonus("AtkPct")) .. " crit=" .. tostring(self:Bonus("Crit")) .. " hpPct=" .. tostring(self:Bonus("HpPct")) .. " reroll=" .. tostring(self.ShopRerollCost))
 		-- 물음표(상인·우물)에서 온 축복이면 길 고르기로, 아니면 전투 시작
 		if self._T.blessFromMystery then
@@ -5187,10 +5448,7 @@ script TowerRunManager extends Component
 
 		local mul = self._T.typeMul[info.type] or { hp = 1, atk = 1, evade = 0 }
 		local statLv = self:StageMonsterLevel()
-		local stageMul = 1
-		if self.StagesPerFloor > 1 then
-			stageMul = 1 + (self.LastStageStatMul - 1) * (self.Stage - 1) / (self.StagesPerFloor - 1)
-		end
+		local stageMul = self:StageStatMul()
 		local floorMul = self:FloorDiffMul()
 		local atk = (self.MonsterAtkBase + self.MonsterAtkPerLevel * statLv) * mul.atk * stageMul * floorMul
 		local evade = mul.evade
@@ -6467,6 +6725,27 @@ script TowerRunManager extends Component
 			cmul = cmul * (1 + self:SkillValue("PartyDmg") / 100) * self:VulnMul(self._T.cmTarget or self._T.monster)
 			if cmul ~= 1 then damage = math.max(1, math.floor(damage * cmul + 0.5)) end
 		end
+		-- 난이도 측정용: 타격 출처(스킬 id, 기본 공격 = basic)별 피해 합계·횟수·그때 공격력 (메이커 스크립트로 읽어 비율 확인)
+		if damage > 0 then
+			local src = self._T.hitSrc
+			local key = (src ~= nil and src.skill ~= nil and src.skill ~= "") and src.skill or "basic"
+			if src ~= nil and src.dot then key = key .. "_dot" end
+			local job = "?"
+			if src ~= nil and isvalid(src.actor) then
+				local h = self:HeroOf(src.actor)
+				if h ~= nil then job = h.JobId end
+			end
+			key = job .. ":" .. key
+			self._T.vrfDmg = self._T.vrfDmg or {}
+			local rec = self._T.vrfDmg[key]
+			if rec == nil then
+				rec = { n = 0, sum = 0, atk = 0 }
+				self._T.vrfDmg[key] = rec
+			end
+			rec.n = rec.n + 1
+			rec.sum = rec.sum + damage
+			if rec.n == 1 and src ~= nil and isvalid(src.actor) then rec.atk = self:ActorAtk(src.actor) end
+		end
 		local chance = self:Bonus("FinalDouble")
 		if damage > 0 and chance > 0 and _UtilLogic:RandomDouble() * 100 < chance then
 			log("[VRF] talent final double dmg=" .. tostring(damage * 2))
@@ -7211,11 +7490,17 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method number StageStatMul()
+		-- 층 안 스테이지 능력치 배율: 1(스테이지 1) → LastStageStatMul(마지막), 진행도^StageMulPow 곡선 (2026-12-09: 앞은 완만, 뒤는 가파르게).
+		if self.StagesPerFloor <= 1 then return 1 end
+		local t = math.max(0, math.min(1, (self.Stage - 1) / (self.StagesPerFloor - 1)))
+		return 1 + (self.LastStageStatMul - 1) * (t ^ self.StageMulPow)
+	end
+
 	method number MonsterBaseHp(table info)
 		-- 지금 층·스테이지의 일반 몬스터 체력 (등급 배율 전).
 		local mul = self._T.typeMul[info.type] or { hp = 1 }
-		local stageMul = 1
-		if self.StagesPerFloor > 1 then stageMul = 1 + (self.LastStageStatMul - 1) * (self.Stage - 1) / (self.StagesPerFloor - 1) end
+		local stageMul = self:StageStatMul()
 		local trialMul = 1
 		if self.TrialStage then trialMul = self.TrialMul end
 		return math.max(1, math.floor((self.MonsterHpBase + self.MonsterHpPerLevel * self:StageMonsterLevel()) * mul.hp * stageMul * trialMul * self:FloorDiffMul() + 0.5))
@@ -7302,14 +7587,23 @@ script TowerRunManager extends Component
 		local list = { "chest", "gamble", "altar", "fountain", "merchant", "pact", "well", "mimic" }
 		local id = list[_UtilLogic:RandomIntegerRange(1, #list)]
 		if id == self._T.lastMystery then id = list[_UtilLogic:RandomIntegerRange(1, #list)] end
+		-- 테스트(DebugOpenMystery): 사건 고정 (평소 흐름에서는 nil)
+		if self._T.debugMysteryId ~= nil and self._T.debugMysteryId ~= "" then id = self._T.debugMysteryId end
 		self._T.lastMystery = id
+		self.MysteryBet = 0
 		local text = ""
 		if id == "chest" then
 			text = "보물 상자\n낡은 상자가 놓여 있다.\n+meso:메소\n+feather:또는 여신의 깃털"
 		elseif id == "gamble" then
+			-- 3단계 B: 보유 절반(상점 판은 상한 GambleBetCap)을 걸고 안전(두 배)·대박(다섯 배) 중 고른다
 			local bet = math.floor(self.Meso / 2)
+			if self:ShopOn() then bet = math.min(bet, self.GambleBetCap) end
+			bet = math.max(0, bet)
 			self._T.mysteryBet = bet
-			text = "도박꾼\n\"가진 메소의 절반을 걸어 보시겠소?\"\n~dice:50% 확률로 두 배\n-meso:" .. tostring(bet) .. " 메소 걸기"
+			self.MysteryBet = bet
+			local pSafe = self:GambleChance(1)
+			local pBig = self:GambleChance(2)
+			text = "도박꾼\n\"어느 쪽에 거시겠소?\"\n~dice:" .. self:ShopNumText(pSafe) .. "% 두 배\n~pouch:" .. self:ShopNumText(pBig) .. "% " .. self:GambleMulWord() .. " 배\n-meso:" .. tostring(bet) .. " 메소 걸기"
 		elseif id == "altar" then
 			text = "저주받은 제단\n검은 가시가 피를 원한다.\n+card:돌파 1번 고르기\n-maxhp:최대 체력 -10%"
 		elseif id == "fountain" then
@@ -7360,6 +7654,88 @@ script TowerRunManager extends Component
 		self._T.blessFromMystery = true
 		self:PickBless(1)
 		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method number GambleChance(integer kind)
+		-- 3단계 B: 성공 확률 % (1 안전 / 2 대박). 각인 '행운아'(MysteryLuck) 면 +GambleLuckPct.
+		local add = 0
+		if self:Bonus("MysteryLuck") > 0 then add = self.GambleLuckPct end
+		local base = self.GambleSafeChance
+		if kind == 2 then base = self.GambleBigChance end
+		return math.max(0, math.min(100, base + add))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string GambleMulWord()
+		-- 대박 배수를 글자로 (5 → 다섯). 표에 없는 값은 숫자.
+		local words = { "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열" }
+		return words[self.GambleBigMul] or tostring(self.GambleBigMul)
+	end
+
+	@ExecSpace("Server")
+	method void RequestGamble(integer kind)
+		-- 3단계 B 도박꾼: 1 = 안전(두 배), 2 = 대박(GambleBigMul 배).
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:DoGamble(kind)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoGamble(integer kind)
+		-- 3단계 B: 건 메소 b 로 굴림. 안전 성공 +b, 대박 성공 +(배수−1)b, 실패 −b. 그다음 갈림길.
+		if self.RunState ~= "MYSTERY" or self.MysteryId ~= "gamble" then return end
+		if kind ~= 2 then kind = 1 end
+		local bet = math.max(0, math.min(self._T.mysteryBet or self.MysteryBet, self.Meso))
+		local p = self:GambleChance(kind)
+		local mul = 2
+		if kind == 2 then
+			mul = math.max(1, self.GambleBigMul)
+		end
+		local win = false
+		local gain = 0
+		if bet > 0 then
+			win = _UtilLogic:RandomDouble() * 100 < p
+			if win then
+				gain = bet * (mul - 1)
+				self.Meso = self.Meso + gain
+				self.RunMeso = self.RunMeso + gain
+			else
+				gain = -bet
+				self.Meso = self.Meso - bet
+			end
+			self.MesoProcSeq = self.MesoProcSeq + 1
+		end
+		if bet <= 0 then
+			self:SetEnhanceMsg("그냥 지나쳤다")
+		elseif win and kind == 2 then
+			self:SetEnhanceMsg("대박! 메소 +" .. tostring(gain))
+		elseif win then
+			self:SetEnhanceMsg("도박 성공! 메소 +" .. tostring(gain))
+		else
+			self:SetEnhanceMsg("도박 실패... 메소 -" .. tostring(bet))
+		end
+		local res = 0
+		if win then res = kind end
+		self.GambleResult = res
+		self.GambleGain = math.max(0, gain)
+		if bet > 0 then self.GambleSeq = self.GambleSeq + 1 end
+		log("[VRF] gamble kind=" .. tostring(kind) .. " bet=" .. tostring(bet) .. " p=" .. self:ShopNumText(p) .. " win=" .. tostring(win) .. " gain=" .. tostring(gain) .. " meso=" .. tostring(self.Meso))
+		self.MysteryId = ""
+		self.MysteryBet = 0
+		if self:ShopOn() then self:ShopGreedUpdate() end
+		self:OfferRoute()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugOpenMystery(string id)
+		-- 테스트 전용: 지금 판에서 물음표 사건 id 를 바로 연다 (평소 흐름에서는 부르지 않음).
+		_TimerService:SetTimerOnce(function()
+			self._T.lastMystery = ""
+			self._T.debugMysteryId = id
+			self:OpenMystery()
+			self._T.debugMysteryId = nil
+		end, 0)
 	end
 
 	@ExecSpace("Server")
@@ -7414,17 +7790,10 @@ script TowerRunManager extends Component
 				self:SetEnhanceMsg("보물 상자: 여신의 깃털 +" .. tostring(n))
 			end
 		elseif id == "gamble" then
-			local bet = math.min(self._T.mysteryBet or 0, self.Meso)
-			local winRate = 0.5
-			if lucky then winRate = 0.75 end
-			if _UtilLogic:RandomDouble() < winRate then
-				self.Meso = self.Meso + bet
-				self.RunMeso = self.RunMeso + bet
-				self:SetEnhanceMsg("도박 성공! 메소 +" .. tostring(bet))
-			else
-				self.Meso = self.Meso - bet
-				self:SetEnhanceMsg("도박 실패... 메소 -" .. tostring(bet))
-			end
+			-- 3단계 B: 옛 경로(받기) = 안전 내기. DoGamble 이 결과·갈림길까지 처리한다
+			self.MysteryId = "gamble"
+			self:DoGamble(1)
+			return
 		elseif id == "altar" then
 			self._T.runBonus = self._T.runBonus or {}
 			self._T.runBonus["HpPct"] = (self._T.runBonus["HpPct"] or 0) - 10
@@ -8747,6 +9116,19 @@ script TowerRunManager extends Component
 		self.EnhanceMsg = msg
 		self.EnhanceSeq = self.EnhanceSeq + 1
 		log("[VRF] enhance: " .. msg)
+		-- 단순함 점검 F1: 판 안(상점 판) 알림은 닫힌 장비·스킬 탭 대신 캐릭터 머리 위 글자로 보인다
+		if self:ShopOn() then
+			self:ShowPlayerText(msg)
+			log("[VRF] head msg " .. msg)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetEnhanceMsgQuiet(string msg)
+		-- 머리 위 글자 없이 메시지 값만 갱신 (덜 중요한 알림용, 2차 수정 C).
+		self.EnhanceMsg = msg
+		self.EnhanceSeq = self.EnhanceSeq + 1
+		log("[VRF] head msg quiet " .. msg)
 	end
 
 	@ExecSpace("Server")
@@ -8917,6 +9299,8 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void OnUpdate(number delta)
+		-- 탐욕 카드: 상점 밖 메소 변화(물음표·보물 방 등)도 반영 (2단계)
+		if (self._T.greedPer or 0) > 0 and self.Meso ~= self._T.greedMesoSeen then self:ShopGreedUpdate() end
         if not self.ResultAccountSaved and self._T.accountSettlement ~= nil then
             self._T.accountRetry = (self._T.accountRetry or 0) - delta
             if self._T.accountRetry <= 0 then self:RetryAccountSettlement() end
@@ -9274,7 +9658,7 @@ script TowerRunManager extends Component
 			if e.type == effect and (e.target == 0 or e.target == index) then total = total + e.value end
 		end
 		-- 3단계 상점: 능력치 카드로 이 구성원에게 붙은 값
-		if index > 0 then total = total + self:ShopStatBonus(index, effect) end
+		if index > 0 then total = total + self:ShopStatBonus(index, effect) + self:ActorBuffSum(index, effect) end
 		-- 장신구 효과도 같은 경로로 합산 (낀 구성원만, 메소는 파티 전체)
 		return total + self:AccessoryBonus(actor, effect)
 	end
@@ -10184,14 +10568,50 @@ script TowerRunManager extends Component
 			elseif k == "ShopInterestPer" and num ~= nil then self.ShopInterestPer = math.max(1, math.floor(num))
 			elseif k == "ShopInterestMax" and num ~= nil then self.ShopInterestMax = math.floor(num)
 			elseif k == "ShopRerollCost" and num ~= nil then self.ShopRerollCost = math.floor(num)
-			elseif k == "ShopLevelUpCost" and num ~= nil then self.ShopLevelUpCost = math.floor(num)
+			elseif k == "ShopLevelUpCost" and num ~= nil then
+				-- 3단계 C: 이 값은 기준 가격(기다림 할인 전)
+				self.ShopLevelUpBaseCost = math.floor(num)
+				self.ShopLevelUpCost = math.floor(num)
+			elseif k == "ShopLevelWaitStep" and num ~= nil then self.ShopLevelWaitStep = math.max(0, math.floor(num))
+			elseif k == "ShopLevelUpMinCost" and num ~= nil then self.ShopLevelUpMinCost = math.max(0, math.floor(num))
 			elseif k == "ShopLevelUpXp" and num ~= nil then self.ShopLevelUpXp = math.floor(num)
 			elseif k == "ShopStageXp" and num ~= nil then self.ShopStageXp = math.floor(num)
 			elseif k == "ShopBreakEvery" and num ~= nil then self.ShopBreakEvery = math.max(1, math.floor(num))
+			elseif k == "ShopMesoPctRate" and num ~= nil then self.ShopMesoPctRate = math.max(0, num)
+			elseif k == "ShopFreeRerollCap" and num ~= nil then self.ShopFreeRerollCap = math.max(0, math.min(100, num))
 			elseif k == "ShopItemBuffSec" and num ~= nil then self.ShopItemBuffSec = math.floor(num)
 			elseif k == "ShopXpTable" and v ~= "" then self.ShopXpTable = v
 			elseif k == "ShopOdds" and v ~= "" then self.ShopOdds = v
-			elseif k == "ShopKindWeights" and v ~= "" then self.ShopKindWeights = v
+			elseif k == "ShopKindWeights" and v ~= "" then self.ShopKindWeights = (string.gsub(v, "|", ","))
+			elseif k == "GoldEnabled" and num ~= nil then self.GoldEnabled = math.floor(num)
+			elseif k == "GoldRerollStep" and num ~= nil then self.GoldRerollStep = num
+			elseif k == "GoldRerollMax" and num ~= nil then self.GoldRerollMax = num
+			elseif k == "GoldStageChance" and num ~= nil then self.GoldStageChance = num
+			elseif k == "GoldTierUp" and num ~= nil then self.GoldTierUp = math.max(0, math.floor(num))
+			elseif k == "GoldCardCost" and num ~= nil then self.GoldCardCost = math.max(0, math.floor(num))
+			elseif k == "GoldAutoBurstAt" and num ~= nil then self.GoldAutoBurstAt = math.floor(num)
+			elseif k == "GoldAutoKeep" and num ~= nil then self.GoldAutoKeep = math.floor(num)
+			elseif k == "GoldAutoBuyDelay" and num ~= nil then self.GoldAutoBuyDelay = math.max(0, num)
+			elseif k == "GoldTripleChance" and num ~= nil then self.GoldTripleChance = num
+			elseif k == "GoldRainChance" and num ~= nil then self.GoldRainChance = num
+			elseif k == "GoldRainMeso" and num ~= nil then self.GoldRainMeso = math.floor(num)
+			elseif k == "GreedPer10" and num ~= nil then self.GreedPer10 = num
+			elseif k == "GreedMesoStep" and num ~= nil then self.GreedMesoStep = math.max(1, math.floor(num))
+			elseif k == "GreedMesoCap" and num ~= nil then self.GreedMesoCap = math.floor(num)
+			elseif k == "GreedCapPct" and num ~= nil then self.GreedCapPct = num
+			elseif k == "PiggyCost" and num ~= nil then self.PiggyCost = math.max(0, math.floor(num))
+			elseif k == "PiggyTier" and num ~= nil then self.PiggyTier = math.max(1, math.min(5, math.floor(num)))
+			elseif k == "PiggyGrow" and num ~= nil then self.PiggyGrow = math.floor(num)
+			elseif k == "PiggyGrowStep" and num ~= nil then self.PiggyGrowStep = math.floor(num)
+			elseif k == "PiggyCap" and num ~= nil then self.PiggyCap = math.floor(num)
+			elseif k == "PiggyMidChance" and num ~= nil then self.PiggyMidChance = num
+			elseif k == "PiggyMidMul" and num ~= nil then self.PiggyMidMul = math.floor(num)
+			elseif k == "PiggyBigChance" and num ~= nil then self.PiggyBigChance = num
+			elseif k == "PiggyBigMul" and num ~= nil then self.PiggyBigMul = math.floor(num)
+			elseif k == "PiggyFirstStage" and num ~= nil then self.PiggyFirstStage = math.floor(num)
+			elseif k == "PiggyLastStage" and num ~= nil then self.PiggyLastStage = math.floor(num)
+			elseif k == "PiggyIconRUID" and v ~= "" then self.PiggyIconRUID = v
+			elseif k == "GreedIconRUID" and v ~= "" then self.GreedIconRUID = v
 			end
 		end
 		self._T.shopXpList = {}
@@ -10236,7 +10656,7 @@ script TowerRunManager extends Component
 				end
 			end
 		end
-		log("[VRF] shop config levels=" .. tostring(#self._T.shopOdds) .. " xp=" .. self.ShopXpTable .. " stats=" .. tostring(#self._T.shopStats) .. " items=" .. tostring(#self._T.shopItems))
+		log("[VRF] shop config levels=" .. tostring(#self._T.shopOdds) .. " xp=" .. self.ShopXpTable .. " stats=" .. tostring(#self._T.shopStats) .. " items=" .. tostring(#self._T.shopItems) .. " gold=" .. tostring(self.GoldEnabled) .. " step=" .. tostring(self.GoldRerollStep) .. " max=" .. tostring(self.GoldRerollMax) .. " stage=" .. tostring(self.GoldStageChance))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10278,12 +10698,31 @@ script TowerRunManager extends Component
 		self.ShopXp = 0
 		self.ShopLocked = false
 		self.ShopLockMask = "00000"
+		self.ShopGoldMask = "00000"
+		self._T.rerollsThisStage = 0
+		self.ShopLuckPct = self.GoldEnabled > 0 and math.min(self.GoldRerollStep, self.GoldRerollMax) or 0
 		self.ShopBreakSkill = ""
+		self.ShopBreakRerollable = false
 		for k = 1, 5 do self.ShopCards[tostring(k)] = "" end
 		for id, _ in pairs(self._T.shopOwnedKeys or {}) do self.ShopOwned[id] = 0 end
 		self._T.shopOwnedKeys = {}
 		self._T.shopStat = {}
 		self._T.shopSaved = nil
+		self._T.shopSavedGold = nil
+		-- 2단계: 저금통·탐욕·황금 결과 (runBonus 는 판 시작에 이미 비워짐)
+		self.ShopPiggySlot = 0
+		self.ShopPiggy = 0
+		self.ShopPiggyNext = 0
+		self._T.piggyGrows = 0
+		self._T.greedPer = 0
+		self._T.greedApplied = 0
+		self._T.greedMesoSeen = nil
+		self.ShopGreedPct = 0
+		self.ShopGoldKind = 1
+		-- 3단계 C: 레벨업 기다림 초기화
+		self._T.levelWait = 0
+		self._T.leveledThisStage = false
+		self:ShopUpdateLevelCost()
 		self._T.shopRun = (self._T.shopRun or 0) + 1
 		self:ShopUpdateXpNext()
 		self.RunShopSeq = self.RunShopSeq + 1
@@ -10308,10 +10747,26 @@ script TowerRunManager extends Component
 		end
 		self.ShopActive = true
 		-- 판 안 메소는 작은 정수 단위: 시작 메소 + 각인 '선행 학습' 1회당 2
-		self.Meso = self.ShopStartMeso + math.max(0, math.floor((self:Bonus("StartLevel") + self:PetEffect("StartBreak")) * 2 + 0.5))
+		-- 3단계 A1: 각인 '시작 자금'·루트 5점(StartMeso) 을 판 시작 메소에 더한다
+		self.Meso = self.ShopStartMeso + math.max(0, math.floor((self:Bonus("StartLevel") + self:PetEffect("StartBreak")) * 2 + 0.5)) + math.max(0, math.floor(self:Bonus("StartMeso") + 0.5))
 		self:RecalcStats()
-		self:ShopRoll(true)
+		self.ShopGoldMask = "00000"
+		self._T.rerollsThisStage = 0
+		self.ShopLuckPct = self:ShopLuckFor(1)
+		self:ShopUpdateInterestCap()
+		self._T.levelWait = 0
+		self._T.leveledThisStage = false
+		self:ShopUpdateLevelCost()
+		self:ShopRoll(true, false)
 		log("[VRF] shop begin run meso=" .. tostring(self.Meso) .. " unlearned=" .. table.concat(cleared, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopUpdateLevelCost()
+		-- 3단계 C: 레벨업 가격 = max(min(기준, 최소), 기준 − 단계 × 기다린 스테이지 수).
+		local base = self.ShopLevelUpBaseCost
+		local c = math.max(math.min(base, self.ShopLevelUpMinCost), base - self.ShopLevelWaitStep * (self._T.levelWait or 0))
+		if self.ShopLevelUpCost ~= c then self.ShopLevelUpCost = c end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10332,9 +10787,13 @@ script TowerRunManager extends Component
 			self.ShopXp = self.ShopXp - self.ShopXpNext
 			self.ShopLevel = self.ShopLevel + 1
 			self:ShopUpdateXpNext()
+			-- 통합 이상 B(오케스트레이터 결정): 클리어 경험치로 저절로 올라도 기다림 셈 0 → 가격 기준가로
+			self._T.levelWait = 0
+			self._T.leveledThisStage = true
 			self:SetEnhanceMsg("상점 레벨 " .. tostring(self.ShopLevel))
-			log("[VRF] shop level up lv=" .. tostring(self.ShopLevel))
+			log("[VRF] shop level up lv=" .. tostring(self.ShopLevel) .. " wait=0")
 		end
+		self:ShopUpdateLevelCost()
 		if self.ShopXpNext <= 0 then self.ShopXp = 0 end
 		self.RunShopSeq = self.RunShopSeq + 1
 	end
@@ -10343,13 +10802,33 @@ script TowerRunManager extends Component
 	method integer ShopRollTier()
 		-- 지금 상점 레벨의 확률표로 등급 1~5.
 		local odds = self._T.shopOdds or {}
-		local row = odds[math.min(#odds, math.max(1, self.ShopLevel))] or { 100 }
+		local row0 = odds[math.min(#odds, math.max(1, self.ShopLevel))] or { 100 }
+		local row = {}
+		for i, w in ipairs(row0) do row[i] = w end
+		-- 죽은 효과 정리 A3: 높은 등급 확률(ShopEpic) %p를 1등급에서 빼서 2~5등급에 지금 비율대로 (모두 0이면 2등급에)
+		local epic = self:Bonus("ShopEpic")
+		if epic > 0 and (row[1] or 0) > 0 then
+			local mv = math.min(row[1], epic)
+			local rest = 0
+			for t = 2, 5 do rest = rest + (row[t] or 0) end
+			row[1] = row[1] - mv
+			if rest > 0 then
+				for t = 2, 5 do
+					if (row[t] or 0) > 0 then row[t] = row[t] + mv * row[t] / rest end
+				end
+			else
+				row[2] = (row[2] or 0) + mv
+			end
+		end
 		local sum = 0
 		for _, w in ipairs(row) do sum = sum + w end
 		local r = _UtilLogic:RandomDouble() * math.max(1, sum)
 		for t, w in ipairs(row) do
 			r = r - w
-			if r <= 0 and w > 0 then return t end
+			if r <= 0 and w > 0 then
+				if epic > 0 and t > 1 then log("[VRF] shop roll tier=" .. tostring(t) .. " epic=" .. tostring(epic)) end
+				return t
+			end
 		end
 		return 1
 	end
@@ -10387,18 +10866,66 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method string ShopRollCard()
 		-- 카드 1장: 등급을 먼저 정하고 종류(스킬·능력치·소비)를 가중치로. 그 등급 스킬이 없으면 능력치로.
+		-- 황금 진열 굴림(_T.goldRoll)이면 등급 +GoldTierUp (최대 5)
 		local tier = self:ShopRollTier()
+		if self._T.goldRoll == true then tier = math.min(5, tier + self.GoldTierUp) end
 		local kinds = self._T.shopKinds or {}
+		-- 죽은 효과 정리 B5: 넓은 시야(SkillKindUp) = skill 가중치 +v
+		local skUp = self:Bonus("SkillKindUp")
 		local sum = 0
-		for _, k in ipairs(kinds) do sum = sum + k.w end
+		for _, k in ipairs(kinds) do sum = sum + k.w + ((k.kind == "skill") and skUp or 0) end
 		local r = _UtilLogic:RandomDouble() * math.max(1, sum)
 		local kind = "stat"
 		for _, k in ipairs(kinds) do
-			r = r - k.w
+			r = r - k.w - ((k.kind == "skill") and skUp or 0)
 			if r <= 0 then
 				kind = k.kind
 				break
 			end
+		end
+		if kind == "greed" then return self:ShopGreedCard(tier) end
+		if kind == "piggy" then
+			-- 저금통: 등장 스테이지 범위 안, 설치된 저금통 없음, 황금 굴림 아님, 한 진열 1장. 아니면 능력치로
+			local usedP = self._T.rollUsed or {}
+			if self._T.goldRoll ~= true and self.ShopPiggySlot == 0 and not usedP["piggy"] and self.Stage >= self.PiggyFirstStage and self.Stage <= self.PiggyLastStage then
+				usedP["piggy"] = true
+				self._T.rollUsed = usedP
+				return self:ShopPiggyCard(0)
+			end
+			kind = "stat"
+		end
+		if kind == "skill" and self._T.goldRoll == true then
+			-- D1 황금 스킬 카드 등급 +1 보장: 목표 등급 → 위 등급 → 아래 등급. 찾은 등급이 목표보다 낮으면 목표 등급 능력치 카드로
+			local want = tier
+			local pool = self:ShopSkillPool(want)
+			local found = want
+			if #pool == 0 then
+				for t = want + 1, 5 do
+					pool = self:ShopSkillPool(t)
+					if #pool > 0 then
+						found = t
+						break
+					end
+				end
+			end
+			if #pool == 0 then
+				for t = want - 1, 1, -1 do
+					pool = self:ShopSkillPool(t)
+					if #pool > 0 then
+						found = t
+						break
+					end
+				end
+			end
+			if #pool > 0 and found >= want then
+				local c = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
+				local usedG = self._T.rollUsed or {}
+				usedG["skill:" .. tostring(c.id)] = true
+				self._T.rollUsed = usedG
+				return self:ShopSkillCard(c.id, found, c.job or "")
+			end
+			log("[VRF] gold skill tier fallback want=" .. tostring(want) .. " found=" .. tostring(#pool > 0 and found or 0) .. " -> stat")
+			kind = "stat"
 		end
 		if kind == "skill" then
 			local pool = self:ShopSkillPool(tier)
@@ -10440,8 +10967,12 @@ script TowerRunManager extends Component
 			local cands = {}
 			local used = self._T.rollUsed or {}
 			for _, it in ipairs(self._T.shopItems or {}) do
-				if it.tier <= tier and not used["item:" .. it.id] then table.insert(cands, it) end
+				-- 3단계 D: 황금 굴림이면 목표 등급과 같은 등급만 (없으면 아래 목표 등급 능력치 카드)
+				local okTier = it.tier <= tier
+				if self._T.goldRoll == true then okTier = it.tier == tier end
+				if okTier and not used["item:" .. it.id] then table.insert(cands, it) end
 			end
+			if #cands == 0 and self._T.goldRoll == true then log("[VRF] gold item tier fallback want=" .. tostring(tier) .. " -> stat") end
 			if #cands > 0 then
 				local it = cands[#cands]
 				if #cands > 1 and _UtilLogic:RandomDouble() < 0.35 then it = cands[_UtilLogic:RandomIntegerRange(1, #cands)] end
@@ -10478,22 +11009,326 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method void ShopRoll(boolean force)
-		-- 진열 5칸 새로 굴리기. 잠긴 칸(ShopLockMask)은 그대로 두고 나머지만 새로 뽑는다.
+	method void ShopRoll(boolean force, boolean gold)
+		-- 진열 5칸 새로 굴리기. 잠긴 칸(ShopLockMask)은 그대로 두고(금테 표시도 유지) 나머지만 새로 뽑는다.
+		-- gold = 황금 진열: 새로 굴린 칸 전부 등급 +GoldTierUp, 가격 GoldCardCost, ShopGoldMask 그 칸 1.
 		if self.ShopBreakSkill ~= "" then return end
 		local ids = {}
+		local mask = {}
 		self._T.rollUsed = {}
-		for k = 1, 5 do
-			if self:ShopSlotLocked(k) and (self.ShopCards[tostring(k)] or "") ~= "" then
-				table.insert(ids, "L")
+		-- 2단계 황금 삼연: 새로 굴릴 칸 중 앞 3칸에 같은 스킬 카드. 칸·후보가 모자라면 금테(1)로
+		local triple = nil
+		local tripleLeft = 0
+		if gold and self.ShopGoldKind == 2 then
+			local freeSlots = 0
+			for k = 1, 5 do
+				if not (k == self.ShopPiggySlot or (self:ShopSlotLocked(k) and (self.ShopCards[tostring(k)] or "") ~= "")) then freeSlots = freeSlots + 1 end
+			end
+			triple = self:ShopPickTriple()
+			if triple == nil or freeSlots < 3 then
+				log("[VRF] gold kind=2 fallback=1 free=" .. tostring(freeSlots) .. " cand=" .. tostring(triple ~= nil))
+				triple = nil
+				self.ShopGoldKind = 1
 			else
-				local c = self:ShopRollCard()
-				self.ShopCards[tostring(k)] = c
-				table.insert(ids, string.match(c, "^[^|]*|[^|]*|%d") or "-")
+				tripleLeft = 3
+				log("[VRF] gold kind=2 skill=" .. triple.id .. " tier=" .. tostring(triple.tier) .. " owned=" .. tostring(self.ShopOwned[triple.id] or 0) .. " fallback=0")
 			end
 		end
+		for k = 1, 5 do
+			local key = tostring(k)
+			if k == self.ShopPiggySlot and self.ShopPiggySlot > 0 then
+				-- 설치된 저금통 칸은 잠긴 칸처럼 그대로
+				table.insert(mask, "0")
+				table.insert(ids, "P")
+			elseif self:ShopSlotLocked(k) and (self.ShopCards[key] or "") ~= "" then
+				local keep = self:ShopGoldBit(k) and "1" or "0"
+				table.insert(mask, keep)
+				table.insert(ids, keep == "1" and "LG" or "L")
+			else
+				self._T.goldRoll = gold
+				local c = ""
+				if tripleLeft > 0 then
+					c = self:ShopSkillCard(triple.id, triple.tier, triple.job or "")
+					tripleLeft = tripleLeft - 1
+				else
+					c = self:ShopRollCard()
+				end
+				self._T.goldRoll = false
+				if gold and c ~= "" then
+					-- 4번째 칸(가격)을 황금 가격으로
+					c = string.gsub(c, "^([^|]*|[^|]*|[^|]*|)[^|]*", "%1" .. tostring(self.GoldCardCost), 1)
+					table.insert(mask, "1")
+				else
+					table.insert(mask, "0")
+				end
+				self.ShopCards[key] = c
+				local id = string.match(c, "^[^|]*|[^|]*|%d") or "-"
+				if gold and c ~= "" then id = id .. "$" .. tostring(self.GoldCardCost) end
+				table.insert(ids, id)
+			end
+		end
+		self.ShopGoldMask = table.concat(mask)
+		self:ShopUpdateInterestCap()
 		self.RunShopSeq = self.RunShopSeq + 1
-		log("[VRF] shop roll lv=" .. tostring(self.ShopLevel) .. " " .. table.concat(ids, " "))
+		log("[VRF] shop roll lv=" .. tostring(self.ShopLevel) .. " gold=" .. (gold and "1" or "0") .. " mask=" .. self.ShopGoldMask .. " " .. table.concat(ids, " "))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ShopLuckFor(integer k)
+		-- 한 스테이지 안 k번째 리롤의 황금 진열 확률 % = min(Step × k, Max) (+판 밖 성장 GoldLuck 자리). 꺼져 있으면 0.
+		-- 3단계: 각인 '대박'(GoldLuck) 몫을 클라 행운 툴팁 "최대 n%" 표시용으로 동기화
+		local luckAdd = self:Bonus("GoldLuck")
+		if self.ShopGoldLuckBonus ~= luckAdd then self.ShopGoldLuckBonus = luckAdd end
+		if self.GoldEnabled <= 0 or k < 1 then return 0 end
+		local p = math.min(self.GoldRerollStep * k, self.GoldRerollMax) + luckAdd
+		return math.max(0, math.min(100, p))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopGoldBit(integer k)
+		-- k번 칸이 황금 진열(금테) 칸인지.
+		return string.sub(self.ShopGoldMask or "00000", k, k) == "1"
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopSetGoldBit(integer k, boolean on)
+		-- k번 칸 금테 표시 켜기·끄기.
+		local m = self.ShopGoldMask or "00000"
+		if #m < 5 then m = m .. string.rep("0", 5 - #m) end
+		local v = on and "1" or "0"
+		if string.sub(m, k, k) == v then return end
+		self.ShopGoldMask = string.sub(m, 1, k - 1) .. v .. string.sub(m, k + 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopUpdateInterestCap()
+		-- 이자 상한(기본 + 축복·층의 기운) 을 클라이언트 표시용으로 갱신.
+		-- 3단계 A3: Bonus 는 RuleVal(축복·층의 기운) + 각인 '알뜰'을 함께 더한다
+		local cap = self.ShopInterestMax + math.floor(self:Bonus("InterestMax"))
+		if self.ShopInterestCap ~= cap then self.ShopInterestCap = cap end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopGoldOpened(string why)
+		-- 황금 진열이 열렸다: (메소 비면 메소 지급) 연출 신호 +1, 결과별 짧은 알림, 이번 스테이지 리롤 행운 초기화.
+		local msg = "황금 진열!"
+		if self.ShopGoldKind == 2 then
+			msg = "황금 삼연!"
+		elseif self.ShopGoldKind == 3 then
+			local n = math.max(0, self.GoldRainMeso)
+			self.Meso = self.Meso + n
+			self.RunMeso = self.RunMeso + n
+			self.MesoProcSeq = self.MesoProcSeq + 1
+			msg = "메소 비! +" .. tostring(n)
+		end
+		self.ShopGoldSeq = self.ShopGoldSeq + 1
+		self._T.rerollsThisStage = 0
+		-- 2차 수정 A: 황금을 한 번 본 스테이지는 오토가 더 몰아 리롤하지 않는다
+		self._T.goldThisStage = true
+		self:SetEnhanceMsg(msg)
+		self._T.greedQuietSeq = self.EnhanceSeq
+		log("[VRF] shop gold open by=" .. why .. " seq=" .. tostring(self.ShopGoldSeq) .. " kind=" .. tostring(self.ShopGoldKind) .. " mask=" .. self.ShopGoldMask .. " meso=" .. tostring(self.Meso))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopGoldResult()
+		-- 황금 진열 결과 굴림 (ShopRoll 전에): 삼연 GoldTripleChance% / 메소 비 GoldRainChance% / 나머지 금테.
+		local r = _UtilLogic:RandomDouble() * 100
+		local kind = 1
+		-- 죽은 효과 정리 B4: 각인 삼연 감각(GoldTripleUp) %p
+		local triple = self.GoldTripleChance + self:Bonus("GoldTripleUp")
+		if r < triple then
+			kind = 2
+		elseif r < triple + self.GoldRainChance then
+			kind = 3
+		end
+		self.ShopGoldKind = kind
+		log("[VRF] gold kind=" .. tostring(kind) .. " roll=" .. string.format("%.1f", r) .. " triple=" .. tostring(triple) .. " rain=" .. tostring(self.GoldRainChance))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table ShopPickTriple()
+		-- 황금 삼연 스킬: 모든 등급 후보 중 보유 장수 % 3 이 가장 큰 것(같으면 무작위). 없으면 nil.
+		local best = {}
+		local bestScore = -1
+		for t = 1, 5 do
+			for _, c in ipairs(self:ShopSkillPool(t)) do
+				local sc = (self.ShopOwned[c.id] or 0) % 3
+				if sc > bestScore then
+					best = {}
+					bestScore = sc
+				end
+				if sc == bestScore then table.insert(best, { id = c.id, tier = t, job = c.job or "" }) end
+			end
+		end
+		if #best == 0 then return nil end
+		return best[_UtilLogic:RandomIntegerRange(1, #best)]
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopNumText(number v)
+		-- 정수면 소수점 없이.
+		if v == math.floor(v) then return string.format("%d", math.floor(v)) end
+		return tostring(v)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopGreedCard(integer tier)
+		-- 탐욕 카드(능력치 카드 형식, 대상 0 = 파티 전체): 등급 t → 보유 메소 GreedMesoStep 당 파티 공격력 +t×GreedPer10 %.
+		local t = math.max(1, math.min(5, tier))
+		local n = self:ShopNumText(t * self.GreedPer10)
+		local step = tostring(self.GreedMesoStep)
+		local desc = "이번 판 동안 보유 메소 " .. step .. "당 파티 공격력 +" .. n .. "%"
+		local tags = step .. "메소당 <color=#9BF07A>+" .. n .. "%</color>\n파티 공격력"
+		return "stat|Greed|" .. tostring(t) .. "|" .. tostring(t) .. "|" .. self.GreedIconRUID .. "|" .. n .. "|0|탐욕|" .. desc .. "||" .. tags .. "||"
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ShopPiggyGrowNext()
+		-- 다음 클리어 때 저금통이 불어날 양 (상한까지).
+		-- 3단계 A4: 각인 '저금 습관'(PiggyGrowUp) 만큼 매번 더 불어난다
+		local g = self.PiggyGrow + math.floor(self:Bonus("PiggyGrowUp")) + self.PiggyGrowStep * (self._T.piggyGrows or 0)
+		return math.max(0, math.min(g, self.PiggyCap - self.ShopPiggy))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopPiggyCard(integer installed)
+		-- 돼지 저금통 카드: 7번째 칸 1 = 설치됨(가격 0, 값 = 모인 메소). 설명은 툴팁용.
+		local Y, G, E = "<color=#FFDE6E>", "<color=#9BF07A>", "</color>"
+		local tier = tostring(self.PiggyTier)
+		-- 3단계 A8: 각인 '저금 습관'·'황금 돼지'를 더한 실제 숫자
+		local bigP = self.PiggyBigChance + self:Bonus("PiggyBigUp")
+		local growUp = math.floor(self:Bonus("PiggyGrowUp"))
+		if installed == 1 then
+			local nextG = self:ShopPiggyGrowNext()
+			local desc = "모인 메소 " .. tostring(self.ShopPiggy) .. " · 다음 클리어 +" .. tostring(nextG) .. "\n누르면 깬다 (" .. self:ShopNumText(self.PiggyMidChance) .. "% ×" .. tostring(self.PiggyMidMul) .. " · " .. self:ShopNumText(bigP) .. "% ×" .. tostring(self.PiggyBigMul) .. ")"
+			local tags = G .. tostring(self.ShopPiggy) .. E .. " 메소"
+			return "piggy|Piggy|" .. tier .. "|0|" .. self.PiggyIconRUID .. "|" .. tostring(self.ShopPiggy) .. "|1|돼지 저금통|" .. desc .. "||" .. tags .. "||"
+		end
+		local g0 = self.PiggyGrow + growUp
+		local desc = "사면 이 칸에 남아 스테이지마다 " .. tostring(g0) .. ", " .. tostring(g0 + self.PiggyGrowStep) .. ", " .. tostring(g0 + 2 * self.PiggyGrowStep) .. "…씩 불어난다 (최대 " .. tostring(self.PiggyCap) .. ")\n다른 카드를 사거나 누르면 깨진다\n깰 때 " .. self:ShopNumText(self.PiggyMidChance) .. "% ×" .. tostring(self.PiggyMidMul) .. " · " .. self:ShopNumText(bigP) .. "% ×" .. tostring(self.PiggyBigMul)
+		local tags = "스테이지마다 " .. Y .. "+" .. tostring(g0) .. "↑" .. E
+		return "piggy|Piggy|" .. tier .. "|" .. tostring(self.PiggyCost) .. "|" .. self.PiggyIconRUID .. "|0|0|돼지 저금통|" .. desc .. "||" .. tags .. "||"
+	end
+
+	@ExecSpace("ServerOnly")
+	method string ShopSlotGet(integer k)
+		-- k번 칸 카드 문자열 (돌파 상점 중이면 맡겨 둔 진열).
+		if self.ShopBreakSkill ~= "" and self._T.shopSaved ~= nil then return self._T.shopSaved[k] or "" end
+		return self.ShopCards[tostring(k)] or ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopSlotSet(integer k, string c)
+		-- k번 칸 카드 문자열 쓰기 (돌파 상점 중이면 맡겨 둔 진열에).
+		if self.ShopBreakSkill ~= "" and self._T.shopSaved ~= nil then
+			self._T.shopSaved[k] = c
+		else
+			self.ShopCards[tostring(k)] = c
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopPiggyRefresh()
+		-- 설치된 저금통 칸 문자열을 지금 모인 금액으로 다시 쓴다 (불어날 때·돌파 상점 복귀 때).
+		if self.ShopPiggySlot <= 0 then return end
+		self.ShopPiggyNext = self:ShopPiggyGrowNext()
+		self:ShopSlotSet(self.ShopPiggySlot, self:ShopPiggyCard(1))
+		self.RunShopSeq = self.RunShopSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopPiggyBreak(string by)
+		-- 저금통 깨기: 배수 굴림(대박 PiggyBigChance% ×PiggyBigMul / 중간 PiggyMidChance% ×PiggyMidMul / 나머지 ×1) → 모인 메소 × 배수 지급, 칸 비움.
+		local slot = self.ShopPiggySlot
+		if slot <= 0 then return end
+		local stored = math.max(0, self.ShopPiggy)
+		local r = _UtilLogic:RandomDouble() * 100
+		local mul = 1
+		local grade = 1
+		-- 3단계 A5: 각인 '황금 돼지'(PiggyBigUp) 가 대박 확률에 더해지고, 중간 판정은 그 위에
+		local bigP = self.PiggyBigChance + self:Bonus("PiggyBigUp")
+		if r < bigP then
+			mul = self.PiggyBigMul
+			grade = 3
+		elseif r < bigP + self.PiggyMidChance then
+			mul = self.PiggyMidMul
+			grade = 2
+		end
+		local gain = stored * mul
+		self.Meso = self.Meso + gain
+		self.RunMeso = self.RunMeso + gain
+		self.MesoProcSeq = self.MesoProcSeq + 1
+		self:ShopSlotSet(slot, "")
+		self:ShopSetSlotLock(slot, false)
+		self.ShopPiggySlot = 0
+		self.ShopPiggy = 0
+		self.ShopPiggyNext = 0
+		self._T.piggyGrows = 0
+		-- 클라 연출 신호: 배수(소리 고르기), 칸
+		self.ShopPiggyMul = mul
+		self.ShopPiggyBrokeSlot = slot
+		self.ShopPiggyGain = gain
+		self.ShopPiggySeq = self.ShopPiggySeq + 1
+		if grade == 3 then
+			self:SetEnhanceMsg("저금통 대박 ×" .. tostring(mul) .. "! +" .. tostring(gain))
+		elseif grade == 2 then
+			self:SetEnhanceMsg("저금통 ×" .. tostring(mul) .. "! +" .. tostring(gain))
+		else
+			self:SetEnhanceMsg("저금통 +" .. tostring(gain))
+		end
+		self._T.greedQuietSeq = self.EnhanceSeq
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] piggy break stored=" .. tostring(stored) .. " mul=" .. tostring(mul) .. " gain=" .. tostring(gain) .. " by=" .. by .. " slot=" .. tostring(slot) .. " meso=" .. tostring(self.Meso))
+		self:ShopGreedUpdate()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopGreedUpdate()
+		-- 탐욕: 효과 % = min(GreedCapPct, 탐욕 합 × floor(min(보유, GreedMesoCap) / GreedMesoStep)). 바뀐 만큼 runBonus.AtkPct 에 더하고 빼서 파티 전원 공격력에 반영.
+		local per = self._T.greedPer or 0
+		self._T.greedMesoSeen = self.Meso
+		local pct = 0
+		if per > 0 then
+			local m = math.max(0, math.min(self.Meso, self.GreedMesoCap))
+			pct = math.min(self.GreedCapPct, per * math.floor(m / math.max(1, self.GreedMesoStep)))
+		end
+		local applied = self._T.greedApplied or 0
+		if pct == applied then return end
+		local before = {}
+		for _, h in ipairs(self:Heroes()) do table.insert(before, string.format("%.1f", self:ActorAtk(h.Entity))) end
+		self._T.runBonus = self._T.runBonus or {}
+		self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) + (pct - applied)
+		self._T.greedApplied = pct
+		self.ShopGreedPct = pct
+		self:RecalcStats()
+		local after = {}
+		for _, h in ipairs(self:Heroes()) do table.insert(after, string.format("%.1f", self:ActorAtk(h.Entity))) end
+		-- 같은 순간 저금통 깨기·황금 진열 알림이 먼저 떴으면 덮어쓰지 않는다 (테스트 중 수정 2026-12-10)
+		-- 단순함 점검 F1: 탐욕 알림은 매 클리어마다 떠서 시끄러워 없앴다(값은 이자 툴팁에 있음)
+		log("[VRF] greed per=" .. self:ShopNumText(per) .. " meso=" .. tostring(self.Meso) .. " pct=" .. self:ShopNumText(pct) .. " atk=" .. table.concat(before, "/") .. "->" .. table.concat(after, "/"))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopDebugPut(integer slot, string kind, integer tier)
+		-- 테스트용: slot 칸에 piggy·greed 카드를 바로 놓는다(등장 조건 무시). 디버그 판에서만 쓴다.
+		if slot < 1 or slot > 5 then return end
+		local c = ""
+		if kind == "piggy" then
+			c = self:ShopPiggyCard(0)
+		elseif kind == "greed" then
+			c = self:ShopGreedCard(tier or 1)
+		end
+		if c == "" then return end
+		if slot == self.ShopPiggySlot then
+			self.ShopPiggySlot = 0
+			self.ShopPiggy = 0
+		end
+		self.ShopCards[tostring(slot)] = c
+		self:ShopSetSlotLock(slot, false)
+		self:ShopSetGoldBit(slot, false)
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop debug put slot=" .. tostring(slot) .. " " .. c)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10560,6 +11395,11 @@ script TowerRunManager extends Component
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
 		if not self:ShopCanAct() or self.ShopBreakSkill ~= "" then return end
 		if slot < 1 or slot > 5 or (self.ShopCards[tostring(slot)] or "") == "" then return end
+		-- 설치된 저금통 칸은 잠그지 않는다 (원래 리롤에서 빠짐)
+		if slot == self.ShopPiggySlot then
+			log("[VRF] shop lock card " .. tostring(slot) .. " ignored piggy mask=" .. self.ShopLockMask)
+			return
+		end
 		self:ShopSetSlotLock(slot, not self:ShopSlotLocked(slot))
 		self.RunShopSeq = self.RunShopSeq + 1
 		log("[VRF] shop lock card " .. tostring(slot) .. " mask=" .. self.ShopLockMask)
@@ -10578,21 +11418,48 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean ShopReroll()
-		-- 리롤: 메소를 내고 잠기지 않은 칸만 새로 굴린다.
-		if not self:ShopCanAct() or self.ShopBreakSkill ~= "" then return false end
+		-- 리롤: 메소를 내고 잠기지 않은 칸만 새로 굴린다. 돌파 상점 중이면 '다시 굴리기'(Rerolls 1회, 메소 없음).
+		if not self:ShopCanAct() then return false end
+		if self.ShopBreakSkill ~= "" then return self:ShopBreakReroll() end
 		if self.Meso < self.ShopRerollCost then return false end
 		-- 다섯 칸이 모두 잠겼으면 바뀔 칸이 없으니 메소를 받지 않는다
 		local free = 0
-		for k = 1, 5 do if not self:ShopSlotLocked(k) or (self.ShopCards[tostring(k)] or "") == "" then free = free + 1 end end
+		for k = 1, 5 do if k ~= self.ShopPiggySlot and (not self:ShopSlotLocked(k) or (self.ShopCards[tostring(k)] or "") == "") then free = free + 1 end end
 		if free == 0 then return false end
-		self.Meso = self.Meso - self.ShopRerollCost
+		-- 죽은 효과 정리 A2: 상점 할인(ShopDiscount, 각인·은총·유물 + 펫 은하) = 무료 리롤 확률 (상한 ShopFreeRerollCap)
+		local freeP = math.min(self.ShopFreeRerollCap, self:Bonus("ShopDiscount") + self:PetEffect("ShopDiscount"))
+		local freeHit = freeP > 0 and self.ShopRerollCost > 0 and _UtilLogic:RandomDouble() * 100 < freeP
+		if freeP > 0 then log("[VRF] shop reroll free p=" .. tostring(freeP) .. " hit=" .. tostring(freeHit)) end
+		if freeHit then
+			-- 단순함 점검 F2: 머리 위 글자 대신 리롤 가격 칸 0.5초 초록 0 (몰아 돌리기 중 글자 연달아 뜨는 것 방지)
+			self.ShopFreeRerollSeq = self.ShopFreeRerollSeq + 1
+		else
+			self.Meso = self.Meso - self.ShopRerollCost
+		end
 		-- 돌발 미션 '연속 처치' 보상(다음 리롤 무료)을 썼으면 원래 비용으로
 		if self._T.freeRerollSaved ~= nil then
 			self.ShopRerollCost = self._T.freeRerollSaved
 			self._T.freeRerollSaved = nil
 		end
-		self:ShopRoll(true)
-		log("[VRF] shop reroll meso=" .. tostring(self.Meso) .. " mask=" .. tostring(self.ShopLockMask))
+		-- 황금 진열 판정: 이번 스테이지 k번째 리롤 (무료 리롤 포함). D2: 꺼져 있으면 판정도 리롤 수 세기도 안 함
+		local k = (self._T.rerollsThisStage or 0) + 1
+		local hit = false
+		if self.GoldEnabled > 0 then
+			local p = self:ShopLuckFor(k)
+			hit = p > 0 and _UtilLogic:RandomDouble() * 100 < p
+			log("[VRF] gold roll k=" .. tostring(k) .. " p=" .. tostring(p) .. " hit=" .. tostring(hit))
+		end
+		if hit then
+			self:ShopGoldResult()
+			self:ShopRoll(true, true)
+			self:ShopGoldOpened("reroll")
+		else
+			if self.GoldEnabled > 0 then self._T.rerollsThisStage = k end
+			self:ShopRoll(true, false)
+		end
+		self.ShopLuckPct = self:ShopLuckFor((self._T.rerollsThisStage or 0) + 1)
+		log("[VRF] shop reroll k=" .. tostring(k) .. " luck=" .. tostring(self.ShopLuckPct) .. " gold=" .. (hit and "1" or "0") .. " meso=" .. tostring(self.Meso) .. " lock=" .. tostring(self.ShopLockMask))
+		self:ShopGreedUpdate()
 		return true
 	end
 
@@ -10603,8 +11470,13 @@ script TowerRunManager extends Component
 		self:ShopUpdateXpNext()
 		if self.ShopXpNext <= 0 or self.Meso < self.ShopLevelUpCost then return false end
 		self.Meso = self.Meso - self.ShopLevelUpCost
-		self:ShopAddXp(self.ShopLevelUpXp)
+		-- 3단계 C: 사면 기다림 할인 초기화 / A7: 각인 '도매가'(ShopXpUp) 만큼 경험치 더
+		self._T.levelWait = 0
+		self._T.leveledThisStage = true
+		self:ShopUpdateLevelCost()
+		self:ShopAddXp(self.ShopLevelUpXp + math.max(0, math.floor(self:Bonus("ShopXpUp") + 0.5)))
 		log("[VRF] shop buy xp lv=" .. tostring(self.ShopLevel) .. " xp=" .. tostring(self.ShopXp) .. "/" .. tostring(self.ShopXpNext) .. " meso=" .. tostring(self.Meso))
+		self:ShopGreedUpdate()
 		return true
 	end
 
@@ -10619,24 +11491,49 @@ script TowerRunManager extends Component
 			if c.kind ~= "break" then return false end
 			return self:ShopPickBreak(c.ref)
 		end
+		-- 설치된 저금통을 누름 = 깨기 (구매 아님 → '절약' 미션 영향 없음)
+		if c.kind == "piggy" and c.target == 1 and slot == self.ShopPiggySlot then
+			self:ShopPiggyBreak("click")
+			return true
+		end
 		if c.kind == "break" or self.Meso < c.cost then return false end
 		self.Meso = self.Meso - c.cost
 		self.ShopCards[key] = ""
 		self:ShopSetSlotLock(slot, false)
-		if c.kind == "skill" then
+		local wasGold = self:ShopGoldBit(slot)
+		self:ShopSetGoldBit(slot, false)
+		if wasGold then log("[VRF] shop buy gold slot=" .. tostring(slot) .. " cost=" .. tostring(c.cost) .. " meso=" .. tostring(self.Meso)) end
+		if c.kind == "piggy" then
+			-- 저금통 설치: 이 칸에 남아 스테이지마다 불어난다
+			self.ShopPiggySlot = slot
+			self.ShopPiggy = 0
+			self._T.piggyGrows = 0
+			self:ShopPiggyRefresh()
+			self:SetEnhanceMsg(c.name)
+			log("[VRF] piggy buy slot=" .. tostring(slot) .. " cost=" .. tostring(c.cost) .. " meso=" .. tostring(self.Meso))
+		elseif c.kind == "skill" then
 			self:ShopBuySkill(c.ref)
+		elseif c.kind == "stat" and c.ref == "Greed" then
+			-- 탐욕: 파티 전체 이번 판 (능력치 카드 대상 표에 넣지 않음)
+			self._T.greedPer = (self._T.greedPer or 0) + c.value
+			self:SetEnhanceMsg(c.name)
+			log("[VRF] shop buy greed +" .. self:ShopNumText(c.value) .. " per=" .. self:ShopNumText(self._T.greedPer))
 		elseif c.kind == "stat" then
 			if self._T.shopStat[c.target] == nil then self._T.shopStat[c.target] = {} end
 			local t = self._T.shopStat[c.target]
 			t[c.ref] = (t[c.ref] or 0) + c.value
 			self:RecalcStats()
-			self:SetEnhanceMsg(c.name)
+			-- 2차 수정 C: 능력치 카드 이름('공격'·'방어')은 머리 위로 보내지 않는다(같은 순간의 습득·황금 알림을 덮음)
+			self:SetEnhanceMsgQuiet(c.name)
 			log("[VRF] shop buy stat target=" .. tostring(c.target) .. " " .. c.ref .. "+" .. tostring(c.value))
 		elseif c.kind == "item" then
 			self:ShopUseItem(c)
 		end
 		self.RunShopSeq = self.RunShopSeq + 1
 		self:MissionNote("buy", 1)
+		-- 저금통이 있는 채 다른 카드를 사면 구매 처리 뒤 깨진다 (구매 가능 여부는 깨기 전 메소로 판정함)
+		if c.kind ~= "piggy" and self.ShopPiggySlot > 0 then self:ShopPiggyBreak("buy") end
+		self:ShopGreedUpdate()
 		return true
 	end
 
@@ -10670,20 +11567,78 @@ script TowerRunManager extends Component
 		local saved = {}
 		for k = 1, 5 do saved[k] = self.ShopCards[tostring(k)] or "" end
 		self._T.shopSaved = saved
+		-- 금테 표시도 함께 맡겨 둔다 (돌파 카드는 금테 아님)
+		self._T.shopSavedGold = self.ShopGoldMask
+		self.ShopGoldMask = "00000"
+		-- 죽은 효과 정리 B2: 선택지 +1 — ExtraPick% 확률 1장 + 펫 쁘띠 초롱(BreakChoice) 확정 1장 (최대 4장, 남은 돌파 수까지)
+		local ep = self:Bonus("ExtraPick")
+		local extra = (ep > 0 and _UtilLogic:RandomDouble() * 100 < ep) and 1 or 0
+		local petN = math.min(1, math.max(0, math.floor(self:PetEffect("BreakChoice") + 0.5)))
+		local total = #pool
+		local n = math.min(total, 4, 2 + extra + petN)
+		self._T.shopBreakN = n
+		self:ShopFillBreakCards(sk, pool, n, {})
+		self.ShopBreakSkill = sk.id
+		self.ShopBreakRerollable = total > n
+		-- B3: 각인 장학금(BreakMeso) = 돌파 상점이 열릴 때 메소
+		local bm = math.floor(self:Bonus("BreakMeso") + 0.5)
+		if bm > 0 then
+			self.Meso = self.Meso + bm
+			self.RunMeso = self.RunMeso + bm
+			self.MesoProcSeq = self.MesoProcSeq + 1
+			log("[VRF] shop break meso +" .. tostring(bm) .. " meso=" .. tostring(self.Meso))
+		end
+		self.RunShopSeq = self.RunShopSeq + 1
+		log("[VRF] shop break open " .. sk.id .. " n=" .. tostring(n) .. " remain=" .. tostring(total) .. " extraP=" .. tostring(ep) .. " pet=" .. tostring(petN) .. " rerolls=" .. tostring(self.Rerolls) .. " " .. tostring(self.ShopCards["1"]) .. " / " .. tostring(self.ShopCards["2"]))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopFillBreakCards(table sk, table pool, integer n, table avoid)
+		-- 돌파 카드 n장을 1~n칸에 쓴다(나머지 칸 비움). avoid[id] = true 인 돌파는 다른 후보가 모자랄 때만 뽑는다.
 		local did = (self._T.aliasOf or {})[sk.id] or sk.id
 		local icon = ((self._T.shopSkillView or {})[did] or {}).icon or ""
+		local fresh = {}
+		local old = {}
+		for _, b in ipairs(pool) do
+			if avoid[b.id] then table.insert(old, b) else table.insert(fresh, b) end
+		end
 		for k = 1, 5 do
 			local c = ""
-			if k <= 2 and #pool > 0 then
-				local b = table.remove(pool, _UtilLogic:RandomIntegerRange(1, #pool))
-				local bd = string.gsub(b.desc or "", "|", "/")
-				c = "break|" .. b.id .. "|5|0|" .. icon .. "|0|0|" .. (b.name or b.id) .. "|" .. bd .. "|" .. did .. "|" .. bd
+			if k <= n then
+				local b = nil
+				if #fresh > 0 then b = self:PickBuildWeighted(fresh) elseif #old > 0 then b = self:PickBuildWeighted(old) end
+				if b ~= nil then
+					local bd = string.gsub(b.desc or "", "|", "/")
+					c = "break|" .. b.id .. "|5|0|" .. icon .. "|0|0|" .. (b.name or b.id) .. "|" .. bd .. "|" .. did .. "|" .. bd .. "||" .. self:BuildCardTail(b)
+				end
 			end
 			self.ShopCards[tostring(k)] = c
 		end
-		self.ShopBreakSkill = sk.id
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopBreakReroll()
+		-- 죽은 효과 정리 B1: 돌파 상점 다시 굴리기 — Rerolls(각인 재추첨·다시 보기·루트 5점) 1 소모, 같은 스킬 남은 돌파에서 같은 장 수로 다시 뽑는다.
+		-- 맡겨 둔 진열(_T.shopSaved)은 그대로. 남은 돌파가 진열 수 이하면 바뀔 것이 없어 막는다.
+		if self.Rerolls <= 0 or not self.ShopBreakRerollable then return false end
+		local sk = self._T.skillById[self.ShopBreakSkill]
+		if sk == nil then return false end
+		local pool = self:RemainingBreaks(sk)
+		local n = math.min(#pool, self._T.shopBreakN or 2)
+		if #pool <= n then
+			self.ShopBreakRerollable = false
+			return false
+		end
+		local avoid = {}
+		for k = 1, 5 do
+			local c = self:ShopParse(self.ShopCards[tostring(k)] or "")
+			if c ~= nil and c.kind == "break" then avoid[c.ref] = true end
+		end
+		self.Rerolls = self.Rerolls - 1
+		self:ShopFillBreakCards(sk, pool, n, avoid)
 		self.RunShopSeq = self.RunShopSeq + 1
-		log("[VRF] shop break open " .. sk.id .. " " .. tostring(self.ShopCards["1"]) .. " / " .. tostring(self.ShopCards["2"]))
+		log("[VRF] shop break reroll left=" .. tostring(self.Rerolls) .. " n=" .. tostring(n) .. " " .. tostring(self.ShopCards["1"]) .. " / " .. tostring(self.ShopCards["2"]))
+		return true
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10697,15 +11652,44 @@ script TowerRunManager extends Component
 		local prev = self.SkillBreaks[sk.id] or ""
 		if prev ~= "" then prev = prev .. "," end
 		self.SkillBreaks[sk.id] = prev .. b.id
+		-- 죽은 효과 정리 B6: 깨달음(BreakBoth)% 확률로 진열된 다른 돌파 카드 1장(첫 칸부터, 아직 안 얻은 것)도 얻는다
+		local both = self:Bonus("BreakBoth")
+		local b2 = nil
+		local b2Icon = ""
+		if both > 0 and _UtilLogic:RandomDouble() * 100 < both then
+			for k = 1, 5 do
+				local c = self:ShopParse(self.ShopCards[tostring(k)] or "")
+				if b2 == nil and c ~= nil and c.kind == "break" and c.ref ~= b.id then
+					local cand = self._T.breakById[c.ref]
+					if cand ~= nil and cand.skill == sk.id and not self:BreakTakenFor(sk.id, cand.id) then b2 = cand b2Icon = c.icon end
+				end
+			end
+		end
+		if b2 ~= nil then
+			self:MarkBreakTaken(sk.id, b2.id)
+			self:ApplySkillOption(sk, b2.effect, b2.value)
+			self.SkillBreaks[sk.id] = self.SkillBreaks[sk.id] .. "," .. b2.id
+			self.BreakBothSeq = self.BreakBothSeq + 1
+			self.BreakBothFx = tostring(self.BreakBothSeq) .. "|" .. b2Icon
+			log("[VRF] shop break both a=" .. b.id .. " b=" .. b2.id .. " p=" .. tostring(both))
+		end
 		self:UpdateSkillInfo(sk)
 		self:RecalcStats()
-		self:SetEnhanceMsg(sk.name .. " 돌파! [" .. tostring(b.name) .. "]")
+		if b2 ~= nil then
+			self:SetEnhanceMsg("돌파 2개! [" .. tostring(b.name) .. "] [" .. tostring(b2.name) .. "]")
+		else
+			self:SetEnhanceMsg(sk.name .. " 돌파! [" .. tostring(b.name) .. "]")
+		end
 		self.ShopBreakSkill = ""
+		self.ShopBreakRerollable = false
 		local saved = self._T.shopSaved or {}
 		for k = 1, 5 do self.ShopCards[tostring(k)] = saved[k] or "" end
 		self._T.shopSaved = nil
+		self.ShopGoldMask = self._T.shopSavedGold or "00000"
+		self._T.shopSavedGold = nil
+		if self.ShopPiggySlot > 0 then self:ShopPiggyRefresh() end
 		self.RunShopSeq = self.RunShopSeq + 1
-		log("[VRF] shop break pick " .. sk.id .. " " .. b.id)
+		log("[VRF] shop break pick " .. sk.id .. " " .. b.id .. " piggySlot=" .. tostring(self.ShopPiggySlot) .. " piggy=" .. tostring(self.ShopPiggy))
 		return true
 	end
 
@@ -10750,27 +11734,118 @@ script TowerRunManager extends Component
 	method void ShopStageClear(boolean isBoss)
 		-- 스테이지 클리어: 이자(보유 메소 기준) + 기본 메소, 상점 경험치, 강제 리롤(잠금이면 이번만 유지), 오토면 자동 구매.
 		if not self:ShopOn() then return end
-		local imax = self.ShopInterestMax + math.floor(self:RuleVal("InterestMax"))
+		-- 3단계 A2: RuleVal → Bonus (Bonus 가 RuleVal 을 포함하므로 축복·층의 기운 값은 그대로, 각인 '알뜰'·'큰손'이 더해짐)
+		local imax = self.ShopInterestMax + math.floor(self:Bonus("InterestMax"))
 		local interest = math.min(imax, math.floor(math.min(self.Meso, self.ShopInterestPer * imax) / self.ShopInterestPer))
 		local base = self.ShopStageMesoNormal
 		if isBoss then base = self.ShopStageMesoBoss elseif self.StageKind == "elite" then base = self.ShopStageMesoElite end
-		base = base + math.floor(self:RuleVal("StageMeso"))
+		base = base + math.floor(self:Bonus("StageMeso"))
+		-- 죽은 효과 정리 A1: 메소 획득 %(MesoPct: 계정·펫 눈냥냥·유물·은총·슬롯·거래) × ShopMesoPctRate 를 클리어 메소에 (소수점은 확률 반올림)
+		local mpct = self:Bonus("MesoPct") * self.ShopMesoPctRate
+		if mpct ~= 0 then
+			local add = base * mpct / 100
+			local whole = math.floor(add)
+			if _UtilLogic:RandomDouble() < add - whole then whole = whole + 1 end
+			base = math.max(0, base + whole)
+			log("[VRF] shop stage meso pct=" .. tostring(mpct) .. " add=" .. tostring(add) .. " got=" .. tostring(whole))
+		end
 		-- 붉은 길: 클리어 메소 2배
 		if self.TrialStage then base = base * 2 end
 		self.Meso = self.Meso + base + interest
 		self.RunMeso = self.RunMeso + base + interest
 		self.MesoProcSeq = self.MesoProcSeq + 1
 		self:ShopAddXp(self.ShopStageXp)
-		self:ShopRoll(false)
-		log("[VRF] shop stage clear base=" .. tostring(base) .. " interest=" .. tostring(interest) .. " meso=" .. tostring(self.Meso) .. " lv=" .. tostring(self.ShopLevel))
-		if self.AutoMode then self:ShopAutoBuy() end
+		-- 2단계 저금통: 이자 계산 뒤(저금통 금액은 이자에 안 들어감) 불어남 3, 4, 5 … (상한 PiggyCap)
+		if self.ShopPiggySlot > 0 then
+			local g = self:ShopPiggyGrowNext()
+			self.ShopPiggy = math.min(self.PiggyCap, self.ShopPiggy + g)
+			self._T.piggyGrows = (self._T.piggyGrows or 0) + 1
+			self:ShopPiggyRefresh()
+			log("[VRF] piggy grow stored=" .. tostring(self.ShopPiggy) .. " +" .. tostring(g) .. " next=" .. tostring(self.ShopPiggyNext) .. " slot=" .. tostring(self.ShopPiggySlot))
+		end
+		-- 스테이지가 끝나면 리롤 행운은 처음부터. 무료 진열도 GoldStageChance% 로 황금
+		self._T.rerollsThisStage = 0
+		self._T.goldThisStage = false
+		-- 3단계 A6: 각인 '눈썰미'(GoldStageUp) 가 클리어 무료 진열 황금 확률에 더해진다
+		local gold = self.GoldEnabled > 0 and self.ShopBreakSkill == "" and _UtilLogic:RandomDouble() * 100 < self.GoldStageChance + self:Bonus("GoldStageUp")
+		if gold then self:ShopGoldResult() end
+		self:ShopRoll(false, gold)
+		if gold then self:ShopGoldOpened("stage") end
+		self.ShopLuckPct = self:ShopLuckFor(1)
+		self:ShopUpdateInterestCap()
+		log("[VRF] shop stage clear base=" .. tostring(base) .. " interest=" .. tostring(interest) .. " meso=" .. tostring(self.Meso) .. " lv=" .. tostring(self.ShopLevel) .. " gold=" .. (gold and "1" or "0") .. " luck=" .. tostring(self.ShopLuckPct) .. " cap=" .. tostring(imax))
+		-- 3단계 C: 이번 스테이지에 레벨업을 안 샀으면 기다림 +1 (오토 구매 전에 센다)
+		if self._T.leveledThisStage ~= true then self._T.levelWait = (self._T.levelWait or 0) + 1 end
+		self._T.leveledThisStage = false
+		self:ShopUpdateLevelCost()
+		log("[VRF] shop level cost wait=" .. tostring(self._T.levelWait or 0) .. " cost=" .. tostring(self.ShopLevelUpCost))
+		self:ShopGreedUpdate()
+		-- 통합 이상 A: 오토 구매 전에 이전 스테이지의 미뤄 둔 구매는 무효
+		self._T.autoBuyToken = (self._T.autoBuyToken or 0) + 1
+		if self.AutoMode then
+			if gold then
+				-- 클리어 무료 진열이 황금이면 연출 뒤 금테 구매만(몰아 리롤 없음 — 금테 진열을 리롤로 버리지 않는다. 2차 수정 A)
+				self:ShopAutoBuyLater(true)
+			else
+				self:ShopAutoBuy()
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopAutoBuyLater(boolean skipBurst)
+		-- 통합 이상 A: 황금 진열 연출(약 1.4초)이 보이도록 오토 구매를 GoldAutoBuyDelay 초 뒤로 미룬다.
+		-- 미룬 사이 다음 스테이지 클리어(토큰 바뀜)·판 종료·오토 끔이면 아무것도 안 한다.
+		self._T.autoBuyToken = (self._T.autoBuyToken or 0) + 1
+		local token = self._T.autoBuyToken
+		local stage = self.Stage
+		log("[VRF] shop auto buy deferred delay=" .. tostring(self.GoldAutoBuyDelay) .. " skipBurst=" .. tostring(skipBurst) .. " stage=" .. tostring(stage))
+		_TimerService:SetTimerOnce(function()
+			if self._T.autoBuyToken ~= token then
+				log("[VRF] shop auto buy deferred skip reason=token")
+				return
+			end
+			if not self:ShopCanAct() or not self.AutoMode then
+				log("[VRF] shop auto buy deferred skip reason=state st=" .. tostring(self.RunState) .. " auto=" .. tostring(self.AutoMode))
+				return
+			end
+			log("[VRF] shop auto buy deferred run stage=" .. tostring(self.Stage) .. " from=" .. tostring(stage))
+			self:ShopAutoBuyRun(skipBurst)
+		end, self.GoldAutoBuyDelay)
 	end
 
 	@ExecSpace("ServerOnly")
 	method void ShopAutoBuy()
-		-- 오토: 돌파 상점이면 1번 카드. 아니면 이미 산 스킬 카드 → 새 스킬 → 능력치 순으로 사고, 남는 메소로 리롤(최대 2번).
+		-- 오토 구매 진입점 (몰아 리롤부터).
+		self:ShopAutoBuyRun(false)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopAutoBuyRun(boolean skipBurst)
+		-- 오토: 돌파 상점이면 1번 카드. 보유 메소가 GoldAutoBurstAt 이상이면 먼저 몰아 리롤(남은 메소 GoldAutoKeep 미만·황금 진열·15번까지),
+		-- 그다음 금테 카드 → 이미 산 스킬 → 새 스킬 → 능력치 순으로 산다. 그 밖에는 리롤하지 않는다(이자 보존).
+		-- 통합 이상 A: 몰아 리롤에서 황금이 터지면 구매는 GoldAutoBuyDelay 뒤로 미룬다(skipBurst=true 로 다시 들어옴).
 		if self.ShopBreakSkill ~= "" then self:ShopBuy(1) end
 		local rerolls = 0
+		local burst = not skipBurst and self._T.goldThisStage ~= true and self.GoldEnabled > 0 and self.ShopBreakSkill == "" and self.Meso >= self.GoldAutoBurstAt
+		if not skipBurst and not burst and self._T.goldThisStage == true then log("[VRF] shop auto burst skip reason=goldThisStage") end
+		local goldHit = false
+		if burst then
+			while rerolls < 15 and self.ShopBreakSkill == "" and self.Meso >= self.GoldAutoKeep and self.Meso >= self.ShopRerollCost do
+				local seq = self.ShopGoldSeq
+				if not self:ShopReroll() then break end
+				rerolls = rerolls + 1
+				if self.ShopGoldSeq ~= seq then
+					goldHit = true
+					break
+				end
+			end
+		end
+		if goldHit and self.GoldAutoBuyDelay > 0 then
+			log("[VRF] shop auto buy meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(rerolls) .. " burst=true gold=true (buy deferred)")
+			self:ShopAutoBuyLater(true)
+			return
+		end
 		local guard = 0
 		while guard < 20 do
 			guard = guard + 1
@@ -10789,6 +11864,8 @@ script TowerRunManager extends Component
 					elseif c.kind == "item" and self.PlayerHp < self.PlayerMaxHp * 0.6 then
 						score = 40 + c.tier
 					end
+					-- 금테 카드 최우선
+					if score > 0 and self:ShopGoldBit(k) then score = score + 300 end
 					if score > bestScore then
 						best = k
 						bestScore = score
@@ -10797,15 +11874,12 @@ script TowerRunManager extends Component
 			end
 			if best > 0 and bestScore > 0 then
 				self:ShopBuy(best)
-			elseif rerolls < 2 and self.Meso >= self.ShopRerollCost + 10 then
-				rerolls = rerolls + 1
-				self:ShopReroll()
 			else
 				break
 			end
 		end
 		if self.Meso >= self.ShopLevelUpCost + 20 then self:ShopLevelUp() end
-		log("[VRF] shop auto buy meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(rerolls))
+		log("[VRF] shop auto buy meso=" .. tostring(self.Meso) .. " rerolls=" .. tostring(rerolls) .. " burst=" .. tostring(burst) .. " gold=" .. tostring(goldHit))
 	end
 
 end

@@ -7,7 +7,7 @@
 > **2026-12-08 폐지: 판 중·보스전 주문서 드롭(장비 뽑기 경험치).** 장비 뽑기 폐지로 `DropScrolls`가 아무것도 주지 않는다. 혼돈의 주문서(장신구용, 보스전 클리어 1장·방치 상자)와는 다른 것이다.
 > 1-3절 다이아 배분의 캐릭터 뽑기·장비 뽑기 비중은 설계 당시 기록이다. 두 뽑기는 폐지됐다.
 > 사용자 확정(2026-12-08): 하루 2시간·3배수·1년 꾸준히 플레이 → 약 25층. 1~5층은 빠르게, 그 뒤 며칠~몇 주, 25층 근처는 한 층에 한 달 안팎.
-> **계산 공통 가정**: 한 판 = 30스테이지 × 4웨이브 × 10마리 = 1,200마리(일반 1,179 · 정예 20 · 보스 1). 방치는 **하루 24시간분**(상한 12시간, 하루 3번 접속이라 넘치지 않음) + 보너스 상자 하루 6개(1시간치씩) = 메소·비약 하루 30시간치, 다이아 24시간치. 방치 층 = 클리어한 최고 층 + 1(`PlayerOffline.Floor`)이라 표의 "n층"은 도전 중인 층 n으로 계산한다.
+> **계산 공통 가정**: 한 판 = 30스테이지 × 2웨이브 × 5마리 = 300마리(일반 289 · 정예 10 · 보스 1. 2026-12-09 난이도 상향으로 1,200 → 300, `Combat/Difficulty-Floor1.md`). 방치는 **하루 24시간분**(상한 12시간, 하루 3번 접속이라 넘치지 않음) + 보너스 상자 하루 6개(1시간치씩) = 메소·비약 하루 30시간치, 다이아 24시간치. 방치 층 = 클리어한 최고 층 + 1(`PlayerOffline.Floor`)이라 표의 "n층"은 도전 중인 층 n으로 계산한다.
 
 ---
 
@@ -17,8 +17,8 @@
 - 한 판 = 한 층.
   - `RunConfig.csv` `FloorsPerStage`=1, `StagesPerFloor`=30.
   - `TowerRunManager.mlua:112`: 정예는 5·10·15·20·25스테이지, 보스는 30스테이지.
-  - 스테이지당 웨이브 4개(`WavesPerStage`), 웨이브당 10마리(`WaveSizeBase`).
-  - 정예 스테이지는 웨이브마다 정예 1마리다. 그래서 한 판에 **일반 1,179 + 정예 20 + 보스 1 = 1,200마리**가 나온다.
+  - 스테이지당 웨이브 2개(`WavesPerStage`), 웨이브당 5마리(`WaveSizeBase`, 2026-12-09 4×10 → 2×5).
+  - 정예 스테이지는 웨이브마다 정예 1마리다. 그래서 한 판에 **일반 289 + 정예 10 + 보스 1 = 300마리**가 나온다.
 - 층 클리어는 30스테이지 보스 처치다(`StageClear`, `TowerRunManager.mlua:5038`). 별은 성장 조건이 아니다.
   - 별 1: 클리어
   - 별 2: 제한 시간 `StarTimeLimit` 안
@@ -27,18 +27,18 @@
   - 계정 경험치는 완료 스테이지 비율 × 50%다(`AccountRules.mlua` `RunExp`).
 - 한 판 플레이 시간 목표는 약 15분이다.
   - `Docs/Run-Variety-Plan.md` 1-2절 추정은 11~17분.
-  - 오토 실측: 20스테이지 기준 전투 9분 43초, 선택 시간까지 13~15분.
+  - 오토 실측: 20스테이지 기준 전투 9분 43초, 선택 시간까지 13~15분. (스테이지당 40마리 시절 기록. 2026-12-09부터 스테이지당 10마리·체력 ×4, 추정 11~13분은 `Combat/Difficulty-Floor1.md` 3-4절)
 
 ### 0-2. 몬스터 능력치 공식
 - `TowerRunManager.mlua:5227`, `5152`:
   - 체력 = `(MonsterHpBase + MonsterHpPerLevel × statLv) × 타입배율 × stageMul × 등급배율 × FloorDiffMul`
   - 공격력도 같은 구조다.
 - `statLv`(`StageMonsterLevel`, `:5015`)는 FloorsPerStage=1이라 **항상 1층 몬스터 레벨(1)**이다.
-  - 그래서 기본 체력 30, 공격력 6으로 고정된다.
+  - 그래서 기본 체력 120, 공격력 2.5로 고정된다(2026-12-09 난이도 상향: 30·6 → 120·2.5, `Combat/Difficulty-Floor1.md`).
   - 층 난이도는 **`FloorDiffMul`이 전부 결정한다.**
 - `FloorDiffMul`(`:5028`): 1층 = 1, n층 = `FloorDiffFirst(1.5) × 2^((n−2)/FloorDiffDouble(5))`.
   - 25층 = 36.4배, 30층 = 72.8배.
-- `stageMul`: 층 안에서 1 → `LastStageStatMul`(2.5)로 선형 증가.
+- `stageMul`: 층 안에서 1 → `LastStageStatMul`(8)로 증가, 곡선 지수 `StageMulPow` 2 (2026-12-09 1층 난이도 상향, 이전 직선 2.5. `Combat/Difficulty-Floor1.md` 4-2절). 이 문서의 아래 층별 계산은 직선 2.5 기준이라 고층 실측으로 다시 확인해야 한다.
 - 등급 배율: 정예 체력 ×5·공격 ×2, 보스 체력 ×20·공격 ×3(`:307~312`).
 
 ### 0-3. 입장 에너지 (`Engrave/PlayerEngrave.mlua:227~229`)
@@ -57,9 +57,9 @@
 |---|---|---|
 | 금색 메소 | 스테이지 클리어마다 `(GoldMesoStageBase 20 + 층 × GoldMesoPerFloor 5) × (정예 2 / 보스 5)`. 판당 39배(일반 24 + 정예 5×2 + 보스 5). 10층 2,730 / 20층 4,680 / 25층 5,655 | `RunConfig.csv`, `TowerRunManager.mlua` `GiveGoldMeso` |
 | 성장의 비약 | 일반 0 · 정예 2 · 보스 6 → 판당 16 | `ElixirStage/Elite/Boss` |
-| 깃털 (15층 해금) | 일반 처치 1.5%(`FeatherChance`) → 1,179 × 1.5% ≈ 17.7. 정예·보스 처치 0~1(`BossFeatherMin/Max`) → 21 × 0.5 ≈ 10.5. 층 클리어 `StageFeatherBase 0 + 내림(층 × StageFeatherPerStage 0.25)` → 15층 3 / 20층 5 / 25층 6. 보물방 2~3(`TreasureFeatherMin/Max`, 판당 1번으로 가정 ≈ 2.5). **20층 판당 약 36개** | `RunConfig.csv`, `TowerRunManager.mlua:197~198` |
-| 큐브 (20층 해금) | 일반·정예 스테이지(29개) 클리어 미라클 `StageFreeChance` 15% → 판당 약 4.35. 보스 미라클 `BossCubeFree` 0. 보스 레드 `BossCubeRed` 1 + 정예 처치 레드 `EliteCubeRedChance` 2% × 20 = 0.4 → 판당 레드 약 1.4 | `RunConfig.csv`, `GearConfig.csv` |
-| 장비 | 일반 1% · 정예 35% · 보스 100%. 판당 1,179 × 1% + 20 × 35% + 1 ≈ 11.8 + 7 + 1 = **약 19.8개(배수 없음)**. 단계 = 1 + (층−1)/2.47 (+정예 1, +보스 2) | `GearConfig.csv` `DropGear*` |
+| 깃털 (15층 해금) | 일반 처치 6%(`FeatherChance`) → 289 × 6% ≈ 17.3. 정예·보스 처치 0~2(`BossFeatherMin/Max`) → 11 × 1 = 11. 층 클리어 `StageFeatherBase 0 + 내림(층 × StageFeatherPerStage 0.25)` → 15층 3 / 20층 5 / 25층 6. 보물방 2~3(`TreasureFeatherMin/Max`, 판당 1번으로 가정 ≈ 2.5). **20층 판당 약 36개** | `RunConfig.csv`, `TowerRunManager.mlua:197~198` |
+| 큐브 (20층 해금) | 일반·정예 스테이지(29개) 클리어 미라클 `StageFreeChance` 15% → 판당 약 4.35. 보스 미라클 `BossCubeFree` 0. 보스 레드 `BossCubeRed` 1 + 정예 처치 레드 `EliteCubeRedChance` 4% × 10 = 0.4 → 판당 레드 약 1.4 | `RunConfig.csv`, `GearConfig.csv` |
+| 장비 | 일반 4% · 정예 70% · 보스 100%. 판당 289 × 4% + 10 × 70% + 1 ≈ 11.6 + 7 + 1 = **약 19.6개(배수 없음)**. 단계 = 1 + (층−1)/2.47 (+정예 1, +보스 2) | `GearConfig.csv` `DropGear*` |
 | 열쇠 | 층 클리어 50%로 1개 (배수 없음) | `KeyDropChance`(코드 기본값 50), `RollFloorKey` |
 | 혼돈의 주문서 | 판에서는 안 나온다. 보스전 클리어 1장(`BossModeClear`), 방치 보너스 상자 4시간당 1장 | `TowerRunManager.mlua` `AddChaos(1)`, `OfflineConfig.csv` |
 | 주문서(장비 뽑기 경험치) | **2026-12-08 폐지.** 판 중·보스전 모두 지급 안 함 | `DropScrolls` |
@@ -364,8 +364,8 @@
 
 | 키 | 파일 | 개편 전 | 현재 | 1배 판당 |
 |---|---|---|---|---|
-| `FeatherChance` | RunConfig.csv | 1.5 | **1.5** (확정) | 일반 1,179마리 × 1.5% ≈ 17.7 |
-| `BossFeatherMin` / `BossFeatherMax` | RunConfig.csv | 2 / 4 | **0 / 1** | 정예 20 + 보스 1 → 약 10.5 (개편 전 63) |
+| `FeatherChance` | RunConfig.csv | 1.5 | **6** (2026-12-09 몬스터 수 1/4 보정) | 일반 289마리 × 6% ≈ 17.3 |
+| `BossFeatherMin` / `BossFeatherMax` | RunConfig.csv | 2 / 4 | **0 / 2** (2026-12-09 1 → 2) | 정예 10 + 보스 1 → 약 11 (개편 전 63) |
 | `StageFeatherBase` | RunConfig.csv | 3 | **0** | |
 | `StageFeatherPerStage` | RunConfig.csv | 1 | **0.25** | 층 클리어: 20층 5 / 25층 6 (개편 전 23 / 28) |
 | `TreasureFeatherMin/Max` | TowerRunManager.mlua:196 (코드 기본값) | 4 / 6 | **2 / 3** | 보물방 약 2.5 |
@@ -391,8 +391,8 @@
 
 | 키 | 파일 | 개편 전 | 현재 | 효과 |
 |---|---|---|---|---|
-| `DropGearNormal` | GearConfig.csv | 3 | **1** | 판당 약 43 → 약 19.8개(일반 1,179마리 기준). 하루 약 350 → 158. 보유 상한 300에 매일 닿지 않게 |
-| `DropGearElite` / `DropGearBoss` | GearConfig.csv | 35 / 100 | 그대로 | |
+| `DropGearNormal` | GearConfig.csv | 3 | **4** (2026-12-09 1 → 4) | 판당 약 19.6개(일반 289마리 기준). 하루 약 350 → 158. 보유 상한 300에 매일 닿지 않게 |
+| `DropGearElite` / `DropGearBoss` | GearConfig.csv | 35 / 100 | **70** / 100 (2026-12-09 정예 20 → 10마리 보정) | |
 | `DropTierFloors` | GearConfig.csv | 2.47 | 그대로 | 25층 드롭 10단계(보스 12) + 합성 → 약 15단계 |
 
 #### 열쇠·펫권·혼돈의 주문서

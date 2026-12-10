@@ -35,6 +35,7 @@
 - 기본 돌파 3개(UnlockLv 1): 스킬을 얻을 때부터 판에서 고를 수 있다.
 - 특수 돌파 3개(UnlockLv 3·5·7): 스킬 Lv.3·5·7에서 하나씩 열린다. Lv.7 돌파도 독특한 효과로, 압도적으로 강하지 않게 맞춘다(사용자 확정).
 - 덱이 판에 `breakLv[스킬] = 스킬 레벨`을 넘기고, 판은 `UnlockLv <= 스킬 레벨`인 돌파만 낸다. 판 안 돌파는 하단 상점에서 같은 스킬 3장마다 열리는 돌파 상점(`Run-Shop-Redesign.md`).
+- **빌드(2026-12-09)**: 직업마다 빌드 5개, 돌파마다 빌드 번호(`Build` 열). 상점은 이미 고른 빌드 돌파를 더 자주 낸다 → `Skills/Builds/README.md`.
 - 전투 구현: 나이트로드·보우마스터·바이퍼 = `Tower/JobCombat.Breaks()` 표, 히어로·비숍 = `HeroCombat`/`BishopCombat` 스킬별 코드.
 
 ## 5. 저장 (`OrbisSkillDeck`, `DeckVersion = 4`)
