@@ -762,18 +762,31 @@ script CharacterUILogic extends Logic
 		if needBooks <= 0 or level >= roster:MaxLevel() then growable = false end
 		local needMeso = roster:LevelMesoFor(needBooks)
 		local canOne = needBooks > 0 and have >= needBooks and mesoHave >= needMeso
-		self:SetShown("Detail/LvGauge", self._T.page == "info" and growable)
+		-- 2026-12-10: 최대 레벨이어도 게이지·버튼을 숨기지 않고 꽉 찬 게이지 + "MAX"로 보여 준다 (사용자 요청)
+		local maxed = c.unlocked and not growable
+		self:SetShown("Detail/LvGauge", self._T.page == "info" and (growable or maxed))
 		local gfill = self:E("Detail/LvGauge/Fill")
 		if isvalid(gfill) then
 			local ratio = 1
-			if needBooks > 0 then ratio = math.min(1, have / needBooks) end
+			if needBooks > 0 and not maxed then ratio = math.min(1, have / needBooks) end
 			gfill.UITransformComponent.RectSize = Vector2(math.max(24, math.floor(364 * ratio)), 34)
-			if have >= needBooks then gfill.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else gfill.SpriteGUIRendererComponent.Color = Color(1, 0.55, 0.45, 1) end
+			if maxed or have >= needBooks then gfill.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else gfill.SpriteGUIRendererComponent.Color = Color(1, 0.55, 0.45, 1) end
 		end
-		self:SetText("Detail/LvGauge/Text", self:Comma(have) .. " / " .. self:Comma(needBooks), nil)
+		if maxed then
+			self:SetText("Detail/LvGauge/Text", "MAX", nil)
+		else
+			self:SetText("Detail/LvGauge/Text", self:Comma(have) .. " / " .. self:Comma(needBooks), nil)
+		end
 		self:SetText("Detail/BtnLv1/Cost/Text", self:Comma(needMeso), mesoHave >= needMeso and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
-		self:BtnLabel("Detail/BtnLv1", "레벨업")
-		self:SetButton("Detail/BtnLv1", canOne and not busy)
+		self:SetShown("Detail/BtnLv1/Cost", not maxed)
+		self:BtnLabel("Detail/BtnLv1", maxed and "MAX" or "레벨업")
+		-- MAX일 때는 아래 메소 줄이 없으니 글자를 버튼 가운데로 내린다 (Labels는 공용 버튼이 눌림 위치로 쓰므로 그 안의 글자만 옮김)
+		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+			local le = self:E("Detail/BtnLv1" .. q)
+			if isvalid(le) then le.UITransformComponent.anchoredPosition = Vector2(0, maxed and -16 or 0) end
+		end
+		self:SetButton("Detail/BtnLv1", canOne and not busy and not maxed)
+		log("[VRF] char lv max=" .. tostring(maxed) .. " lv=" .. tostring(level))
 		-- 스킬 (미리보기 차수 기준: 그 차수에 쓸 수 있는 칸만 밝게)
 		-- 전직 개편: 칸 열림은 레벨 기준 (미리보기 차수면 그 차수 시작 레벨)
 		self._T.skillLevel = level
@@ -793,7 +806,7 @@ script CharacterUILogic extends Logic
 			self:SetText("Detail/PromoteInfo", "", nil)
 			self:SetShown("Detail/BtnUnlock", false)
 			local deckOk = self:Deck() ~= nil
-			self:SetShown("Detail/BtnLv1", self._T.page == "info" and growable) -- 최대 레벨이면 레벨업 버튼 숨김
+			self:SetShown("Detail/BtnLv1", self._T.page == "info" and (growable or maxed)) -- 최대 레벨이면 비활성 "MAX"
 			-- 스킬 탭 '스킬 뽑기'(파랑): 뽑기 화면 [스킬] 탭으로 이동
 			self:SetButton("Detail/PSkill/BtnDraw", deckOk and not busy)
 		end

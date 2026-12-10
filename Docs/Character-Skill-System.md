@@ -19,7 +19,7 @@
 | 궁극기 U | Ult | 30 |
 
 - 스킬 7개 = 액티브 3 + 패시브 3 + 궁극기 1. 표 `Data/CharSkillPoolTable.csv`(직업당 7줄). 칸 해금 레벨은 `PlayerSkillDeck.SlotLevels`.
-- 캐릭터 레벨 효과(공·방·체 +10% 등)는 `Data/CharLevelEffectTable.csv`. 캐릭터 레벨은 성장의 비약 + 메소로 올린다(`PlayerRoster`, `CharLevelTable` Lv30 누적 3,499,980).
+- 캐릭터 레벨 효과(공·방·체 +10% 등)는 `Data/CharLevelEffectTable.csv`. 캐릭터 레벨은 성장의 비약 + 메소로 올린다(`PlayerRoster`, `CharLevelTable` Lv30 누적 3,499,980). 정보 탭에서 최대 레벨(Lv.30)이면 비약 게이지는 꽉 찬 채 "MAX", 레벨업 버튼은 비활성 "MAX"로 남긴다(숨기지 않음, 2026-12-10).
 
 ## 3. 스킬 강화 (최대 Lv.7, 메소만)
 | 시도 | 1→2 | 2→3 | 3→4 | 4→5 | 5→6 | 6→7 |
