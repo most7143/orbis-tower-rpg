@@ -43,6 +43,8 @@ script CharacterUILogic extends Logic
 	property string AccSlotLabelRUIDs = "Ring=4108caccdc3c4eb08c08add3182154eb,Pendant=bbfaa9f561594002824bd9486f491e85,Earring=1054b2e393ee4741bb709440ac58f30f"
 	property string ChaosIconRUID = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
 	property integer AccPerPage = 21
+	-- 장신구 별 (원본 ToolTip/Equip/Star 2배, output/ui/abyss_acc/manifest.json star)
+	property string AccStarIconRUID = "a340d2601a544598a775b1bd7d045d41"
 	-- 2026-12-06 배치 탭 무대: 원본 캐릭터 선택창(Login.img/CharSelect) 발밑 빛기둥 effect/1 0~8 (150ms)
 	property string BurstRUIDs = "fcaaab3f7a5b48e8acdeca7e5ec55262,5add93fc2dce405ab598c3a1873633e1,094f7e6a31e842ffbb1c84da33f96c82,9eb58cc471274f50b5e58bd807d5d72b,388cc57abda8489c9c5cfc33523bc4a7,07b2eff670e04ff4a21df3576975ba8c,1ffab3cea37640fa888cf1eb375e2e0e,de37f036ed56430ab4cfddcc3bbc895e,c82a53c6629c40aea7e4d3ab97a22744"
 	property number BurstFrameTime = 0.15
@@ -539,7 +541,7 @@ script CharacterUILogic extends Logic
 		-- 장신구 보유·장착·주문서·메소 변화 감지용.
 		local g = self:Gear()
 		if g == nil then return "" end
-		return tostring(g.AccData) .. "|" .. tostring(g.AccEquip) .. "|" .. tostring(g.ChaosScroll) .. "|" .. tostring(g.GoldMeso)
+		return tostring(g.AccData) .. "|" .. tostring(g.AccEquip) .. "|" .. tostring(g.AbyssCoin) .. "|" .. tostring(g.GoldMeso)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2369,7 +2371,7 @@ script CharacterUILogic extends Logic
 		self:Bind(self:E("Detail/SkillInfo/BtnUnequip"), function() self:OnSkillUnequip() end)
 		self._T.accFilter = 1
 		self._T.accPage = 1
-		self._T.accSel = 0
+		self._T.accSel = ""
 		self._T.accSlot = 0
 		for k = 1, 3 do
 			local idx = k
@@ -2403,7 +2405,7 @@ script CharacterUILogic extends Logic
 		-- 왼쪽 목록(고정): 배치 탭이면 편성에 넣을 캐릭터 고르기, 다른 탭이면 그 캐릭터 보기.
 		self:FinishUpNow(true)
 		if self._T.page == "place" then self:OnPlaceCard(n) else self:OnInfoCard(n) end
-		self._T.accSel = 0
+		self._T.accSel = ""
 		self._T.poolSel = ""
 	end
 
@@ -2617,47 +2619,31 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method table AccState()
-		-- 장신구 보유·장착 파싱 결과 { items, byUid, eq, gear } (없으면 빈 표).
+		-- 장신구 상태 (2026-12-12 개편): { own = {Id = {star, spare}}, eq = {직업 = {칸 = Id}}, gear }.
 		local gear = self:Gear()
-		local out = { items = {}, byUid = {}, eq = {}, gear = gear }
+		local out = { own = {}, eq = {}, gear = gear }
 		if gear == nil then return out end
-		out.items = gear:ParseAccItems(gear.AccData or "") or {}
+		out.own = gear:ParseAccOwned(gear.AccData or "") or {}
 		out.eq = gear:ParseAccEquip(gear.AccEquip or "") or {}
-		for _, it in ipairs(out.items) do out.byUid[it.uid] = it end
 		return out
 	end
 
 	@ExecSpace("ClientOnly")
-	method string AccOwner(table eq, integer uid)
-		-- 그 장신구를 낀 직업 Id ("" = 아무도 안 낌).
-		for job, slots in pairs(eq) do
-			for _, u in pairs(slots) do
-				if u == uid then return job end
-			end
-		end
-		return ""
-	end
-
-	@ExecSpace("ClientOnly")
 	method table AccFiltered(table st)
-		-- 거르기(전체·반지·펜던트·귀고리) 적용 + 등급 높은 순 → 최근 순.
+		-- 거르기(전체·반지·펜던트·귀고리): 63종 표 순서 그대로(부위마다 일반 3 · 레어 3 · 에픽 3 · 유니크 5 · 레전더리 7). 보유 안 한 것도 흐리게 보인다.
 		local slots = { "", "Ring", "Pendant", "Earring" }
 		local want = slots[self._T.accFilter or 1] or ""
 		local list = {}
-		for _, it in ipairs(st.items) do
-			local d = st.gear:AccDef(it.id)
-			if d ~= nil and (want == "" or d.slot == want) then table.insert(list, it) end
+		if st.gear == nil then return list end
+		for _, d in ipairs(st.gear:AccAllList()) do
+			if want == "" or d.slot == want then table.insert(list, d) end
 		end
-		table.sort(list, function(a, b)
-			if a.grade ~= b.grade then return a.grade > b.grade end
-			return a.uid > b.uid
-		end)
 		return list
 	end
 
 	@ExecSpace("ClientOnly")
 	method void SetGradeFrame(string rel, any gear, integer grade, boolean shown)
-		-- 등급 테두리 색 (GradeTable 색). 2026-12-12: 테두리 그림 = 6px 흰 테두리(growth_neutral/outline_white_thick)에 등급 색 — 옛 3px 파랑은 얇고 색이 탁했다.
+		-- 등급 테두리 색 (GradeTable 색). 2026-12-12: 테두리 그림 = 6px 흰 테두리(growth_neutral/outline_white_thick)에 등급 색.
 		local e = self:E(rel)
 		if not isvalid(e) then return end
 		if e.Enable ~= shown then e:SetEnable(shown) end
@@ -2670,33 +2656,65 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void FillAccOpts(string rel, any gear, table it, integer maxLines)
-		-- 옵션 줄 글자 (rel .. "/Opt1~").
-		for k = 1, maxLines do
-			local o = it ~= nil and it.opts[k] or nil
-			local s = ""
-			if o ~= nil then s = gear:AccOptLabel(o[1], o[2]) end
-			self:SetText(rel .. "/Opt" .. tostring(k), s, k == 1 and self.GoodColor or Color(0.20, 0.42, 0.62, 1))
+	method string StarText(integer star, integer maxStar)
+		-- 별 표시 "★★★☆☆".
+		local s = ""
+		for k = 1, maxStar do
+			if k <= star then s = s .. "★" else s = s .. "☆" end
 		end
+		return s
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillAccInfoLines(string rel, any gear, string id, integer star, table st)
+		-- 정보 줄: 1 대표 효과(별 반영) · 2 세트 2세트 · 3 세트 3세트 · 4 다음 별 값. 지금 캐릭터가 세트를 맞췄으면 초록.
+		local d = gear:AccDef(id)
+		local lines = { "", "", "", "" }
+		local colors = { self.GoodColor, self.SubColor, self.SubColor, self.SubColor }
+		if d ~= nil then
+			lines[1] = gear:AccOptLabel(d.effect, gear:AccValue(id, star))
+			local s = gear:AccSet(d.setId)
+			if s ~= nil then
+				local n = 0
+				local mine = st.eq[self._T.sel or ""] or {}
+				for _, v in pairs(mine) do
+					local vd = gear:AccDef(v)
+					if vd ~= nil and vd.setId == s.id then n = n + 1 end
+				end
+				local function join(list)
+					local parts = {}
+					for _, e in ipairs(list) do table.insert(parts, gear:AccOptLabel(e[1], e[2])) end
+					return table.concat(parts, " · ")
+				end
+				lines[2] = s.name .. " (2) " .. join(s.pc2)
+				lines[3] = s.name .. " (3) " .. join(s.pc3)
+				if n >= 2 then colors[2] = self.GoodColor end
+				if n >= 3 then colors[3] = self.GoodColor end
+			end
+			if star < gear:AccStarMax() then
+				lines[4] = "★" .. tostring(star + 1) .. "  " .. gear:AccOptLabel(d.effect, gear:AccValue(id, star + 1))
+			end
+		end
+		for k = 1, 4 do self:SetText(rel .. "/Opt" .. tostring(k), lines[k], colors[k]) end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void RefreshAccPage(string job, boolean unlocked, boolean busy)
-		-- 장신구 탭: 왼쪽 이 캐릭터 3칸, 오른쪽 거르기·보유 칸(쪽 넘김)·고른 장신구 상세·합성/주문서/장착.
+		-- 장신구 탭 (2026-12-12 개편): 왼쪽 이 캐릭터 3칸, 오른쪽 거르기·63종 칸(보유 안 한 것 흐림)·고른 장신구 상세·별 합성/자동 합성/장착.
 		if self._T.page ~= "acc" then return end
 		local st = self:AccState()
 		local gear = st.gear
 		if gear == nil then return end
 		local slotIds = { "Ring", "Pendant", "Earring" }
 		local mine = st.eq[job] or {}
+		local maxStar = gear:AccStarMax()
 		for k = 1, 3 do
 			local rel = "Detail/PAcc/Slot" .. tostring(k)
-			-- 실행 중 자식 순서가 파일과 달라 Icon 이 Box 밑에 깔려 흐리게 보였다(2026-12-12) → Box 를 맨 아래로.
 			local sbox = self:E(rel .. "/Box")
 			if isvalid(sbox) and _UILogic:GetSiblingIndex(sbox.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(sbox.UITransformComponent, 0) end
-			local uid = mine[slotIds[k]] or 0
-			local it = st.byUid[uid]
-			local d = it ~= nil and gear:AccDef(it.id) or nil
+			local id = mine[slotIds[k]]
+			local o = id ~= nil and st.own[id] or nil
+			local d = o ~= nil and gear:AccDef(id) or nil
 			local icon = self:E(rel .. "/Icon")
 			if isvalid(icon) then
 				self:AccIcon(icon, d)
@@ -2707,9 +2725,13 @@ script CharacterUILogic extends Logic
 				_IconLogic:Set(lab, string.match(self.AccSlotLabelRUIDs, slotIds[k] .. "=(%w+)") or "")
 				if lab.Enable ~= (d == nil) then lab:SetEnable(d == nil) end
 			end
-			self:SetGradeFrame(rel .. "/Grade", gear, it ~= nil and it.grade or 1, it ~= nil)
-			self:SetText(rel .. "/Name", d ~= nil and d.name or "", self.TextColor)
-			self:FillAccOpts(rel, gear, it, 4)
+			self:SetGradeFrame(rel .. "/Grade", gear, d ~= nil and d.grade or 1, d ~= nil)
+			self:SetText(rel .. "/Name", d ~= nil and (d.name .. " " .. self:StarText(o.star, maxStar)) or "", self.TextColor)
+			if d ~= nil then
+				self:FillAccInfoLines(rel, gear, id, o.star, st)
+			else
+				for n = 1, 4 do self:SetText(rel .. "/Opt" .. tostring(n), "", nil) end
+			end
 			_UIButtonLogic:SetSelected(self:E(rel), k == self._T.accSlot)
 		end
 		for k = 1, 4 do _UIButtonLogic:SetSelected(self:E("Detail/PAcc/F" .. tostring(k)), k == (self._T.accFilter or 1)) end
@@ -2719,29 +2741,36 @@ script CharacterUILogic extends Logic
 		self._T.accPage = math.max(1, math.min(pages, self._T.accPage or 1))
 		local base = (self._T.accPage - 1) * per
 		self._T.accCells = {}
+		local ownedN = 0
+		for _, _ in pairs(st.own) do ownedN = ownedN + 1 end
 		for k = 1, per do
 			local rel = "Detail/PAcc/Grid/C" .. tostring(k)
-			local it = list[base + k]
-			self:SetShown(rel, it ~= nil)
-			if it ~= nil then
-				self._T.accCells[k] = it.uid
-				local d = gear:AccDef(it.id)
+			local d = list[base + k]
+			self:SetShown(rel, d ~= nil)
+			if d ~= nil then
+				local o = st.own[d.id]
+				self._T.accCells[k] = d.id
 				local icon = self:E(rel .. "/Icon")
-				if isvalid(icon) then self:AccIcon(icon, d) icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) end
-				self:SetGradeFrame(rel .. "/Grade", gear, it.grade, true)
-				local owner = self:AccOwner(st.eq, it.uid)
-				self:SetShown(rel .. "/OwnerBg", owner ~= "")
+				if isvalid(icon) then
+					self:AccIcon(icon, d)
+					-- 보유 안 한 칸은 흐리게 (알파 0.35, 설계서 4-1)
+					if o == nil then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0.35) end
+				end
+				self:SetGradeFrame(rel .. "/Grade", gear, d.grade, true)
+				local owner = gear:AccOwnerOf(st.eq, d.id)
+				self:SetShown(rel .. "/OwnerBg", owner ~= "" or (o ~= nil and o.star > 0))
 				if owner ~= "" then
-					local oj = self:JobById(owner)
 					local roster = self:Roster()
 					local nm = owner
-					if roster ~= nil and oj ~= nil then
+					if roster ~= nil then
 						local oc = (roster:ParseCharData(roster.CharData) or {})[owner]
 						nm = self:PlainName(roster:TierName(owner, oc ~= nil and oc.tier or 1))
 					end
 					self:SetText(rel .. "/OwnerBg/Text", nm, nil)
+				elseif o ~= nil and o.star > 0 then
+					self:SetText(rel .. "/OwnerBg/Text", "★" .. tostring(o.star), nil)
 				end
-				_UIButtonLogic:SetSelected(self:E(rel), it.uid == self._T.accSel)
+				_UIButtonLogic:SetSelected(self:E(rel), d.id == self._T.accSel)
 			end
 		end
 		self:SetText("Detail/PAcc/Page", tostring(self._T.accPage) .. " / " .. tostring(pages), self.SubColor)
@@ -2750,87 +2779,79 @@ script CharacterUILogic extends Logic
 		self:SetShown("Detail/PAcc/Page", pages > 1)
 		self:SetButton("Detail/PAcc/Prev", self._T.accPage > 1)
 		self:SetButton("Detail/PAcc/Next", self._T.accPage < pages)
-		-- 상세: 고른 보유 장신구 또는 고른 장착 칸의 장신구 (선택은 둘 중 한 곳만, 2026-12-10). 자동 선택 없음.
-		local selUid = self:AccSelUid(st)
-		local it = st.byUid[selUid]
+		-- 상세: 고른 칸(보유 칸 또는 장착 칸)의 장신구. 보유 안 한 것도 정보는 보이고 버튼만 막는다.
+		local selId = self:AccSelId(st)
+		local d = gear:AccDef(selId)
+		local o = d ~= nil and st.own[selId] or nil
 		local I = "Detail/PAcc/Info"
-		local has = it ~= nil
-		-- 아무것도 안 골랐으면 정보창을 띄우지 않는다 (보유 장신구가 하나도 없을 때만 안내 문구)
-		self:SetShown(I, has or #st.items == 0)
+		local has = d ~= nil
+		self:SetShown(I, has or ownedN == 0)
 		for _, r in ipairs({ "Box", "Grade", "Icon", "Name", "GradeText", "Opt1", "Opt2", "Opt3", "Opt4", "BtnChaos", "BtnEquip", "BtnUnequip" }) do self:SetShown(I .. "/" .. r, has) end
-		self:SetText(I .. "/Empty", has and "" or (#st.items == 0 and "장신구 뽑기에서 얻을 수 있습니다" or ""), self.SubColor)
+		self:SetText(I .. "/Empty", has and "" or (ownedN == 0 and "심연에서 얻을 수 있습니다" or ""), self.SubColor)
 		if has then
-			local d = gear:AccDef(it.id)
+			local star = o ~= nil and o.star or 0
 			local ibox = self:E(I .. "/Box")
 			if isvalid(ibox) and _UILogic:GetSiblingIndex(ibox.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(ibox.UITransformComponent, 0) end
 			self:AccIcon(self:E(I .. "/Icon"), d)
-			self:SetGradeFrame(I .. "/Grade", gear, it.grade, true)
-			self:SetText(I .. "/Name", d ~= nil and d.name or it.id, self.TextColor)
-			self:SetText(I .. "/GradeText", gear:AccGradeName(it.grade), gear:AccGradeColor(it.grade))
-			self:FillAccOpts(I, gear, it, 4)
-			local owner = self:AccOwner(st.eq, it.uid)
-			local chaos = math.floor(gear.ChaosScroll or 0)
-			-- 재화는 이름 대신 아이콘 + 숫자 (사용자 확정 2026-12-09)
+			if o == nil then self:E(I .. "/Icon").SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0.35) end
+			self:SetGradeFrame(I .. "/Grade", gear, d.grade, true)
+			self:SetText(I .. "/Name", d.name, self.TextColor)
+			self:SetText(I .. "/GradeText", gear:AccGradeName(d.grade) .. "  " .. self:StarText(star, maxStar), gear:AccGradeColor(d.grade))
+			self:FillAccInfoLines(I, gear, selId, star, st)
+			local owner = gear:AccOwnerOf(st.eq, selId)
+			-- 별 합성: 예비 n/필요 (별 아이콘 + 숫자). 가득 차면 초록. 5성이면 MAX.
+			local need = o ~= nil and gear:AccNeed(d.grade, o.star) or 0
+			local spare = o ~= nil and o.spare or 0
 			self:BtnLabel(I .. "/BtnChaos", "")
-			self:SetCostRow(I .. "/BtnChaos/Cost", self.ChaosIconRUID, self:Comma(chaos), nil)
-			self:SetButton(I .. "/BtnChaos", chaos > 0 and not busy)
+			if o ~= nil and need <= 0 then
+				self:SetCostRow(I .. "/BtnChaos/Cost", self.AccStarIconRUID, "MAX", nil)
+			else
+				self:SetCostRow(I .. "/BtnChaos/Cost", self.AccStarIconRUID, tostring(spare) .. "/" .. tostring(need), (need > 0 and spare >= need) and self.GoodColor or nil)
+			end
+			self:SetButton(I .. "/BtnChaos", o ~= nil and need > 0 and spare >= need and not busy)
 			self:SetShown(I .. "/BtnEquip", owner ~= job)
 			self:SetShown(I .. "/BtnUnequip", owner == job)
-			self:SetButton(I .. "/BtnEquip", unlocked and not busy)
+			self:SetButton(I .. "/BtnEquip", o ~= nil and unlocked and not busy)
 			self:SetButton(I .. "/BtnUnequip", not busy)
 		end
-		-- 합성: 고른 장신구 + 같은 부위·등급의 안 낀 장신구 2개 (레전더리 제외)
-		local mats = self:AccMergeMats(st, it)
-		self:SetButton("Detail/PAcc/BtnMerge", mats ~= nil and not busy)
-		local key = job .. ":" .. tostring(#st.items) .. ":" .. tostring(selUid) .. ":" .. tostring(gear.AccEquip)
+		-- 자동 합성: 합성할 수 있는 장신구가 하나라도 있으면 켠다
+		local canAny = false
+		for id, oo in pairs(st.own) do
+			local dd = gear:AccDef(id)
+			if dd ~= nil then
+				local nd = gear:AccNeed(dd.grade, oo.star)
+				if nd > 0 and oo.spare >= nd then canAny = true end
+			end
+		end
+		self:BtnLabel("Detail/PAcc/BtnMerge", "자동 합성")
+		self:SetButton("Detail/PAcc/BtnMerge", canAny and not busy)
+		local key = job .. ":" .. tostring(ownedN) .. ":" .. tostring(selId) .. ":" .. tostring(gear.AccEquip) .. ":" .. tostring(gear.AccData)
 		if self._T.accLogKey ~= key then
 			self._T.accLogKey = key
-			log("[VRF] charui acc job=" .. job .. " items=" .. tostring(#st.items) .. " page=" .. tostring(self._T.accPage) .. "/" .. tostring(pages) .. " sel=" .. tostring(selUid) .. " merge=" .. tostring(mats ~= nil))
+			log("[VRF] charui acc job=" .. job .. " owned=" .. tostring(ownedN) .. " page=" .. tostring(self._T.accPage) .. "/" .. tostring(pages) .. " sel=" .. tostring(selId) .. " auto=" .. tostring(canAny))
 		end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void AccIcon(Entity e, any d)
-		-- 장신구 아이콘: 아바타 아이템(귀고리 등)은 thumbnail:// 로, 나머지는 스프라이트로.
+		-- 장신구 아이콘 (원본 아이콘을 올린 스프라이트).
 		if not isvalid(e) then return end
 		if d == nil or (d.icon or "") == "" then _IconLogic:Set(e, "") return end
-		if d.avatar then _IconLogic:SetThumb(e, d.icon) else _IconLogic:Set(e, d.icon) end
+		_IconLogic:Set(e, d.icon)
 		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 	end
 
 	@ExecSpace("ClientOnly")
-	method any AccMergeMats(table st, any it)
-		-- 합성 재료 3개 uid (고른 것 포함) 또는 nil.
-		if it == nil or st.gear == nil then return nil end
-		if it.grade >= 5 then return nil end
-		if self:AccOwner(st.eq, it.uid) ~= "" then return nil end
-		local d = st.gear:AccDef(it.id)
-		if d == nil then return nil end
-		local mats = { it.uid }
-		local cands = {}
-		for _, o in ipairs(st.items) do
-			local od = st.gear:AccDef(o.id)
-			if o.uid ~= it.uid and o.grade == it.grade and od ~= nil and od.slot == d.slot and self:AccOwner(st.eq, o.uid) == "" then table.insert(cands, o) end
-		end
-		table.sort(cands, function(a, b) return a.uid < b.uid end)
-		for k = 1, 2 do
-			if cands[k] == nil then return nil end
-			table.insert(mats, cands[k].uid)
-		end
-		return mats
-	end
-
-	@ExecSpace("ClientOnly")
-	method integer AccSelUid(table st)
-		-- 지금 고른 장신구 uid: 보유 칸 선택이 우선, 아니면 고른 장착 칸에 낀 것. 없으면 0.
-		local uid = self._T.accSel or 0
-		if st.byUid[uid] ~= nil then return uid end
+	method string AccSelId(table st)
+		-- 지금 고른 장신구 Id: 보유 칸 선택이 우선, 아니면 고른 장착 칸에 낀 것. 없으면 "".
+		local id = self._T.accSel or ""
+		if id ~= "" and st.gear ~= nil and st.gear:AccDef(id) ~= nil then return id end
 		if (self._T.accSlot or 0) > 0 then
 			local slotIds = { "Ring", "Pendant", "Earring" }
-			uid = (st.eq[self._T.sel or ""] or {})[slotIds[self._T.accSlot]] or 0
-			if st.byUid[uid] ~= nil then return uid end
+			id = (st.eq[self._T.sel or ""] or {})[slotIds[self._T.accSlot]] or ""
+			if id ~= "" then return id end
 		end
-		return 0
+		return ""
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2844,17 +2865,16 @@ script CharacterUILogic extends Logic
 			self._T.accFilter = k + 1
 			self._T.accPage = 1
 		end
-		self._T.accSel = 0
+		self._T.accSel = ""
 		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnAccCell(integer k)
-		-- 보유 칸: 상세에 그 장신구.
-		local uid = (self._T.accCells or {})[k] or 0
-		if uid == 0 then return end
-		-- 보유 칸을 고르면 장착 칸 선택은 푼다(부위 거르기는 유지). 같은 칸을 다시 누르면 선택 해제.
-		if self._T.accSel == uid then self._T.accSel = 0 else self._T.accSel = uid end
+		-- 칸: 상세에 그 장신구 (같은 칸을 다시 누르면 선택 해제).
+		local id = (self._T.accCells or {})[k] or ""
+		if id == "" then return end
+		if self._T.accSel == id then self._T.accSel = "" else self._T.accSel = id end
 		self._T.accSlot = 0
 		self:Refresh()
 	end
@@ -2863,60 +2883,56 @@ script CharacterUILogic extends Logic
 	method void OnAccEquip()
 		-- 장착: 고른 장신구를 지금 캐릭터의 그 부위 칸에 (다른 캐릭터가 꼈으면 옮겨 낌).
 		local st = self:AccState()
-		local it = st.byUid[self:AccSelUid(st)]
-		if it == nil or st.gear == nil then return end
-		local d = st.gear:AccDef(it.id)
+		local id = self:AccSelId(st)
+		if st.gear == nil or st.own[id] == nil then return end
+		local d = st.gear:AccDef(id)
 		if d == nil then return end
-		st.gear:RequestAccEquip(self._T.sel, d.slot, it.uid)
 		self._T.accPending = { kind = "equip", data = st.gear.AccData .. "|" .. st.gear.AccEquip }
+		st.gear:RequestAccEquip(self._T.sel, d.slot, id)
 		self:MarkPending("acc", "equip")
-		log("[VRF] charui acc equip req job=" .. tostring(self._T.sel) .. " slot=" .. d.slot .. " uid=" .. tostring(it.uid))
+		log("[VRF] charui acc equip req job=" .. tostring(self._T.sel) .. " slot=" .. d.slot .. " id=" .. id)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnAccUnequip()
 		-- 해제: 지금 캐릭터에서 그 장신구를 뺀다.
 		local st = self:AccState()
-		local it = st.byUid[self:AccSelUid(st)]
-		if it == nil or st.gear == nil then return end
-		local d = st.gear:AccDef(it.id)
+		local id = self:AccSelId(st)
+		local d = st.gear ~= nil and st.gear:AccDef(id) or nil
 		if d == nil then return end
 		self._T.accPending = { kind = "equip", data = st.gear.AccData .. "|" .. st.gear.AccEquip }
-		st.gear:RequestAccEquip(self._T.sel, d.slot, 0)
+		st.gear:RequestAccEquip(self._T.sel, d.slot, "")
 		self:MarkPending("acc", "unequip")
 		log("[VRF] charui acc unequip req job=" .. tostring(self._T.sel) .. " slot=" .. d.slot)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnAccMerge()
-		-- 합성: 고른 장신구 + 같은 부위·등급 2개 → 서버. 결과는 보유 목록 변화로 확인(새 uid 등급 비교).
+		-- 자동 합성: 전 부위 낮은 등급부터 가능한 만큼 별 +1.
 		local st = self:AccState()
-		local it = st.byUid[self:AccSelUid(st)]
-		local mats = self:AccMergeMats(st, it)
-		if mats == nil then return end
-		local before = {}
-		for _, o in ipairs(st.items) do before[o.uid] = true end
-		self._T.accPending = { kind = "merge", grade = it.grade, before = before, data = st.gear.AccData .. "|" .. st.gear.AccEquip }
-		st.gear:RequestAccMerge(mats[1], mats[2], mats[3])
-		self:MarkPending("acc", "merge")
-		log("[VRF] charui acc merge req " .. tostring(mats[1]) .. "," .. tostring(mats[2]) .. "," .. tostring(mats[3]) .. " grade=" .. tostring(it.grade))
+		if st.gear == nil then return end
+		self._T.accPending = { kind = "auto", data = st.gear.AccData .. "|" .. st.gear.AccEquip }
+		st.gear:RequestAccAutoFuse()
+		self:MarkPending("acc", "auto")
+		log("[VRF] charui acc autofuse req")
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnAccChaos()
-		-- 혼돈의 주문서: 고른 장신구의 옵션 수치를 다시 굴린다.
+		-- 별 합성: 고른 장신구 별 +1 (예비가 필요 수만큼 있을 때).
 		local st = self:AccState()
-		local it = st.byUid[self:AccSelUid(st)]
-		if it == nil or st.gear == nil or (st.gear.ChaosScroll or 0) <= 0 then return end
-		self._T.accPending = { kind = "chaos", uid = it.uid, data = st.gear.AccData .. "|" .. st.gear.AccEquip }
-		st.gear:RequestAccChaos(it.uid)
-		self:MarkPending("acc", "chaos")
-		log("[VRF] charui acc chaos req uid=" .. tostring(it.uid))
+		local id = self:AccSelId(st)
+		local o = st.own[id]
+		if st.gear == nil or o == nil then return end
+		self._T.accPending = { kind = "fuse", id = id, star = o.star, data = st.gear.AccData .. "|" .. st.gear.AccEquip }
+		st.gear:RequestAccFuse(id)
+		self:MarkPending("acc", "fuse")
+		log("[VRF] charui acc fuse req id=" .. id .. " star=" .. tostring(o.star))
 	end
 
 	@ExecSpace("ClientOnly")
 	method void CheckAccResult()
-		-- 합성·주문서 결과: AccData 가 바뀌면 문구·연출. 합성은 새 uid 를 골라 둔다.
+		-- 합성 결과: AccData 가 바뀌면 연출(성장 실행 → 성공, 5성은 등급색 공개).
 		local pend = self._T.accPending
 		if pend == nil or pend.data == nil then return end
 		local gear = self:Gear()
@@ -2924,27 +2940,19 @@ script CharacterUILogic extends Logic
 		self._T.accPending = nil
 		self._T.pendingAt = nil
 		local st = self:AccState()
-		if pend.kind == "merge" then
-			local newIt = nil
-			for _, o in ipairs(st.items) do
-				if pend.before[o.uid] == nil then newIt = o end
+		if pend.kind == "fuse" then
+			local o = st.own[pend.id]
+			local d = gear:AccDef(pend.id)
+			if o ~= nil and d ~= nil then
+				self:Fx("Detail/PAcc/Info/Box", "fx_success")
+				if o.star >= gear:AccStarMax() then self:Fx("Detail/PAcc/Info/Box", "fx_get") end
+				_UISoundLogic:Play("buy")
+				log("[VRF] charui acc fuse result id=" .. pend.id .. " star=" .. tostring(pend.star) .. "->" .. tostring(o.star))
 			end
-			if newIt ~= nil then
-				self._T.accSel = newIt.uid
-				if newIt.grade > pend.grade then
-					self:ShowMsg("합성 성공! " .. gear:AccGradeName(newIt.grade), self.GoodColor)
-					_UISoundLogic:Play("buy")
-				else
-					self:ShowMsg("합성 실패... 같은 등급", self.SubColor)
-					_UISoundLogic:Play("fail")
-				end
-				self:Fx("Detail/PAcc/Info/Box", "fx_get")
-				log("[VRF] charui acc merge result uid=" .. tostring(newIt.uid) .. " grade=" .. tostring(pend.grade) .. "->" .. tostring(newIt.grade))
-			end
-		elseif pend.kind == "chaos" then
-			self:Fx("Detail/PAcc/Info/Box", "fx_get")
+		elseif pend.kind == "auto" then
+			self:Fx("Detail/PAcc/Info/Box", "fx_success")
 			_UISoundLogic:Play("buy")
-			log("[VRF] charui acc chaos result uid=" .. tostring(pend.uid))
+			log("[VRF] charui acc autofuse result")
 		end
 		self:Refresh()
 	end

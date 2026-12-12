@@ -125,6 +125,27 @@ script TowerRunManager extends Component
 	-- 보스 개편 (Docs/Boss/Boss-Stage-Spec.md): 판 종류 normal / boss(보스 탭 보스전), 보스전 보스·단계, 보스전 정산 결과
 	@Sync
 	property string RunMode = "normal"
+	-- 심연 판 (Docs/Plans/20261212-Abyss-Accessory-Set.md 6절, RunMode "abyss"): 깊이(0 = 심연 아님)·구역 이름·적 체력 배율(툴팁)·판 끝 드롭 "Id:새로:코인,..."·클리어 코인
+	@Sync
+	property integer AbyssDepth = 0
+	@Sync
+	property string AbyssZone = ""
+	@Sync
+	property number AbyssHpMul = 1
+	@Sync
+	property string AbyssDrops = ""
+	@Sync
+	property integer AbyssCoinGot = 0
+	-- 심연 판 시작 순번 (HUD 구역 이름 띠를 판마다 한 번)
+	@Sync
+	property integer AbyssRunNo = 0
+	-- 블레이징썬 3세트 피닉스 그림 (원본 Skill 311.img/skill/3111005 summon, MSW 팩 skill/311.img/skill/3111005)
+	property string PhoenixIntroRUID = "46198aa7dd8245b59ea37305c57df9f0"
+	property string PhoenixLoopRUID = "5acca2e3f77842bbb4a257c81f3b799c"
+	property string PhoenixAttackRUID = "64658cc8a2b54c3bb023593d90a08c7c"
+	property string PhoenixDieRUID = "f5a1e8e491904f24b13a6381ca860b2a"
+	property string PhoenixHitRUID = "3a436ae129ae4aab8ca9533d8864afc7"
+	property number PhoenixAttackTime = 1.9
 	@Sync
 	property string BossRunId = ""
 	@Sync
@@ -291,17 +312,21 @@ script TowerRunManager extends Component
 	property integer ShopLevelUpXp = 4
 	property integer ShopStageXp = 2
 	property integer ShopBreakEvery = 3
+	-- 2026-12-12: 상점 스킬 카드 — 안 배운 스킬 등장 가중치(배운 스킬 = 1), 같은 스킬 추가 구매마다 그 스킬 피해 +ShopStarDmgPer%
+	property number ShopNewSkillW = 3
+	property number ShopStarDmgPer = 10
+	-- 2026-12-12 사용자 확정: 1단계 스킬 카드 후보 = 캐릭터마다 주력 액티브 1 + 전용 패시브 1. 패시브도 사야 생기고 ★마다 패시브 레벨 +ShopPassiveLvPerStar (최대 ★ShopPassiveMaxStar)
+	property boolean ShopPassiveCard = true
+	property integer ShopPassiveLvPerStar = 2
+	property integer ShopPassiveMaxStar = 3
 	property integer ShopItemBuffSec = 30
 	-- 레벨별 다음 레벨까지 경험치 (마지막 레벨은 최고), 레벨별 등급 1~5 확률(%), 카드 종류 가중치
 	property string ShopXpTable = "2|6|10|20|36|56"
-	-- 판 다양화(2026-12-04): 층의 기운 = 판 시작마다 규칙 1개 ("Id|아이콘|이름|설명"), 붉은 길 = 위험한 갈림길
-	@Sync
-	property string FloorRule = ""
+	-- 판 다양화(2026-12-04): 붉은 길 = 위험한 갈림길. 층의 기운(판마다 규칙 1개)은 2026-12-12 사용자 요청으로 제거
 	property string BlessTableName = "BlessTable"
 	property string BlessStages = "1,11"
 	@Sync
 	property boolean TrialStage = false
-	property string FloorRuleTableName = "FloorRuleTable"
 	property string TrialAfter = "7,13"
 	-- 보물 방(2026-12-05): 층마다 이 스테이지들 중 하나가 무작위로 보물 방(몬스터 없이 상자 3개 중 1개)
 	property string TreasureStages = "9,16"
@@ -343,7 +368,7 @@ script TowerRunManager extends Component
 	-- 능력치 카드: 효과:등급당 값:아이콘 (원본 아이템 아이콘)
 	property string ShopStatDefs = "AtkPct:4:723dcff9bf824f31b272c30f6ff476ad,Crit:2:254e97f1c7674dc5a927ee8cdf26cff4,HpPct:6:6efc330a0cfc4a7f988275404d3bf8b7"
 	-- 소비 아이템: Id:등급:효과:값:아이콘:이름
-	property string ShopItemDefs = "Red:1:Heal:20:234aca1a4ce946119b68e3717991e775:빨간 포션,Elixir:2:Heal:50:1a0816991d0b4274ad2ab5e0abfafbb4:엘릭서,Pill:3:AtkBuff:25:55951b4ac1c04198a6a2c4a746c47e35:전사의 알약,Power:4:Heal:100:2be16f5135ae4fb2bd07b7b13c63f26e:파워 엘릭서"
+	property string ShopItemDefs = "Red:1:Heal:20:234aca1a4ce946119b68e3717991e775:빨간 포션,Elixir:2:Heal:50:00000001b5003300db5f1e4304eb53c5:엘릭서,Pill:3:AtkBuff:25:55951b4ac1c04198a6a2c4a746c47e35:전사의 알약,Power:4:Heal:100:00000001b5003300816dd30a4311ab2d:파워 엘릭서,ManaE:2:Mana:50:00000001b50033008210bf83f45ebb0f:마나 엘릭서,Sharp:3:CritBuff:15:15abb3b6913a4facabf28cd7ac8e4f87:명사수의 물약,Sage:3:Ult:30:5141d590a4ce423897a7c36dd0fa1879:현자의 물약,Cure:2:Cleanse:0:37ba20c9cd1b4597b8f7d5dce7c786b6:만병통치약"
 	-- 이번 판 장비 뽑기 경험치 합계 (주문서 하급·중급·상급 × GearConfig ScrollToGachaExp1~3, 배수 포함). 결과창 표시용, 실제 지급은 PlayerGear.AddScrolls
 	@Sync
 	property integer RunScrollExp = 0
@@ -353,6 +378,9 @@ script TowerRunManager extends Component
 	-- 정비소·장신구 (설계 문서 8장): 장착 상태·진열대를 JSON으로 클라이언트에 보낸다
 	@Sync
 	property string AccessoryJson = ""
+	-- 장신구 세트 특수 효과 첫 발동 띠 "번호|아이콘RUID|제목" (번호가 바뀔 때 HUD 가 한 번 띄운다, 2026-12-12)
+	@Sync
+	property string AccBannerMsg = ""
 	@Sync
 	property string ShopJson = ""
 	@Sync
@@ -1671,6 +1699,7 @@ script TowerRunManager extends Component
 		local i = self:MateIndex(comp)
 		if i == 0 or self.RunState ~= "FIGHT" or self:MateDown(i) then return end
 		local hero = self:HeroOf(comp)
+		if self:AccDarkHidden(comp) then return end
 		if self:TryBlock(comp) then return end
 		if self:IsHeroRun() and hero ~= nil and hero:IsInvuln() then return end
 		local sh = self._T.mateShield or {}
@@ -1681,11 +1710,19 @@ script TowerRunManager extends Component
 			self._T.mateShield = sh
 			damage = damage - absorbed
 		end
+		if self:AccDarkTry(comp, self:MateHp(i), self:MateMax(i), damage) then return end
 		if self._T.probe ~= nil then self._T.probe.taken = self._T.probe.taken + math.min(self:MateHp(i), damage) end
 		self:SetMateHp(i, math.max(0, self:MateHp(i) - damage))
 		local tp = comp:GetComponent("script.TowerPlayer")
 		if tp ~= nil and damage > 0 then tp:ShowProcDamage(comp, damage, false, tp:Uid()) end
 		if self:MateHp(i) > 0 then
+			-- 장신구 3세트: 다크 사이트 · 수호 보호막
+			local accSh = self:AccOnHurt(comp, self:MateHp(i), self:MateMax(i))
+			if accSh > 0 then
+				local msh = self._T.mateShield or {}
+				msh[i] = (msh[i] or 0) + accSh
+				self._T.mateShield = msh
+			end
 			-- 각인 핵심 '수호막'
 			if damage > 0 then self:TalentHitShield(comp) end
 			return
@@ -2640,7 +2677,9 @@ script TowerRunManager extends Component
 		if effType == "MesoPct" then total = total + self:GoddessBonus(nil, effType) end
 		-- 펫 P-C: 회피율(디노 걸)·판 안 메소 획득(눈냥냥)은 파티 공용 Bonus 경로로
 		if effType == "Evade" then total = total + self:PetEffect("Evade") end
-		if effType == "MesoPct" then total = total + self:PetEffect("MesoGainPct") end
+		if effType == "MesoPct" then total = total + self:PetEffect("MesoPct") end
+		-- 효과 키 통일(2026-12-12): 세레나(클리어 회복)도 유물·각인과 같은 ClearHeal(최대 체력 %)로 합산
+		if effType == "ClearHeal" then total = total + self:PetEffect("ClearHeal") end
 		-- 죽은 효과 정리: 마족 메투스(GoldStageUp) = 스테이지 클리어 진열 황금 확률
 		if effType == "GoldStageUp" then total = total + self:PetEffect("GoldStageUp") end
 		-- 층의 기운(판 규칙)
@@ -3418,6 +3457,8 @@ script TowerRunManager extends Component
 		if self.PlayerHp >= self.PlayerMaxHp then mul = mul + self:Bonus("FullHpAtk") / 100 end
 		-- 이 층 심볼: 주는 피해 증가
 		mul = mul + (self._T.symDmg or 0) / 100
+		-- 장신구 3세트 특수 효과 (광폭·처형·여명의 일격·다크 사이트)
+		mul = mul + self:AccHitMul(actor) / 100
 		return math.max(1, math.floor(dmg * mul + 0.5))
 	end
 
@@ -3600,6 +3641,8 @@ script TowerRunManager extends Component
 	method void OnPlayerCrit()
 		-- 크리티컬 적중 시 공용 패시브 '찬스 어택' 돌파 효과.
 		self:MissionNote("crit", 1)
+		local src = self._T.hitSrc
+		if src ~= nil and isvalid(src.actor) then self:AccOnCrit(src.actor) end
 		local speed = self:Bonus("CritSpeed")
 		if speed > 0 then self:AddBuff("critSpeed", "Speed", speed, 3, 0) end
 		local heal = self:Bonus("CritHeal")
@@ -3612,6 +3655,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void TickSkills(number delta)
 		-- 전투 중 매 프레임: 쿨타임·버프 시간, 화상, 기절 종료 피해, 셀프 리커버리 회복.
+		self:TickAccSets(delta)
 		self:TickBurn(delta)
 		self:TickQueuedBurns(delta)
 		if self.RunState ~= "FIGHT" then
@@ -3941,7 +3985,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method number UltGainMul(Entity actor)
 		-- 5-F: 궁극기 게이지 충전 배율 = 1 + 자기 칸 UltGainPct / 100. 처음 적용 시 로그 1회.
-		local v = self:PotBonus(actor, "UltGainPct")
+		local v = self:PotBonus(actor, "UltGainPct") + self:AccOnlyBonus(actor, "UltGainPct")
 		if v ~= 0 then
 			local gr = self._T.gearRun
 			if gr ~= nil then
@@ -4188,6 +4232,8 @@ script TowerRunManager extends Component
 		local pc = player.PlayerComponent
 		if isvalid(pc) then
 			if pc:IsDead() then pc:ProcessRevive() end
+			-- 엔진 체력은 판 체력과 따로다: 심연 한 방이 엔진 최대 체력을 넘어 엔진 사망이 나지 않게 크게 둔다
+			if pc.MaxHp < 100000000 then pc.MaxHp = 100000000 end
 			pc.Hp = pc.MaxHp
 		end
 		self:SetLeadWalking(player, false)
@@ -4451,7 +4497,7 @@ script TowerRunManager extends Component
 		elseif runUid ~= "" then
 			paidMul = _AutoRunLogic:TakePaidMul(runUid)
 		end
-		if self.RunMode == "boss" or (paidMul ~= 3 and paidMul ~= 5) then paidMul = 1 end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or (paidMul ~= 3 and paidMul ~= 5) then paidMul = 1 end
 		self.RewardMul = paidMul
 		-- 오토 켜짐은 캐시 값만 읽는다(여기서 저장소를 기다리지 않게). 플레이어가 맵에 들어올 때 미리 불러 둔다 (OnUpdate)
 		if isvalid(self._T.player) then self.AutoMode = _AutoRunLogic:ServerAutoCached(self._T.player) end
@@ -4476,8 +4522,11 @@ script TowerRunManager extends Component
 			bossDebug = self._T.bossRun ~= nil and self._T.bossRun.debug == true
 			self._T.debugFloor = self._T.bossRow.unlockFloor
 		end
+		-- 심연 판: 그 깊이 해금 층을 기준 층으로 (몬스터 레벨·층 표 값). 층 기록은 AbyssClear·Defeat에서 남기지 않는다
+		if self.RunMode == "abyss" and self._T.abyss ~= nil then self._T.debugFloor = self._T.abyss.row.unlockFloor end
 		self._T.debugRun = self._T.debugFloor ~= nil
 		if self.RunMode == "boss" then self._T.debugRun = bossDebug end
+		if self.RunMode == "abyss" then self._T.debugRun = self._T.abyss ~= nil and self._T.abyss.debug == true end
 		self.ResultDebugRun = self._T.debugRun
 		if self._T.debugFloor ~= nil then
 			stageNo = math.max(1, math.min(maxStage, math.floor((self._T.debugFloor - 1) / self.FloorsPerStage) + 1))
@@ -4561,6 +4610,8 @@ script TowerRunManager extends Component
 		self._T.runSkillsJob = nil
 		self._T.skillMods = {}
 		self._T.runBonus = {}
+		self._T.curseHp = 0
+		self._T.shopPassiveRun = false
 		-- 4-F: 돌파는 칸 키("직업.칸") + 번호로 저장 (BeginRun의 RegisterSlots가 칸 키를 채운다)
 		self._T.breakTaken = {}
 		self._T.buildPicks = {}
@@ -4606,9 +4657,8 @@ script TowerRunManager extends Component
 		log("[VRF] floor diff mul=" .. string.format("%.2f", self:FloorDiffMul()) .. " stage=" .. tostring(self.StageNo) .. " mode=" .. tostring(self.RunMode) .. " pow=" .. tostring(self.FloorDiffPow) .. " list=" .. tostring(#self:FloorDiffArr()))
 		-- 2026-11-24: 탑 입장(판 시작) 화면이 검은 동안 이 층 배경·타일셋으로 바꿔 둔다
 		self:ApplyFloorLook()
-		-- 판 다양화: 층의 기운 1개, 붉은 길 해제
+		-- 판 다양화: 붉은 길 해제
 		self.TrialStage = false
-		self:RollFloorRule()
 		self._T.treasureFloor = nil
 		self._T.treasureDone = {}
 		self.TreasureAtStage = 0
@@ -4621,38 +4671,9 @@ script TowerRunManager extends Component
 		self:RollJobChoices()
 	end
 
-	@ExecSpace("ServerOnly")
-	method void RollFloorRule()
-		-- 층의 기운: FloorRuleTable에서 하나를 무작위로 골라 이번 판 규칙으로 (Eff1·Eff2 → RuleVal).
-		self._T.rule = nil
-		self.FloorRule = ""
-		local t = _DataService:GetTable(self.FloorRuleTableName)
-		if t == nil or t:GetRowCount() == 0 then
-			log_warning("[VRF] floor rule table missing")
-			return
-		end
-		local r = _UtilLogic:RandomIntegerRange(1, t:GetRowCount())
-		local eff = {}
-		for _, k in ipairs({ "1", "2" }) do
-			local e = t:GetCell(r, "Eff" .. k) or ""
-			local v = tonumber(t:GetCell(r, "Val" .. k)) or 0
-			if e ~= "" and v ~= 0 then eff[e] = (eff[e] or 0) + v end
-		end
-		local id = t:GetCell(r, "Id") or ""
-		local name = t:GetCell(r, "Name") or ""
-		local desc = t:GetCell(r, "Desc") or ""
-		self._T.rule = { id = id, eff = eff }
-		self.FloorRule = id .. "|" .. (t:GetCell(r, "IconRUID") or "") .. "|" .. name .. "|" .. desc
-		log("[VRF] floor rule " .. id .. " " .. name)
-		-- 층의 기운 '탐욕'(InterestMax) 등: 하단 상점 이자 상한 표시 갱신
-		if self:ShopOn() then self:ShopUpdateInterestCap() end
-	end
-
 	method number RuleVal(string key)
-		-- 층의 기운 효과 값 (없으면 0).
+		-- 이번 판 축복 효과 값 (없으면 0). 층의 기운은 2026-12-12 제거.
 		local v = 0
-		local rule = self._T.rule
-		if rule ~= nil and rule.eff ~= nil then v = v + (rule.eff[key] or 0) end
 		local bless = self._T.bless
 		if bless ~= nil and bless.eff ~= nil then v = v + (bless.eff[key] or 0) end
 		return v
@@ -4681,7 +4702,7 @@ script TowerRunManager extends Component
 		-- 돌발 미션: 일반 스테이지 첫 웨이브 전투 중 스테이지마다 한 번만 굴린다 (한 판 최대 MissionMaxPerRun, 연속 스테이지 금지).
 		if self._T.mission ~= nil and not self._T.mission.done then return end
 		if self._T.missionRolled == self.Stage then return end
-		if self.RunMode == "boss" or self.StageKind ~= "normal" then return end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.StageKind ~= "normal" then return end
 		if (self._T.waveNo or 1) > 1 then return end
 		self._T.missionRolled = self.Stage
 		local forced = self._T.missionForce or ""
@@ -4999,7 +5020,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method boolean MaybeOfferBless()
 		-- 축복 3택: BlessStages(1·11) 스테이지의 첫 몬스터 전에 한 번 카드 3장을 보여 준다. 보여 줬으면 true.
-		if self.RunMode == "boss" or (self._T.waveLeft or 0) > 0 then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or (self._T.waveLeft or 0) > 0 then return false end
 		if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
 		local hit = false
 		for x in string.gmatch(self.BlessStages or "", "[^,]+") do
@@ -5113,7 +5134,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method integer TreasureStage()
 		-- 이번 층의 보물 방 스테이지 번호 (층마다 TreasureStages 중 하나를 한 번 굴림). 보스 모드면 0.
-		if self.RunMode == "boss" then return 0 end
+		if self.RunMode == "boss" or self.RunMode == "abyss" then return 0 end
 		if self._T.treasureFloor ~= self.Floor then
 			self._T.treasureFloor = self.Floor
 			local list = {}
@@ -5263,6 +5284,12 @@ script TowerRunManager extends Component
 			bg = self._T.bossRow.bg
 			bossStage = true
 		end
+		-- 심연 판: 구역 배경 (10스테이지 = 보스 맵 배경)
+		local abRow = self.RunMode == "abyss" and self._T.abyss ~= nil and self._T.abyss.row or nil
+		if abRow ~= nil then
+			bossStage = self.StageKind == "boss" and (abRow.bossBg or "") ~= ""
+			bg = bossStage and abRow.bossBg or abRow.bg
+		end
 		if bg == nil or bg == "" then bg = self._T.defaultBg end
 		if self.FloorBgRUID ~= (bg or "") then self.FloorBgRUID = bg or "" end
 		local bgEnt = self.Entity:GetChildByName("Background")
@@ -5276,6 +5303,10 @@ script TowerRunManager extends Component
 		local ts = cm.ts or ""
 		if bossStage and self.StageKind == "boss" and (f.bossTs or "") ~= "" then ts = f.bossTs end
 		if self.RunMode == "boss" and self._T.bossRow ~= nil and (self._T.bossRow.ts or "") ~= "" then ts = self._T.bossRow.ts end
+		if abRow ~= nil then
+			local ats = (self.StageKind == "boss" and (abRow.bossTs or "") ~= "") and abRow.bossTs or (abRow.ts or "")
+			if ats ~= "" then ts = ats end
+		end
 		if self.FloorTileSet ~= ts then
 			self.FloorTileSet = ts
 			log("[VRF] floor look tileset " .. tostring(self.Floor) .. " -> " .. ts)
@@ -5307,6 +5338,8 @@ script TowerRunManager extends Component
 		-- 표보다 높은 층은 마지막 표값 × FloorDiffTailMul ^ (넘은 층 수). 표가 비어 있으면 옛 공식(FloorDiffFirst·FloorDiffDouble).
 		-- 몬스터 체력·공격력에 곱한다. 보스전(RunMode boss)은 따로 정한 단계 배율을 쓰므로 1.
 		if self.RunMode == "boss" then return 1 end
+		-- 심연 판: 깊이 고정 체력 배율 (AbyssDepthTable HpMul, 공격은 AbyssAtkMul)
+		if self.RunMode == "abyss" and self._T.abyss ~= nil then return self._T.abyss.row.hp end
 		local n = self.StageNo
 		if n <= 1 then n = 1 end
 		local arr = self:FloorDiffArr()
@@ -5343,6 +5376,10 @@ script TowerRunManager extends Component
 		-- 같은 판에서 두 번 정산하지 않는다 (이미 결과 화면이면 무시)
 		if self.RunState == "RESULT" and self.IsStageClear then return end
 		-- 4-B 보완: 정산 저장 대기 중 재진입해도 한 번만 (플래그를 SettleAccount보다 먼저 세움, StartRun에서 해제)
+		if self.RunMode == "abyss" then
+			self:AbyssClear()
+			return
+		end
 		if self._T.stageCleared then return end
 		self._T.stageCleared = true
 		self:SettleAccount(true)
@@ -5445,12 +5482,16 @@ script TowerRunManager extends Component
 		if self.StageKind == "elite" then kindName = " (정예)" elseif self.StageKind == "boss" then kindName = " (보스)" end
 		self.FloorTitle = tostring(self.Floor) .. "층 " .. floorName .. "  스테이지 " .. tostring(self.Stage) .. "/" .. tostring(self.StagesPerFloor) .. kindName
 		if self.RunMode == "boss" and self._T.bossRow ~= nil then self.FloorTitle = self._T.bossRow.name .. "  " .. tostring(self.BossRunStep) .. "단계" end
+		-- 심연 판 제목 = "깊이-스테이지  구역 이름" (6-8절 A안)
+		if self.RunMode == "abyss" then self.FloorTitle = tostring(self.AbyssDepth) .. "-" .. tostring(self.Stage) .. "  " .. self.AbyssZone end
 
 		local mul = self._T.typeMul[info.type] or { hp = 1, atk = 1, evade = 0 }
 		local statLv = self:StageMonsterLevel()
 		local stageMul = self:StageStatMul()
 		local floorMul = self:FloorDiffMul()
-		local atk = (self.MonsterAtkBase + self.MonsterAtkPerLevel * statLv) * mul.atk * stageMul * floorMul
+		local atkFloorMul = floorMul
+		if self.RunMode == "abyss" and self._T.abyss ~= nil then atkFloorMul = self._T.abyss.row.atk end
+		local atk = (self.MonsterAtkBase + self.MonsterAtkPerLevel * statLv) * mul.atk * stageMul * atkFloorMul
 		local evade = mul.evade
 		local def = 0
 		local defMAdd = 0
@@ -5782,6 +5823,8 @@ script TowerRunManager extends Component
 		if floors == nil or #floors == 0 then return fallback end
 		local f = floors[math.min(self.Floor, #floors)]
 		local pool = self:CurMap(f).pool or {}
+		-- 심연 판: 구역 일반 몬스터 2~3종
+		if self.RunMode == "abyss" and self._T.abyss ~= nil and #(self._T.abyss.row.mons or {}) > 0 then pool = self._T.abyss.row.mons end
 		if #pool == 0 then return fallback end
 		local id = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
 		return self._T.monsterById[id] or fallback
@@ -5795,6 +5838,8 @@ script TowerRunManager extends Component
 			local id = ""
 			if self.RunMode == "boss" and self._T.bossRow ~= nil then
 				id = self._T.bossRow.monsterId
+			elseif self.RunMode == "abyss" and self._T.abyss ~= nil then
+				id = self._T.abyss.row.boss or ""
 			else
 				local floors = self._T.floors or {}
 				local f = floors[math.min(self.Floor, #floors)]
@@ -5807,6 +5852,11 @@ script TowerRunManager extends Component
 				return bi
 			end
 			if id ~= "" then log_warning("[VRF] field boss id not in MonsterTable id=" .. id) end
+		end
+		-- 심연 판 정예 스테이지(3·6·9): 웨이브 마지막 1마리 = 구역 정예
+		if self.RunMode == "abyss" and self._T.abyss ~= nil and self.StageKind == "elite" and idx >= (self._T.waveSize or 1) then
+			local ei = self._T.monsterById[self._T.abyss.row.elite or ""]
+			if ei ~= nil then return ei end
 		end
 		return self:PickFloorInfo(fallback)
 	end
@@ -6107,7 +6157,7 @@ script TowerRunManager extends Component
 		-- 전투 개편: 디버프 빗나감 상한 75%, 회피 상한 50%, 둘을 합친 빗나감도 75%를 넘지 않게
 		local cmc = self:CM()
 		blind = math.min(cmc.missTotalCap, blind)
-		local evadeChance = math.min(cmc.evadeCap, self:Bonus("Evade") + self:SlotMileDelta(player, "Evade"))
+		local evadeChance = math.min(cmc.evadeCap, self:Bonus("Evade") + self:AccOnlyBonus(player, "Evade") + self:SlotMileDelta(player, "Evade"))
 		if blind > 0 and blind < 100 then evadeChance = math.min(evadeChance, math.max(0, (cmc.missTotalCap - blind) / (1 - blind / 100))) end
 		if blind > 0 and _UtilLogic:RandomDouble() * 100 < blind then
 			mc:SetClip(mc.AttackRUID, mc.AttackAnimTime)
@@ -6872,7 +6922,7 @@ script TowerRunManager extends Component
 			local mech = self:GetMech()
 			if mech ~= nil then mech:End() end
 			self:BossClearSummons()
-			if self.RunMode ~= "boss" then
+			if self.RunMode == "normal" then
 				local pb = self:GetBoss()
 				if pb ~= nil and not self._T.debugRun then pb:MarkFieldKill(self.Floor) end
 				log("[VRF] field boss killed floor=" .. tostring(self.Floor) .. " id=" .. tostring(self._T.fieldBossId) .. " debugRun=" .. tostring(self._T.debugRun == true))
@@ -6882,6 +6932,24 @@ script TowerRunManager extends Component
 			-- 보스전은 처치 보상(깃털·주문서·열쇠)이 없다: 보상은 BossModeClear 정산 한 번
 			self.KillSeq = self.KillSeq + 1
 			log("[VRF] boss mode boss killed " .. self.FloorTitle)
+			return
+		end
+		if self.RunMode == "abyss" then
+			-- 심연 판: 판 안 메소만. 계정 재화(깃털·주문서·큐브·장비·열쇠) 없음. 정예 스테이지마다 1개(웨이브마다 정예가 나와도 1번), 보스 2개 → 판 끝 정산
+			self:GiveKillReward()
+			local ab = self._T.abyss
+			local pa = self:GetAbyss()
+			if ab ~= nil and pa ~= nil and bossKilled then
+				if self.MonsterBoss then
+					self:AbyssAddDrop(math.floor(pa:Cfg("DropBoss", 2)), "boss")
+				elseif not ab.eliteDone[self.Stage] then
+					ab.eliteDone[self.Stage] = true
+					self:AbyssAddDrop(math.floor(pa:Cfg("DropElite", 1)), "elite stage=" .. tostring(self.Stage))
+				end
+				local bossHeal = self:Bonus("BossHeal") + self:AccPartyBonus("BossHeal")
+				if bossHeal > 0 then self:HealPlayer(self.PlayerMaxHp * bossHeal / 100) end
+			end
+			log("[VRF] " .. self.FloorTitle .. " cleared")
 			return
 		end
 		self:DropSkillStone(self.MonsterBoss, self.MonsterElite)
@@ -6894,7 +6962,7 @@ script TowerRunManager extends Component
 		if bossKilled then
 			-- 층 클리어(보스 처치): 탑의 열쇠 확률 지급 (심볼은 유물로 대체되어 폐지)
 			if self.MonsterBoss then self:RollFloorKey() end
-			local bossHeal = self:Bonus("BossHeal")
+			local bossHeal = self:Bonus("BossHeal") + self:AccPartyBonus("BossHeal")
 			if bossHeal > 0 then self:HealPlayer(self.PlayerMaxHp * bossHeal / 100) end
 		end
 		log("[VRF] " .. self.FloorTitle .. " cleared")
@@ -6907,6 +6975,7 @@ script TowerRunManager extends Component
 		if self.RunState ~= "FIGHT" or self.PlayerDown then return end
 		-- 콤보 데스폴트 무적
 		local mainHero = self:MainHero()
+		if self:AccDarkHidden(self._T.player) then return end
 		if self:TryBlock(self._T.player) then return end
 		if self:IsHeroRun() and mainHero ~= nil and mainHero:IsInvuln() then
 			log("[VRF] hero invuln blocked " .. tostring(damage))
@@ -6919,14 +6988,18 @@ script TowerRunManager extends Component
 			self._T.shield = shield - absorbed
 			damage = damage - absorbed
 		end
+		if self:AccDarkTry(self._T.player, self.PlayerHp, self.PlayerMaxHp, damage) then return end
 		if self._T.probe ~= nil then self._T.probe.taken = self._T.probe.taken + math.min(self.PlayerHp, damage) end
 		self.PlayerHp = math.max(0, self.PlayerHp - damage)
 		if self.PlayerHp > 0 then
+			-- 장신구 3세트: 다크 사이트 · 수호 보호막
+			local accSh = self:AccOnHurt(self._T.player, self.PlayerHp, self.PlayerMaxHp)
+			if accSh > 0 then self._T.shield = (self._T.shield or 0) + accSh end
 			-- 돌파 '피격 회복'
 			local hitHeal = self:Bonus("HitHeal")
 			if hitHeal > 0 and _UtilLogic:RandomDouble() < 0.1 then self:HealPlayer(self.PlayerMaxHp * hitHeal / 100) end
 			-- 각인 '가시': 받은 피해의 일부를 몬스터에게 반사
-			local reflect = math.floor(damage * self:Bonus("Thorns") / 100 + 0.5)
+			local reflect = math.floor(damage * (self:Bonus("Thorns") + self:AccOnlyBonus(self._T.player, "Thorns")) / 100 + 0.5)
 			if reflect > 0 then self:ApplyMonsterDamage(reflect) end
 			-- 각인 핵심 '수호막'
 			if damage > 0 then self:TalentHitShield(self._T.player) end
@@ -7006,6 +7079,11 @@ script TowerRunManager extends Component
 			self.BossResult = ""
 			log("[VRF] boss mode defeat boss=" .. self.BossRunId .. " step=" .. tostring(self.BossRunStep) .. " (no ticket used)")
 		end
+		if self.RunMode == "abyss" then
+			local pa = self:GetAbyss()
+			if pa ~= nil then pa:Settle(self.AbyssDepth, false, 0, true) end
+			self.AbyssDrops = ""
+		end
 		self:SettleAccount(false)
 		self.RunState = "DEFEAT"
 		for _, h in ipairs(self:Heroes()) do h:ClearState() end
@@ -7015,8 +7093,8 @@ script TowerRunManager extends Component
 		if isvalid(player) and isvalid(player.StateComponent) then
 			player.StateComponent:ChangeState("DEAD")
 		end
-		-- 4-D 보완(B3): 디버그로 시작한 판(DebugStartFloor)의 패배는 최고 층을 저장하지 않는다
-		if not self._T.debugRun then
+		-- 4-D 보완(B3): 디버그로 시작한 판(DebugStartFloor)의 패배는 최고 층을 저장하지 않는다 (심연 판도 층 기록 없음)
+		if not self._T.debugRun and self.RunMode ~= "abyss" then
 			if self.Floor > self.BestFloor then
 				self.BestFloor = self.Floor
 				self.IsNewBest = true
@@ -7797,6 +7875,7 @@ script TowerRunManager extends Component
 		elseif id == "altar" then
 			self._T.runBonus = self._T.runBonus or {}
 			self._T.runBonus["HpPct"] = (self._T.runBonus["HpPct"] or 0) - 10
+			self._T.curseHp = (self._T.curseHp or 0) + 10
 			self:RecalcStats()
 			self.PlayerHp = math.min(self.PlayerHp, self.PlayerMaxHp)
 			for i = 1, 2 do self:SetMateHp(i, math.min(self:MateHp(i), self:MateMax(i))) end
@@ -7816,6 +7895,7 @@ script TowerRunManager extends Component
 		elseif id == "pact" then
 			self._T.runBonus = self._T.runBonus or {}
 			self._T.runBonus["HpPct"] = (self._T.runBonus["HpPct"] or 0) - 15
+			self._T.curseHp = (self._T.curseHp or 0) + 15
 			self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) + 20
 			self:RecalcStats()
 			self.PlayerHp = math.min(self.PlayerHp, self.PlayerMaxHp)
@@ -7862,9 +7942,9 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void LoadAccessoryTables()
-		-- 장신구 12종 / 공통 등급 / 부가 옵션 표를 한 번만 읽는다.
+		-- 장신구 종류 표(AccessoryTable 63종)를 한 번만 읽는다. 2026-12-12 옛 판 안 뽑기(등급 확률·부가 옵션) 폐지로 GradeTable·AccessorySubTable은 읽지 않는다.
 		if self._T.accDefs ~= nil then return end
-		local defs, bySlot, grades, subs = {}, { Ring = {}, Pendant = {}, Earring = {} }, {}, {}
+		local defs, bySlot = {}, { Ring = {}, Pendant = {}, Earring = {} }
 		local t = _DataService:GetTable("AccessoryTable")
 		if t ~= nil then
 			for i = 1, t:GetRowCount() do
@@ -7874,24 +7954,8 @@ script TowerRunManager extends Component
 				if bySlot[d.slot] ~= nil then table.insert(bySlot[d.slot], d) end
 			end
 		end
-		local g = _DataService:GetTable("GradeTable")
-		if g ~= nil then
-			for i = 1, g:GetRowCount() do
-				if g:GetCell(i, "UseAccessory") == "1" then
-					table.insert(grades, { grade = tonumber(g:GetCell(i, "Grade")) or 1, chance = tonumber(g:GetCell(i, "Chance")) or 0,
-						min = tonumber(g:GetCell(i, "MulMin")) or 1, max = tonumber(g:GetCell(i, "MulMax")) or 1,
-						subs = tonumber(g:GetCell(i, "SubLines")) or 0, price = tonumber(g:GetCell(i, "PriceMul")) or 5 })
-				end
-			end
-		end
-		local s = _DataService:GetTable("AccessorySubTable")
-		if s ~= nil then
-			for i = 1, s:GetRowCount() do table.insert(subs, { effect = s:GetCell(i, "Effect"), value = tonumber(s:GetCell(i, "Value")) or 0 }) end
-		end
 		self._T.accDefs = defs
 		self._T.accBySlot = bySlot
-		self._T.accGrades = grades
-		self._T.accSubs = subs
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7916,6 +7980,47 @@ script TowerRunManager extends Component
 				end
 			end
 		end
+		-- 2026-12-12 세트(AccSetTable): 같은 세트 조각 2·3개 → 세트 효과(3세트는 2세트에 더함, 낀 조각 최저 별 반영). 특수 효과(Set*)는 _T.accSpecial.
+		self._T.accSetFx = { {}, {}, {} }
+		self._T.accSpecial = { {}, {}, {} }
+		self._T.accSetOn = { {}, {}, {} }
+		self._T.accBanner = {}
+		-- 지난 판의 피닉스 그림이 남지 않게 치운다
+		for _, f in ipairs(self._T.accFx or {}) do
+			if (f.phoenixSerial or 0) ~= 0 then _EffectService:RemoveEffect(f.phoenixSerial) end
+			f.phoenixSerial = 0
+			f.phoenixOn = false
+			f.phoenixAtkSeq = (f.phoenixAtkSeq or 0) + 1
+		end
+		self._T.accFx = { {}, {}, {} }
+		if gear ~= nil then
+			for no = 1, 3 do
+				local st = {}
+				for _, it in pairs(self._T.acc[no]) do
+					if it.setId ~= nil and it.setId ~= "" then
+						local cur = st[it.setId]
+						if cur == nil then
+							st[it.setId] = { n = 1, minStar = it.star or 0 }
+						else
+							cur.n = cur.n + 1
+							if (it.star or 0) < cur.minStar then cur.minStar = it.star or 0 end
+						end
+					end
+				end
+				for setId, v in pairs(st) do
+					if v.n >= 2 then
+						table.insert(self._T.accSetOn[no], setId .. ":" .. tostring(v.n) .. ":" .. tostring(v.minStar))
+						for _, e in ipairs(gear:AccSetEffects(setId, v.n, v.minStar)) do
+							if string.sub(e[1], 1, 3) == "Set" then
+								self._T.accSpecial[no][e[1]] = (self._T.accSpecial[no][e[1]] or 0) + e[2]
+							else
+								self._T.accSetFx[no][e[1]] = (self._T.accSetFx[no][e[1]] or 0) + e[2]
+							end
+						end
+					end
+				end
+			end
+		end
 		self:LoadLevelEffects()
 		for no = 1, 3 do
 			local accSum = {}
@@ -7928,7 +8033,11 @@ script TowerRunManager extends Component
 			for k, v in pairs(self._T.lvSkill[no] or {}) do table.insert(l, "[" .. k .. "]=" .. tostring(v)) end
 			table.sort(a)
 			table.sort(l)
-			log("[VRF] member fx no=" .. tostring(no) .. " job=" .. self:MemberJob(no) .. " acc=" .. table.concat(a, ",") .. " lv=" .. table.concat(l, ","))
+			local sp = {}
+			for k, v in pairs(self._T.accSpecial[no] or {}) do table.insert(sp, k .. "=" .. tostring(v)) end
+			for k, v in pairs(self._T.accSetFx[no] or {}) do table.insert(sp, k .. "=" .. tostring(v)) end
+			table.sort(sp)
+			log("[VRF] member fx no=" .. tostring(no) .. " job=" .. self:MemberJob(no) .. " acc=" .. table.concat(a, ",") .. " sets=" .. table.concat(self._T.accSetOn[no] or {}, ",") .. " setfx=" .. table.concat(sp, ",") .. " lv=" .. table.concat(l, ","))
 		end
 	end
 
@@ -7976,51 +8085,6 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method table RollAccessory(string slot, integer minGrade)
-		-- 뽑기 장신구 1개: 종류 안에서 무작위 + 등급 확률 + 등급별 배율·부가 옵션. minGrade 미만 등급은 확률 0 (천장).
-		local list = self._T.accBySlot[slot] or {}
-		if #list == 0 then return nil end
-		local d = list[_UtilLogic:RandomIntegerRange(1, #list)]
-		-- 유물 '진열대 에픽 이상': 가장 낮은 등급 확률을 덜어 위 등급들에 비율대로 나눠 준다
-		local chances = {}
-		local sum = 0
-		for i, g in ipairs(self._T.accGrades) do
-			chances[i] = g.chance
-			if g.grade < minGrade then chances[i] = 0 end
-			sum = sum + chances[i]
-		end
-		local shift = math.min(chances[1] or 0, self:Bonus("ShopEpic") * sum / 100)
-		if shift > 0 and #chances > 1 then
-			local upper = sum - chances[1]
-			chances[1] = chances[1] - shift
-			for i = 2, #chances do chances[i] = chances[i] + shift * (upper > 0 and self._T.accGrades[i].chance / upper or 1 / (#chances - 1)) end
-		end
-		local r = _UtilLogic:RandomDouble() * sum
-		local gr = self._T.accGrades[#self._T.accGrades]
-		for i, g in ipairs(self._T.accGrades) do
-			if chances[i] <= 0 then continue end
-			r = r - chances[i]
-			if r <= 0 then gr = g break end
-		end
-		local mul = gr.min
-		if gr.max > gr.min then
-			local steps = math.floor((gr.max - gr.min) * 10 + 0.5)
-			mul = gr.min + _UtilLogic:RandomIntegerRange(0, steps) / 10
-		end
-		local subs = {}
-		local pool = {}
-		for _, o in ipairs(self._T.accSubs) do
-			if o.effect ~= d.effect then table.insert(pool, o) end
-		end
-		for _ = 1, gr.subs do
-			if #pool == 0 then break end
-			local o = table.remove(pool, _UtilLogic:RandomIntegerRange(1, #pool))
-			table.insert(subs, { o.effect, o.value })
-		end
-		return { id = d.id, slot = slot, grade = gr.grade, mul = mul, subs = subs, price = math.max(1, math.floor(self:KillMeso() * gr.price * math.max(0, 1 - (self:PetEffect("ShopDiscount") + self:Bonus("ShopDiscount")) / 100) + 0.5)) }
-	end
-
-	@ExecSpace("ServerOnly")
 	method number AccessoryValue(table item, string effect)
 		-- 장신구 1개가 주는 효과 값. 2026-12-06 계정 장신구는 opts 줄 합계, 판 안 뽑기(옛 형식)는 기본 옵션(× 등급 배율) + 부가 옵션.
 		local v = 0
@@ -8049,8 +8113,9 @@ script TowerRunManager extends Component
 		if key ~= "MesoPct" and isvalid(actor) then pot = self:PotBonus(actor, key) end
 		-- 펫 P-C: 보유 공격력%와 장착 펫 효과(체력·방어·치명타·받는 피해·스킬 피해·정예·쿨감·공속·흡혈)는 구성원 전원에게 같은 경로로 더한다
 		if key ~= "MesoPct" and isvalid(actor) then pot = pot + self:PetActorBonus(key) end
-		-- 각인 가속 루트: 쿨타임 감소는 전투 컴포넌트가 이 경로(CdReduce)로만 읽으므로 여기서 더한다 (구성원 전원)
-		if key == "CdReduce" and isvalid(actor) then pot = pot + self:TalentValue("CdReduce") end
+		-- 쿨타임 감소는 전투 컴포넌트가 이 경로(CdReduce)로만 읽으므로 파티 공용 합(각인·유물 등 Bonus)을 여기서 더한다 (구성원 전원)
+		-- 효과 키 통일(2026-12-12): 유물 RelicCd → CdReduce. 각인 값도 Bonus("CdReduce")에 들어 있어 따로 더하지 않는다.
+		if key == "CdReduce" and isvalid(actor) then pot = pot + self:Bonus("CdReduce") end
 		-- 장신구 개편(2026-12-06): 구성원마다 자기 직업이 낀 3칸만 + 같은 등급 2·3개 세트 효과 + 캐릭터 레벨 효과(CharLevelEffectTable).
 		-- 처치 메소(MesoPct)는 파티 효과라 모든 구성원의 장신구를 더한다 (2026-12-06 표에서 삭제되어 보통 0).
 		local acc = self._T.acc
@@ -8071,35 +8136,267 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method table AccSetDefs()
-		-- 같은 등급 세트: 에픽 = 보스 장신구, 유니크 = 여명, 레전더리 = 칠흑. 일반은 세트 없음.
-		-- [등급] = { [2] = { {효과, 값}, ... }, [3] = { ... } }  (3세트는 2세트 값을 대신한다)
-		return {
-			[3] = { [2] = { { "AtkPct", 5 } }, [3] = { { "AtkPct", 10 } } },
-			[4] = { [2] = { { "AtkPct", 8 } }, [3] = { { "AtkPct", 15 }, { "HpPct", 10 } } },
-			[5] = { [2] = { { "AtkPct", 12 } }, [3] = { { "AtkPct", 22 }, { "CritDmg", 15 } } },
-		}
+	method number AccSetBonus(string effect, integer no)
+		-- 구성원(no)의 세트 효과 합계 (AccSetTable, LoadAccountAccessories 가 계산해 둔 값).
+		return ((self._T.accSetFx or {})[no] or {})[effect] or 0
 	end
 
 	@ExecSpace("ServerOnly")
-	method number AccSetBonus(string effect, integer no)
-		-- 구성원(no) 3칸 중 같은 등급 개수로 세트 효과 합계.
-		local counts = {}
-		for _, item in pairs((self._T.acc or {})[no] or {}) do
-			local g = tonumber(item.grade) or 1
-			counts[g] = (counts[g] or 0) + 1
-		end
+	method number AccOnlyBonus(Entity actor, string key)
+		-- 장신구 3칸 + 세트 효과만의 합 (잠재·펫·레벨 효과 제외). 다른 경로가 이미 더하는 키(UltGainPct·Evade·Thorns·BossHeal·RelicMana)에 쓴다.
+		if not isvalid(actor) or self._T.acc == nil then return 0 end
+		local no = self:ActorSlotNo(actor)
+		local total = self:AccSetBonus(key, no)
+		for _, item in pairs(self._T.acc[no] or {}) do total = total + self:AccessoryValue(item, key) end
+		return total
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccPartyBonus(string key)
+		-- 파티 공용 체력·회피에 쓰는 장신구 값: 구성원 3명 장신구+세트 합.
 		local total = 0
-		for g, defs in pairs(self:AccSetDefs()) do
-			local n = math.min(3, counts[g] or 0)
-			local list = defs[n]
-			if list ~= nil then
-				for _, e in ipairs(list) do
-					if e[1] == effect then total = total + e[2] end
+		for _, e in ipairs(self:Actors()) do total = total + self:AccOnlyBonus(e, key) end
+		return total
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccSpecial(Entity actor, string key)
+		-- 3세트 특수 효과 값 (SetFrenzy · SetDawnStrike · SetExecute · SetGuard · SetCdReset · SetPhoenix · SetDarkSight, 없으면 0).
+		if not isvalid(actor) then return 0 end
+		return ((self._T.accSpecial or {})[self:ActorSlotNo(actor)] or {})[key] or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method table AccFxOf(Entity actor)
+		-- 구성원의 세트 특수 효과 진행 상태 (판마다 초기화: LoadAccountAccessories).
+		self._T.accFx = self._T.accFx or { {}, {}, {} }
+		local no = self:ActorSlotNo(actor)
+		if self._T.accFx[no] == nil then self._T.accFx[no] = {} end
+		return self._T.accFx[no]
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AccCastTick(Entity actor, string skillId)
+		-- 스킬 시전 1번 (직업 전투 ApplyCast). 스칼렛 광폭 15% 확률(6초, 시간 갱신), 마이스터 5번째마다 true(재사용 대기 초기화).
+		if not isvalid(actor) or self._T.accSpecial == nil then return false end
+		local fx = self:AccFxOf(actor)
+		local now = _UtilLogic.ElapsedSeconds
+		if self:AccSpecial(actor, "SetFrenzy") > 0 and _UtilLogic:RandomDouble() < 0.15 then
+			fx.frenzyTill = now + 6
+			self:AccSpecialBanner(actor, "SetFrenzy")
+			log("[VRF] acc frenzy " .. tostring(actor.Name) .. " skill=" .. skillId)
+		end
+		if self:AccSpecial(actor, "SetCdReset") > 0 then
+			fx.casts = (fx.casts or 0) + 1
+			if fx.casts % 5 == 0 then
+				self:AccSpecialBanner(actor, "SetCdReset")
+				return true
+			end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccHitMul(Entity actor)
+		-- 세트 특수 효과의 이번 타격 피해 추가(%): 광폭(지속 중), 처형(체력 50% 이하 정예·보스), 여명의 일격·다크 사이트(다음 1타, 쓰면 사라짐).
+		if not isvalid(actor) or self._T.accSpecial == nil then return 0 end
+		local fx = self:AccFxOf(actor)
+		local now = _UtilLogic.ElapsedSeconds
+		local add = 0
+		if (fx.frenzyTill or 0) > now then add = add + self:AccSpecial(actor, "SetFrenzy") end
+		local ex = self:AccSpecial(actor, "SetExecute")
+		if ex > 0 and self.MonsterElite and self.MonsterHp <= self.MonsterMaxHp * 0.5 then
+			add = add + ex
+			self:AccSpecialBanner(actor, "SetExecute")
+		end
+		if fx.dawnReady then
+			fx.dawnReady = false
+			add = add + self:AccSpecial(actor, "SetDawnStrike")
+			log("[VRF] acc dawn strike " .. tostring(actor.Name) .. " +" .. tostring(self:AccSpecial(actor, "SetDawnStrike")))
+		end
+		if fx.darkReady and now >= (fx.darkTill or 0) then
+			fx.darkReady = false
+			add = add + self:AccSpecial(actor, "SetDarkSight")
+			log("[VRF] acc dark sight strike " .. tostring(actor.Name) .. " +" .. tostring(self:AccSpecial(actor, "SetDarkSight")))
+		end
+		return add
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AccOnCrit(Entity actor)
+		-- 여명 3세트: 치명타 10번마다 다음 공격 추가 피해.
+		if not isvalid(actor) or self:AccSpecial(actor, "SetDawnStrike") <= 0 then return end
+		local fx = self:AccFxOf(actor)
+		fx.crits = (fx.crits or 0) + 1
+		if fx.crits % 10 == 0 then
+			fx.dawnReady = true
+			self:AccSpecialBanner(actor, "SetDawnStrike")
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AccDarkHidden(Entity actor)
+		-- 이피아 다크 사이트로 숨어 있는 중이면 true (피해 무시).
+		if not isvalid(actor) or self._T.accSpecial == nil then return false end
+		return (self:AccFxOf(actor).darkTill or 0) > _UtilLogic.ElapsedSeconds
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AccDarkTry(Entity actor, number hp, number maxHp, number damage)
+		-- 이피아 다크 사이트: 이번 피해로 체력이 50% 미만이 되면(한 방에 0이 되는 피해 포함) 그 피해를 막고 3초 숨는다. 재사용 20초.
+		-- 2026-12-12 결정: 피해 뒤 체력으로 보면 한 방에 50% 구간을 건너뛸 때 안 걸려서, 피해 전에 판정한다.
+		if not isvalid(actor) or self._T.accSpecial == nil or maxHp <= 0 or damage <= 0 then return false end
+		if self:AccSpecial(actor, "SetDarkSight") <= 0 then return false end
+		if hp - damage >= maxHp * 0.5 then return false end
+		local fx = self:AccFxOf(actor)
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (fx.darkCdTill or 0) then return false end
+		fx.darkTill = now + 3
+		fx.darkCdTill = now + 20
+		fx.darkReady = true
+		self:AccSpecialBanner(actor, "SetDarkSight")
+		log("[VRF] acc dark sight hide " .. tostring(actor.Name) .. " blocked=" .. tostring(math.floor(damage)) .. " hp=" .. tostring(math.floor(hp)) .. "/" .. tostring(math.floor(maxHp)))
+		return true
+	end
+
+	@ExecSpace("ServerOnly")
+	method number AccOnHurt(Entity actor, number hp, number maxHp)
+		-- 피해를 받은 뒤: 보스 장신구 수호(체력 30% 이하 처음, 층마다 1번 보호막). 돌려주는 값 = 더할 보호막.
+		if not isvalid(actor) or self._T.accSpecial == nil or maxHp <= 0 or hp <= 0 then return 0 end
+		local fx = self:AccFxOf(actor)
+		local now = _UtilLogic.ElapsedSeconds
+		local g = self:AccSpecial(actor, "SetGuard")
+		local floorKey = tostring(self.FloorTitle)
+		if g > 0 and hp <= maxHp * 0.3 and fx.guardFloor ~= floorKey then
+			fx.guardFloor = floorKey
+			self:AccSpecialBanner(actor, "SetGuard")
+			log("[VRF] acc guard shield " .. tostring(actor.Name) .. " +" .. tostring(math.floor(maxHp * g / 100)))
+			return math.floor(maxHp * g / 100)
+		end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickAccSets(number delta)
+		-- 블레이징썬 3세트 피닉스: 전투 시작과 30초마다 15초 동안, 1초마다 맨 앞 적에게 착용자 공격력 × 값% 피해.
+		if self._T.accSpecial == nil then return end
+		if self.RunState ~= "FIGHT" then
+			-- 전투가 끝나면(스테이지 이동·결과) 피닉스 그림을 치운다
+			for _, actor in ipairs(self:Actors()) do
+				local fx = self:AccFxOf(actor)
+				if fx.phoenixOn then fx.phoenixOn = false self:AccPhoenixVisual(actor, fx, "off") end
+			end
+			return
+		end
+		for _, actor in ipairs(self:Actors()) do
+			local v = self:AccSpecial(actor, "SetPhoenix")
+			if v > 0 and self:IsDown(actor) then
+				local fx = self:AccFxOf(actor)
+				if fx.phoenixOn then fx.phoenixOn = false self:AccPhoenixVisual(actor, fx, "off") end
+			elseif v > 0 then
+				local fx = self:AccFxOf(actor)
+				fx.phoenixClock = (fx.phoenixClock or 0) + delta
+				local cyc = fx.phoenixClock % 30
+				if cyc < 15 then
+					if not fx.phoenixOn then
+						fx.phoenixOn = true
+						self:AccSpecialBanner(actor, "SetPhoenix")
+						self:AccPhoenixVisual(actor, fx, "on")
+					end
+					fx.phoenixTick = (fx.phoenixTick or 0) + delta
+					if fx.phoenixTick >= 1 then
+						fx.phoenixTick = fx.phoenixTick - 1
+						local m = self._T.monster
+						if isvalid(m) and self.MonsterHp > 0 then
+							local prev = self:SetHitSrc(actor, "Phoenix", false)
+							local d = self:FinalDouble(math.max(1, math.floor(self:ActorHitDamage(actor) * v / 100 + 0.5)))
+							self:ClearHitSrc(prev)
+							local pc = self:GetPlayerAttack()
+							if pc ~= nil then pc:ShowProcDamageAt(m, d, false, 0.3) end
+							self:AccPhoenixVisual(actor, fx, "hit")
+							self:ApplyRolledDamage(d)
+						end
+					end
+				elseif fx.phoenixOn then
+					fx.phoenixOn = false
+					self:AccPhoenixVisual(actor, fx, "off")
 				end
 			end
 		end
-		return total
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AccPhoenixVisual(Entity actor, table fx, string mode)
+		-- 블레이징썬 3세트 피닉스 그림 (원본 3111005 summon, 미리보기 output/preview/abyss_phoenix/orig_vs_msw.png).
+		-- on = 등장(summoned) + 날기(move) 반복, hit = 공격(attack1) 1회 + 적 위 타격(hit/0), off = 사라짐(die) 후 제거.
+		-- 착용자에게 붙여 따라다닌다(원본 그림은 왼쪽을 봄 → 오른쪽을 볼 때 뒤집음).
+		if not isvalid(actor) then return end
+		local face = actor.TransformComponent.Scale.x >= 0 and 1 or -1
+		local lp = Vector3(-0.55, 1.05, 0)
+		local scale = Vector3(0.62, 0.62, 1)
+		local opt = { FlipX = actor.TransformComponent.Scale.x > 0, SyncFlip = true }
+		local function clear()
+			if (fx.phoenixSerial or 0) ~= 0 then _EffectService:RemoveEffect(fx.phoenixSerial) end
+			fx.phoenixSerial = 0
+		end
+		if mode == "on" then
+			clear()
+			_EffectService:PlayEffectAttached(self.PhoenixIntroRUID, actor, lp, 0, scale, false, opt)
+			fx.phoenixSerial = _EffectService:PlayEffectAttached(self.PhoenixLoopRUID, actor, lp, 0, scale, true, opt)
+			fx.phoenixAtkTill = 0
+			log("[VRF] acc phoenix visual on " .. tostring(actor.Name) .. " serial=" .. tostring(fx.phoenixSerial))
+		elseif mode == "hit" then
+			-- 공격 동작 중에는 날기 반복을 잠시 숨기고 공격 동작을 한 번 재생, 끝나면 날기로 돌아온다
+			local now = _UtilLogic.ElapsedSeconds
+			if now >= (fx.phoenixAtkTill or 0) then
+				clear()
+				_EffectService:PlayEffectAttached(self.PhoenixAttackRUID, actor, lp, 0, scale, false, opt)
+				fx.phoenixAtkTill = now + self.PhoenixAttackTime
+				fx.phoenixAtkSeq = (fx.phoenixAtkSeq or 0) + 1
+				local seq = fx.phoenixAtkSeq
+				_TimerService:SetTimerOnce(function()
+					if fx.phoenixOn and fx.phoenixAtkSeq == seq and isvalid(actor) and (fx.phoenixSerial or 0) == 0 then
+						fx.phoenixSerial = _EffectService:PlayEffectAttached(self.PhoenixLoopRUID, actor, lp, 0, scale, true, opt)
+					end
+				end, self.PhoenixAttackTime)
+			end
+			local m = self._T.monster
+			if isvalid(m) then
+				local mp = m.TransformComponent.WorldPosition
+				_EffectService:PlayEffect(self.PhoenixHitRUID, m, Vector3(mp.x, mp.y + 0.6, mp.z), 0, Vector3(0.8, 0.8, 1), false, { FlipX = face > 0 })
+			end
+		else
+			clear()
+			fx.phoenixAtkSeq = (fx.phoenixAtkSeq or 0) + 1
+			_EffectService:PlayEffectAttached(self.PhoenixDieRUID, actor, lp, 0, scale, false, opt)
+			log("[VRF] acc phoenix visual off " .. tostring(actor.Name))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AccSpecialBanner(Entity actor, string key)
+		-- 특수 효과 첫 발동 때 세트 이름 띠를 한 번 띄운다 (판마다 구성원·효과당 1번).
+		if not isvalid(actor) then return end
+		local no = self:ActorSlotNo(actor)
+		self._T.accBanner = self._T.accBanner or {}
+		local k = tostring(no) .. ":" .. key
+		if self._T.accBanner[k] then return end
+		self._T.accBanner[k] = true
+		local names = { SetFrenzy = "스칼렛 세트 · 광폭", SetDawnStrike = "여명 세트 · 여명의 일격", SetExecute = "칠흑 세트 · 처형",
+			SetGuard = "보스 장신구 세트 · 수호", SetCdReset = "마이스터 세트 · 재정비", SetPhoenix = "타오르는 태양 세트 · 피닉스", SetDarkSight = "이피아 세트 · 다크 사이트" }
+		local icon = ""
+		local gear = self:GetGear()
+		local setOf = { SetFrenzy = "Scarlet", SetDawnStrike = "Dawn", SetExecute = "Pitch", SetGuard = "Boss", SetCdReset = "Meister", SetPhoenix = "BlazingSun", SetDarkSight = "Ifia" }
+		if gear ~= nil then
+			local st = gear:AccSet(setOf[key] or "")
+			if st ~= nil then
+				local d = gear:AccDef(st.iconItem)
+				if d ~= nil then icon = d.icon or "" end
+			end
+		end
+		self._T.accBannerSeq = (self._T.accBannerSeq or 0) + 1
+		self.AccBannerMsg = tostring(self._T.accBannerSeq) .. "|" .. icon .. "|" .. (names[key] or key)
+		log("[VRF] acc special first no=" .. tostring(no) .. " key=" .. key)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -8195,32 +8492,8 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean DoGachaPull()
-		-- 뽑기 실제 처리 (직접 / 오토 공통). 종류(반지·펜던트·귀고리)도 무작위.
-		if self.RunState ~= "SHOP" or self._T.pull ~= nil then return false end
-		local cost = self._T.shopReroll or 0
-		if self._T.shopFree then
-			cost = 0
-		elseif self.Meso < cost then
-			return false
-		end
-		local slots = { "Ring", "Pendant", "Earring" }
-		local pity = self._T.pity or 0
-		local minGrade = 0
-		if pity + 1 >= self.GachaPityMax then minGrade = 4 end
-		local it = self:RollAccessory(slots[_UtilLogic:RandomIntegerRange(1, 3)], minGrade)
-		if it == nil then return false end
-		if self._T.shopFree then
-			self._T.shopFree = false
-		else
-			self.Meso = self.Meso - cost
-			self._T.shopReroll = math.floor(cost * self.ShopRerollGrowth + 0.5)
-		end
-		if it.grade >= 4 then self._T.pity = 0 else self._T.pity = pity + 1 end
-		self._T.pull = it
-		self._T.pullNo = (self._T.pullNo or 0) + 1
-		self:SyncShop()
-		log("[VRF] gacha pull " .. it.id .. " grade=" .. tostring(it.grade) .. " paid=" .. tostring(cost) .. " pity=" .. tostring(self._T.pity) .. " forced=" .. tostring(minGrade > 0))
-		return true
+		-- 2026-12-12 폐지: 옛 정비소 판 안 장신구 뽑기. 장신구는 심연 판 드롭·별 합성으로만 얻는다 (Docs/Plans/20261212-Abyss-Accessory-Set.md 9-2절).
+		return false
 	end
 
 	@ExecSpace("Server")
@@ -8493,12 +8766,12 @@ script TowerRunManager extends Component
 		self:ClearPortals()
 		local done = self.Stage
 		local nextKind = self:StageKindFor(done + 1)
-		if not self._T.lastNonCombat and self:StageKindFor(done) == "elite" then
+		if self.RunMode ~= "abyss" and not self._T.lastNonCombat and self:StageKindFor(done) == "elite" then
 			self:PlaceRoutePortals({ "shop", "deal", "mystery" })
 			return
 		end
 		-- 붉은 길: 정해진 스테이지(TrialAfter) 뒤 다음이 일반이면 평범한 길 / 붉은 길 둘 중 하나
-		if nextKind == "normal" then
+		if nextKind == "normal" and self.RunMode ~= "abyss" then
 			for v in string.gmatch(self.TrialAfter, "[^,]+") do
 				if tonumber(v) == done then
 					self:PlaceRoutePortals({ "normal", "trial" })
@@ -8518,6 +8791,10 @@ script TowerRunManager extends Component
 	method string StageKindFor(integer n)
 		-- 스테이지 번호로 종류를 정한다: 마지막 = 보스, EliteEvery 배수 = 정예, 나머지 = 일반.
 		if n >= self.StagesPerFloor then return "boss" end
+		if self.RunMode == "abyss" then
+			if self._T.abyss ~= nil and self._T.abyss.elites[n] then return "elite" end
+			return "normal"
+		end
 		if n == self:TreasureStage() then return "treasure" end
 		if self.EliteEvery > 0 and n % self.EliteEvery == 0 then return "elite" end
 		return "normal"
@@ -8794,8 +9071,11 @@ script TowerRunManager extends Component
 		if boss then chance = self.StoneDropBoss elseif elite then chance = self.StoneDropElite end
 		if _UtilLogic:RandomDouble() * 100 < chance then
 			-- 펫 P-C: 마족 메투스 확률로 1개 더
-			self.SkillStone = self.SkillStone + 1 + self:PetStoneExtra()
-			self:SetEnhanceMsg("스킬석 +1")
+			local gain = 1 + self:PetStoneExtra()
+			self.SkillStone = self.SkillStone + gain
+			-- 2026-12-12 사용자 요청: 머리 위에 "스킬석 +1" 글자 대신 스킬석 아이콘 + "+n"만 (BattleHUD UpdateProcText "@stone|n")
+			self:SetEnhanceMsgQuiet("스킬석 +" .. tostring(gain))
+			if self:ShopOn() then self:ShowPlayerText("@stone|" .. tostring(gain)) end
 			log("[VRF] skill stone drop boss=" .. tostring(boss) .. " elite=" .. tostring(elite) .. " total=" .. tostring(self.SkillStone))
 		end
 	end
@@ -9117,10 +9397,7 @@ script TowerRunManager extends Component
 		self.EnhanceSeq = self.EnhanceSeq + 1
 		log("[VRF] enhance: " .. msg)
 		-- 단순함 점검 F1: 판 안(상점 판) 알림은 닫힌 장비·스킬 탭 대신 캐릭터 머리 위 글자로 보인다
-		if self:ShopOn() then
-			self:ShowPlayerText(msg)
-			log("[VRF] head msg " .. msg)
-		end
+		-- 2026-12-12 사용자 확정: 머리 위 알림 글자는 모두 띄우지 않는다 (스킬석 아이콘 +n만 남김)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -9466,31 +9743,38 @@ script TowerRunManager extends Component
 				-- 돌발 미션: 버티기형 성공 판정·정리 (보상은 아래 상점 정산 전에)
 				self:MissionStageEnd()
 				local stNow = _UtilLogic.ElapsedSeconds
-				log("[VRF] stage time n=" .. tostring(self.Stage) .. " kind=" .. tostring(self.StageKind) .. " trial=" .. tostring(self.TrialStage) .. " sec=" .. string.format("%.1f", stNow - (self._T.stageAt or stNow)) .. " total=" .. string.format("%.1f", stNow - (self._T.runStartAt or stNow)) .. " rule=" .. tostring((self._T.rule or {}).id))
+				log("[VRF] stage time n=" .. tostring(self.Stage) .. " kind=" .. tostring(self.StageKind) .. " trial=" .. tostring(self.TrialStage) .. " sec=" .. string.format("%.1f", stNow - (self._T.stageAt or stNow)) .. " total=" .. string.format("%.1f", stNow - (self._T.runStartAt or stNow)))
 				-- 스테이지를 끝내면 쓰러진 구성원이 일어난다
 				self:ReviveDowned()
 				-- 4단계: 레벨업 전체 회복 대신 전투 스테이지 클리어 회복 (RunConfig StageClearHealPct)
-				if self.StageClearHealPct > 0 then
-					-- 펫 P-C: 세레나(클리어 회복량 +v%)
-					local healPct = self.StageClearHealPct * (1 + self:PetEffect("ClearHealPct") / 100) * math.max(0, 1 + self:RuleVal("StageHeal") / 100)
+				-- 효과 키 통일(2026-12-12): 기본 회복 + ClearHeal(유물·각인·슬롯 단계·펫 세레나·축복 샘·층의 기운 탐욕, 모두 최대 체력 %p) 한 번에
+				local clearBonus = self:Bonus("ClearHeal")
+				local healPct = math.max(0, math.max(0, self.StageClearHealPct) + clearBonus)
+				if healPct > 0 then
 					for _, a in ipairs(self:Actors()) do
 						if not self:IsDown(a) then self:HealActor(a, self:ActorMaxHp(a) * healPct / 100) end
 					end
-					log("[VRF] stage clear heal pct=" .. tostring(healPct) .. " hp=" .. tostring(self.PlayerHp) .. "/" .. tostring(self.PlayerMaxHp))
 				end
+				log("[VRF] stage clear heal pct=" .. tostring(healPct) .. " base=" .. tostring(self.StageClearHealPct) .. " bonus=" .. tostring(clearBonus) .. " hp=" .. tostring(self.PlayerHp) .. "/" .. tostring(self.PlayerMaxHp))
 				self:DestroyMonster()
 				self:TickCurses()
+				if self.RunMode == "abyss" then
+					-- 심연 판: 계정 보상(큐브·금색 메소·스테이지 재화) 없이 하단 상점만. 10스테이지(보스) = 클리어 정산
+					local abBoss = self.Stage >= self.StagesPerFloor
+					self.SkillStone = self.SkillStone + 1 + self:PetStoneExtra()
+					if self:ShopOn() and not abBoss then self:ShopStageClear(false) end
+					if abBoss then
+						self:StageClear()
+						return
+					end
+					self._T.routePending = true
+					self:ContinueAfterReward()
+					return
+				end
 				local isBoss = self.StageKind == "boss" or self.Stage >= self.StagesPerFloor
 				-- 펫 P-C: 마족 메투스 확률로 1개 더
 				self.SkillStone = self.SkillStone + 1 + self:PetStoneExtra()
 				log("[VRF] skill stone stage clear total=" .. tostring(self.SkillStone))
-				-- 유물 '스테이지 클리어 회복': 살아 있는 구성원 최대 체력의 일부
-				local clearHeal = self:Bonus("ClearHeal")
-				if clearHeal > 0 then
-					for _, a in ipairs(self:Actors()) do
-						if not self:IsDown(a) then self:HealActor(a, self:ActorMaxHp(a) * clearHeal / 100) end
-					end
-				end
 				if not isBoss then self:GiveStageReward() end
 				-- 5-D 큐브: 전투 스테이지 클리어 = 미라클 큐브 확률 1개, 보스 스테이지(층 보스 처치) = 레드·미라클 확정
 				if isBoss then self:DropCubes("boss") else self:DropCubes("stage") end
@@ -9586,7 +9870,7 @@ script TowerRunManager extends Component
         if eng == nil then return end
         -- 4-G 보완: 디버그 판은 계정 경험치를 정산·저장하지 않는다 (결과 화면은 "테스트 판: 저장 안 됨")
         -- 보스 개편: 보스전은 계정 경험치를 주지 않는다 (보상은 PlayerBoss 정산)
-        if self._T.debugRun or self.RunMode == "boss" then
+        if self._T.debugRun or self.RunMode == "boss" or self.RunMode == "abyss" then
             self.ResultAccountBeforeLevel = eng.AccountLevel
             self.ResultAccountAfterLevel = eng.AccountLevel
             self.ResultAccountBeforeExp = eng.AccountExp
@@ -9899,9 +10183,8 @@ script TowerRunManager extends Component
 		-- 직업 스킬 '투혼': 내 체력 50% 이하일 때 주는 피해 증가
 		if self:ActorHp(actor) < self:ActorMaxHp(actor) * 0.5 then mul = mul + self:Bonus("LowHpAtk") / 100 end
 		if self.MonsterHp <= self.MonsterMaxHp * self.LowHpDmgRatio then mul = mul + self:Bonus("LowHpDmg") / 100 end
+		-- 정예·보스(보스도 MonsterElite). 펫 반반·피에르(EliteDmg)는 AccessoryBonus → PetActorBonus 경로로 들어온다 (2026-12-12 BossDmg 통일)
 		if self.MonsterElite then mul = mul + (self:Bonus("EliteDmg") + self:SlotMileDelta(actor, "EliteDmg") + self:AccessoryBonus(actor, "EliteDmg")) / 100 end
-		-- 펫 P-C: 반반(보스 피해) — 스킬 피해도 이 값을 기준으로 하므로 보스에게 주는 모든 타격에 적용
-		if self.MonsterBoss then mul = mul + self:PetEffect("BossDmg") / 100 end
 		-- 공용 패시브 돌파 '충만한 힘': 체력이 가득할 때 공격력 증가
 		if self:ActorHp(actor) >= self:ActorMaxHp(actor) then mul = mul + self:Bonus("FullHpAtk") / 100 end
 		-- 이 층 심볼: 주는 피해 증가
@@ -10077,6 +10360,14 @@ script TowerRunManager extends Component
 		self.BossResult = ""
 		self._T.bossRow = nil
 		self._T.bossRun = nil
+		-- 심연 판 초기화: 스테이지 수를 RunConfig 값으로 되돌린다
+		self.AbyssDepth = 0
+		self.AbyssZone = ""
+		self.AbyssHpMul = 1
+		self.AbyssDrops = ""
+		self.AbyssCoinGot = 0
+		self._T.abyss = nil
+		if self._T.baseStages ~= nil then self.StagesPerFloor = self._T.baseStages end
 		local spec = nil
 		if self._T.retryBoss ~= nil then
 			spec = self._T.retryBoss
@@ -10092,7 +10383,10 @@ script TowerRunManager extends Component
 				if id ~= nil then spec = { id = id, step = math.floor(tonumber(st)), debug = false } end
 			end
 		end
-		if spec == nil then return end
+		if spec == nil then
+			self:SetupAbyssRun()
+			return
+		end
 		local row = (self._T.bossRows or {})[spec.id]
 		if row == nil then
 			log_warning("[VRF] boss run unknown id=" .. tostring(spec.id))
@@ -10327,6 +10621,97 @@ script TowerRunManager extends Component
 		self.RunState = "RESULT"
 		if res == "" then log_warning("[VRF] boss mode clear but settle failed boss=" .. tostring(br.id)) end
 		log("[VRF] boss mode clear boss=" .. tostring(br.id) .. " step=" .. tostring(br.step) .. " time=" .. string.format("%.1f", elapsed) .. " result=" .. res .. " debugRun=" .. tostring(self._T.debugRun == true))
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component GetAbyss()
+		-- 플레이어의 심연 계정 데이터 (PlayerAbyss).
+		local p = self._T.player
+		if not isvalid(p) then p = self:FindPlayer() end
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerAbyss")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetupAbyssRun()
+		-- 심연 판인지 정한다: 디버그(DebugStartAbyss) > 로비 예약(PlayerAbyss.PendingDepth). 10스테이지(정예 3·6·9, 보스 10), 깊이 고정 배율.
+		local depth = 0
+		local debug = false
+		if self._T.debugAbyss ~= nil then
+			depth = self._T.debugAbyss
+			debug = true
+			self._T.debugAbyss = nil
+		else
+			local pa = self:GetAbyss()
+			if pa ~= nil then depth = pa:TakePending() end
+		end
+		if depth <= 0 then return end
+		local pa = self:GetAbyss()
+		local row = pa ~= nil and pa:Depth(depth) or nil
+		if row == nil then
+			log_warning("[VRF] abyss run unknown depth=" .. tostring(depth))
+			return
+		end
+		self.RunMode = "abyss"
+		self.AbyssRunNo = self.AbyssRunNo + 1
+		self.AbyssDepth = depth
+		self.AbyssZone = row.zone or ""
+		self.AbyssHpMul = row.hp
+		self._T.abyss = { row = row, debug = debug, drops = 0, eliteDone = {}, elites = pa:EliteStages() }
+		if self._T.baseStages == nil then self._T.baseStages = self.StagesPerFloor end
+		self.StagesPerFloor = math.max(1, math.floor(pa:Cfg("Stages", 10)))
+		log("[VRF] abyss run setup depth=" .. tostring(depth) .. " zone=" .. self.AbyssZone .. " hp=" .. tostring(row.hp) .. " atk=" .. tostring(row.atk) .. " stages=" .. tostring(self.StagesPerFloor) .. " floor=" .. tostring(row.unlockFloor) .. " debug=" .. tostring(debug))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AbyssAddDrop(integer n, string why)
+		-- 심연 판 장신구 드롭 수 +n (판 끝 클리어 때 한 번에 뽑는다).
+		local ab = self._T.abyss
+		if ab == nil or n <= 0 then return end
+		ab.drops = ab.drops + n
+		log("[VRF] abyss drop +" .. tostring(n) .. " " .. why .. " total=" .. tostring(ab.drops))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AbyssClear()
+		-- 심연 판 클리어(10스테이지 보스 처치): 별 3개면 드롭 +1 → PlayerAbyss 정산(입장 차감·장신구·코인·최고 깊이) → 결과 팝업. 층 기록·별·깃털은 남기지 않는다.
+		if self._T.stageCleared then return end
+		self._T.stageCleared = true
+		self:SettleAccount(true)
+		self:DestroyMonster()
+		for _, h in ipairs(self:Heroes()) do h:ClearState() end
+		local ab = self._T.abyss or { drops = 0, debug = false }
+		local pa = self:GetAbyss()
+		local elapsed = _UtilLogic.ElapsedSeconds - (self._T.runStartAt or _UtilLogic.ElapsedSeconds)
+		local hpRatio = self.PlayerMaxHp > 0 and self.PlayerHp / self.PlayerMaxHp or 0
+		local bits = 1
+		if elapsed <= self.StarTimeLimit then bits = bits | 2 end
+		if hpRatio >= self.StarHpRatio then bits = bits | 4 end
+		if bits == 7 and pa ~= nil then self:AbyssAddDrop(math.floor(pa:Cfg("DropStar3", 1)), "star3") end
+		local res = ""
+		if pa ~= nil then res = pa:Settle(self.AbyssDepth, true, ab.drops, ab.debug == true or self._T.debugRun == true) end
+		self.AbyssDrops = res
+		self.AbyssCoinGot = pa ~= nil and pa.LastCoin or 0
+		self.ResultFloor = self.StageEndFloor
+		self.ResultTime = elapsed
+		self.ResultHpPct = math.floor(hpRatio * 100 + 0.5)
+		self.ResultStarsPrev = 0
+		self.ResultStarsNow = bits
+		self.StageRewardBooks = 0
+		self.StageRewardFeathers = 0
+		self.IsStageClear = true
+		self.RunState = "RESULT"
+		log("[VRF] abyss clear depth=" .. tostring(self.AbyssDepth) .. " bits=" .. tostring(bits) .. " drops=" .. res .. " coin=" .. tostring(self.AbyssCoinGot))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStartAbyss(integer depth)
+		-- 테스트: 해금·입장 수 검사 없이 심연 판을 시작한다 (디버그 판: 입장 차감·지급·저장 없음, 드롭은 뽑기 결과만). 탑 맵 READY 이후.
+		_TimerService:SetTimerOnce(function()
+			self._T.debugAbyss = math.max(1, depth)
+			log("[VRF] debug start abyss depth=" .. tostring(depth))
+			self:StartRun()
+		end, 0)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10744,11 +11129,33 @@ script TowerRunManager extends Component
 					table.insert(cleared, id)
 				end
 			end
+			-- 2026-12-12: 전용 패시브도 상점에서 산다 — 지금 레벨(캐릭터 레벨 단계)을 기억해 두고 끈다 (흡수 스킬도)
+			if self.ShopPassiveCard then
+				h._T.psBase = math.max(1, self:HeroPassiveLv(h))
+				h._T.psGrants = {}
+				for id, v in pairs(hidden) do
+					if v and slotOf[id] == "Passive" then
+						table.insert(h._T.psGrants, id)
+						self.SkillLv[id] = 0
+					end
+				end
+				self:SetHeroPassiveLv(h, 0)
+				table.insert(cleared, "PS_" .. (h.JobId or ""))
+			end
 		end
+		self._T.shopPassiveRun = self.ShopPassiveCard
 		self.ShopActive = true
 		-- 판 안 메소는 작은 정수 단위: 시작 메소 + 각인 '선행 학습' 1회당 2
 		-- 3단계 A1: 각인 '시작 자금'·루트 5점(StartMeso) 을 판 시작 메소에 더한다
 		self.Meso = self.ShopStartMeso + math.max(0, math.floor((self:Bonus("StartLevel") + self:PetEffect("StartBreak")) * 2 + 0.5)) + math.max(0, math.floor(self:Bonus("StartMeso") + 0.5))
+		-- 심연 판: 짧은 판이라 시작 메소 AbyssConfig StartMeso(20)·상점 레벨 StartShopLevel(3)에서 시작
+		if self.RunMode == "abyss" then
+			local pa = self:GetAbyss()
+			if pa ~= nil then
+				self.Meso = self.Meso - self.ShopStartMeso + math.floor(pa:Cfg("StartMeso", 20))
+				self.ShopLevel = math.max(self.ShopLevel, math.floor(pa:Cfg("StartShopLevel", 3)))
+			end
+		end
 		self:RecalcStats()
 		self.ShopGoldMask = "00000"
 		self._T.rerollsThisStage = 0
@@ -10843,15 +11250,71 @@ script TowerRunManager extends Component
 			for _, id in ipairs(h._T.equip or {}) do
 				local slot = slotOf[id] or ""
 				local sk = self._T.skillById[id]
-				local skTier = (sk ~= nil and (sk.adv or 0) > 0) and sk.adv or (self._T.shopSlotTier[slot] or 1)
+				local skTier = self:ShopSkillTier(sk, slot)
 				if sk ~= nil and slot ~= "" and slot ~= "Passive" and not hidden[id] and skTier == tier then
 					if (self.SkillLv[id] or 0) == 0 or #self:RemainingBreaks(sk) > 0 then
 						table.insert(list, { id = id, actor = h.Entity, job = h.JobId or "" })
 					end
 				end
 			end
+			-- 전용 패시브 카드 (1단계, ★ShopPassiveMaxStar 까지)
+			if tier == 1 and self:ShopPassiveOn() then
+				local pid = "PS_" .. (h.JobId or "")
+				if (self.ShopOwned[pid] or 0) < self.ShopPassiveMaxStar then table.insert(list, { id = pid, actor = h.Entity, job = h.JobId or "" }) end
+			end
 		end
 		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ShopSkillTier(table sk, string slot)
+		-- 스킬 카드 등급: 패시브 카드를 쓰는 판이면 주력(Main) = 1, 나머지는 2 이상(차수 또는 칸 등급). 아니면 예전처럼 차수 또는 칸 등급.
+		if sk == nil then return 0 end
+		local t = ((sk.adv or 0) > 0) and sk.adv or (self._T.shopSlotTier[slot] or 1)
+		if self:ShopPassiveOn() then
+			if slot == "Main" then return 1 end
+			return math.max(2, t)
+		end
+		return t
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean ShopPassiveOn()
+		-- 이번 판이 '전용 패시브도 상점에서 사는' 판인지 (ShopBeginRun 에서 정함).
+		return self.ShopPassiveCard and self._T.shopPassiveRun == true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopBuyPassive(string pid)
+		-- 전용 패시브 카드: 처음 사면 패시브가 켜지고(흡수 스킬 포함), 다시 살 때마다 패시브 레벨 +ShopPassiveLvPerStar. 돌파 상점은 없다.
+		local job = string.sub(pid, 4)
+		local n = math.min(self.ShopPassiveMaxStar, (self.ShopOwned[pid] or 0) + 1)
+		self.ShopOwned[pid] = n
+		self._T.shopOwnedKeys[pid] = true
+		for _, h in ipairs(self:Heroes()) do
+			if h.JobId == job and h._T.psBase ~= nil then
+				local lv = h._T.psBase + (n - 1) * self.ShopPassiveLvPerStar
+				self:SetHeroPassiveLv(h, lv)
+				if n == 1 then
+					for _, gid in ipairs(h._T.psGrants or {}) do self.SkillLv[gid] = 1 end
+				end
+				log("[VRF] shop buy passive " .. job .. " star=" .. tostring(n) .. " lv=" .. tostring(lv))
+			end
+		end
+		self:RecalcStats()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetHeroPassiveLv(Component h, integer lv)
+		-- 직업별 전용 패시브 레벨 속성 (영웅 ComboLv / 비숍 HolyLv / 그 밖 PassiveLv).
+		if h.JobId == "Hero" then h.ComboLv = lv elseif h.JobId == "Bishop" then h.HolyLv = lv else h.PassiveLv = lv end
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer HeroPassiveLv(Component h)
+		-- SetHeroPassiveLv 의 읽기.
+		if h.JobId == "Hero" then return h.ComboLv elseif h.JobId == "Bishop" then return h.HolyLv end
+		return h.PassiveLv
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10859,6 +11322,14 @@ script TowerRunManager extends Component
 		-- 스킬 카드 문자열 (아이콘·이름은 새 스킬 Id 기준). 끝 두 칸 = 직업 이름·직업 Id (카드 위 직업 칩, 2026-12-05 사용자 요청)
 		local did = (self._T.aliasOf or {})[id] or id
 		local v = (self._T.shopSkillView or {})[did] or (self._T.shopSkillView or {})[id] or { icon = "", name = id, desc = "" }
+		if string.sub(id, 1, 3) == "PS_" then
+			-- 전용 패시브 카드: 이름·아이콘·설명은 파티 HUD 패시브 아이콘과 같은 값
+			local pd = _BattleHUDLogic:PassiveDef(string.sub(id, 4))
+			-- 카드 앞면은 짧게(전용 패시브 · 다음 레벨), 긴 설명은 툴팁으로
+			local own = self.ShopOwned[id] or 0
+			local tag = own == 0 and "전용 패시브" or ("패시브 Lv <color=#9BF07A>+" .. tostring(self.ShopPassiveLvPerStar) .. "</color>")
+			v = { icon = pd.icon or "", name = pd.name or id, desc = pd.desc or "", tags = tag }
+		end
 		local jn = ((self._T.jobById or {})[job] or {}).name or ""
 		return "skill|" .. id .. "|" .. tostring(tier) .. "|" .. tostring(tier) .. "|" .. v.icon .. "||0|" .. v.name .. "|" .. (v.desc or "") .. "|" .. did .. "|" .. (v.tags or "") .. "|" .. jn .. "|" .. (job or "")
 	end
@@ -10956,7 +11427,18 @@ script TowerRunManager extends Component
 				if self.ShopDupSkill or not used["skill:" .. tostring(c.id)] then table.insert(fresh, c) end
 			end
 			if #fresh > 0 then
-				local c = fresh[_UtilLogic:RandomIntegerRange(1, #fresh)]
+				-- 2026-12-12 사용자 요청: 아직 안 배운 스킬은 ShopNewSkillW배 더 잘 나온다 (균등 아님)
+				local wsum = 0
+				for _, f in ipairs(fresh) do wsum = wsum + (((self.SkillLv[f.id] or 0) == 0) and self.ShopNewSkillW or 1) end
+				local rr = _UtilLogic:RandomDouble() * wsum
+				local c = fresh[#fresh]
+				for _, f in ipairs(fresh) do
+					rr = rr - (((self.SkillLv[f.id] or 0) == 0) and self.ShopNewSkillW or 1)
+					if rr <= 0 then
+						c = f
+						break
+					end
+				end
 				used["skill:" .. tostring(c.id)] = true
 				self._T.rollUsed = used
 				return self:ShopSkillCard(c.id, tier, c.job or "")
@@ -10970,7 +11452,9 @@ script TowerRunManager extends Component
 				-- 3단계 D: 황금 굴림이면 목표 등급과 같은 등급만 (없으면 아래 목표 등급 능력치 카드)
 				local okTier = it.tier <= tier
 				if self._T.goldRoll == true then okTier = it.tier == tier end
-				if okTier and not used["item:" .. it.id] then table.insert(cands, it) end
+				-- 만병통치약은 파티에 걸린 저주(제단의 대가·피의 계약 최대 체력 감소)가 있을 때만 나온다
+				local need = it.effect ~= "Cleanse" or (self._T.curseHp or 0) > 0
+				if okTier and need and not used["item:" .. it.id] then table.insert(cands, it) end
 			end
 			if #cands == 0 and self._T.goldRoll == true then log("[VRF] gold item tier fallback want=" .. tostring(tier) .. " -> stat") end
 			if #cands > 0 then
@@ -10983,6 +11467,18 @@ script TowerRunManager extends Component
 				if it.effect == "AtkBuff" then
 					idesc = tostring(self.ShopItemBuffSec) .. "초 동안 파티 공격력 +" .. tostring(it.value) .. "%"
 					itag = "공격력 <color=#9BF07A>+" .. tostring(it.value) .. "%</color>\n지속 <color=#FFDE6E>" .. tostring(self.ShopItemBuffSec) .. "초</color>"
+				elseif it.effect == "CritBuff" then
+					idesc = tostring(self.ShopItemBuffSec) .. "초 동안 파티 치명타 확률 +" .. tostring(it.value) .. "%"
+					itag = "치명타 확률 <color=#9BF07A>+" .. tostring(it.value) .. "%</color>\n지속 <color=#FFDE6E>" .. tostring(self.ShopItemBuffSec) .. "초</color>"
+				elseif it.effect == "Mana" then
+					idesc = "파티원 마나를 최대 마나의 " .. tostring(it.value) .. "% 회복"
+					itag = "파티 전원\n마나 <color=#9BF07A>" .. tostring(it.value) .. "%</color> 회복"
+				elseif it.effect == "Ult" then
+					idesc = "파티원 궁극기 게이지 +" .. tostring(it.value) .. "%"
+					itag = "궁극기 게이지\n<color=#9BF07A>+" .. tostring(it.value) .. "%</color>"
+				elseif it.effect == "Cleanse" then
+					idesc = "파티에 걸린 저주(최대 체력 감소)를 모두 없앤다"
+					itag = "걸린 저주\n<color=#9BF07A>모두 제거</color>"
 				end
 				return "item|" .. it.id .. "|" .. tostring(it.tier) .. "|" .. tostring(it.tier) .. "|" .. it.icon .. "|" .. tostring(it.value) .. "|0|" .. it.name .. "|" .. idesc .. "|" .. it.id .. "|" .. itag
 			end
@@ -11012,7 +11508,12 @@ script TowerRunManager extends Component
 	method void ShopRoll(boolean force, boolean gold)
 		-- 진열 5칸 새로 굴리기. 잠긴 칸(ShopLockMask)은 그대로 두고(금테 표시도 유지) 나머지만 새로 뽑는다.
 		-- gold = 황금 진열: 새로 굴린 칸 전부 등급 +GoldTierUp, 가격 GoldCardCost, ShopGoldMask 그 칸 1.
-		if self.ShopBreakSkill ~= "" then return end
+		-- 2026-12-12 사용자 요청 "다음 스테이지 시작할 때 상점 초기화": 돌파 상점이 열려 있으면 굴림을 미뤘다가 돌파를 고른 뒤 굴린다
+		if self.ShopBreakSkill ~= "" then
+			self._T.shopRollPending = true
+			return
+		end
+		self._T.shopRollPending = false
 		local ids = {}
 		local mask = {}
 		self._T.rollUsed = {}
@@ -11538,8 +12039,20 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method number ShopStarMul(string id)
+		-- 같은 스킬 카드를 두 번째부터 살 때마다 그 스킬 피해 +ShopStarDmgPer% (상점 판에서만).
+		local n = (self.ShopOwned[id] or 0) - 1
+		if n <= 0 then return 1 end
+		return 1 + n * self.ShopStarDmgPer / 100
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ShopBuySkill(string id)
 		-- 스킬 카드: 처음이면 배운다. ShopBreakEvery장마다 돌파 상점(그 스킬 돌파 2종 중 1택)을 연다.
+		if string.sub(id, 1, 3) == "PS_" then
+			self:ShopBuyPassive(id)
+			return
+		end
 		local sk = self._T.skillById[id]
 		if sk == nil then return end
 		local n = (self.ShopOwned[id] or 0) + 1
@@ -11689,6 +12202,12 @@ script TowerRunManager extends Component
 		self._T.shopSavedGold = nil
 		if self.ShopPiggySlot > 0 then self:ShopPiggyRefresh() end
 		self.RunShopSeq = self.RunShopSeq + 1
+		if self._T.shopRollPending then
+			-- 돌파 상점 사이 스테이지가 끝났으면 맡겨 둔 옛 진열 대신 새로 굴린다(잠긴 칸은 유지)
+			self._T.shopRollPending = false
+			self:ShopRoll(false, false)
+			log("[VRF] shop pending roll after break")
+		end
 		log("[VRF] shop break pick " .. sk.id .. " " .. b.id .. " piggySlot=" .. tostring(self.ShopPiggySlot) .. " piggy=" .. tostring(self.ShopPiggy))
 		return true
 	end
@@ -11705,20 +12224,41 @@ script TowerRunManager extends Component
 			for _, a in ipairs(self:Actors()) do
 				if not self:IsDown(a) then self:HealActor(a, self:ActorMaxHp(a) * def.value / 100) end
 			end
-		elseif def.effect == "AtkBuff" then
+		elseif def.effect == "AtkBuff" or def.effect == "CritBuff" then
+			-- 일정 시간 버프: 공격력 / 치명타 확률
+			local key = def.effect == "AtkBuff" and "AtkPct" or "Crit"
 			self._T.runBonus = self._T.runBonus or {}
-			self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) + def.value
+			self._T.runBonus[key] = (self._T.runBonus[key] or 0) + def.value
 			self:RecalcStats()
 			local run = self._T.shopRun
 			local v = def.value
 			_TimerService:SetTimerOnce(function()
 				if self._T.shopRun ~= run then return end
-				self._T.runBonus["AtkPct"] = (self._T.runBonus["AtkPct"] or 0) - v
+				self._T.runBonus[key] = (self._T.runBonus[key] or 0) - v
 				self:RecalcStats()
-				log("[VRF] shop item buff end")
+				log("[VRF] shop item buff end " .. key)
 			end, self.ShopItemBuffSec)
+		elseif def.effect == "Mana" then
+			for _, h in ipairs(self:Heroes()) do
+				h.Mana = math.min(h.ManaMax, h.Mana + h.ManaMax * def.value / 100)
+			end
+		elseif def.effect == "Ult" then
+			for _, h in ipairs(self:Heroes()) do
+				h.UltGauge = math.min(h.UltMax, h.UltGauge + h.UltMax * def.value / 100)
+			end
+		elseif def.effect == "Cleanse" then
+			-- 걸린 저주(최대 체력 감소)를 되돌린다
+			local c = self._T.curseHp or 0
+			if c > 0 then
+				self._T.runBonus = self._T.runBonus or {}
+				self._T.runBonus["HpPct"] = (self._T.runBonus["HpPct"] or 0) + c
+				self._T.curseHp = 0
+				self:RecalcStats()
+			end
+			log("[VRF] shop cleanse hp+" .. tostring(c))
 		end
-		self:SetEnhanceMsg(def.name)
+		-- 2026-12-12 사용자 확정: 구매 알림 글자는 머리 위에 띄우지 않는다
+		self:SetEnhanceMsgQuiet(def.name)
 		log("[VRF] shop use item " .. def.id .. " " .. def.effect .. "=" .. tostring(def.value))
 	end
 

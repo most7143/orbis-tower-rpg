@@ -5,7 +5,7 @@ script BattleHUDLogic extends Logic
 	property UITransformComponent playerHpRoot = "fd12a1b9-016e-4ff0-9ba3-dfe82d0851eb"
 	property UITransformComponent playerHpFill = "27e4458d-785b-46c2-9bbb-be2fdb7b5ea2"
 	property UITransformComponent monsterHpRoot = "62bebb04-9576-4c10-9446-f8b02cbfd443"
-	property UITransformComponent monsterHpFill = "cca7f8e8-b9c2-4b79-a621-f46abb013cb5"
+	property UITransformComponent monsterHpFill = "1c0b1075-658a-48e0-89a3-e5980212625c"
 	property TextGUIRendererComponent floorText = "fb49aba7-6fc7-45e2-8865-e10959855b81"
 	-- 오토 모드 [AUTO] 토글(중단 버튼 오른쪽, 키트 탭 5상태: 켜짐 = 파란 선택 + 맥동) / 보상 배수 표시(제목 오른쪽 "×3")
 	property Entity autoBtn = "4ee571d8-5905-4c6c-9383-5b13e3aa8f07"
@@ -13,7 +13,8 @@ script BattleHUDLogic extends Logic
 	property TextGUIRendererComponent floorMulText = "59ab7b6b-96a3-49a3-9e4a-2c175ceae431"
 	-- [AUTO] 위치: 중단 버튼(MainPanel GiveUp, 왼쪽 위 16 + 폭 68) 오른쪽 12px, 같은 높이 가운데
 	property number AutoBtnX = 96
-	property number RuleBadgeX = 50
+	-- 2026-12-12: 오토 모드는 쓰지 않을 수도 있어 가려 둔다(true = [AUTO] 버튼·배수 표시 숨김, 켜져 있던 오토는 끔). 다시 쓰려면 false.
+	property boolean AutoHidden = true
 	-- 2026-12-01 [AUTO] 알약 토글 그림 (원본 StoryUI.img/directionskipUI/0/button_auto checked / normal, 3배 업로드 · output/ui/auto_button/manifest.json)
 	property string AutoPillOn = "cfdd8ec9bb0b44baaa550f1c47d8cdc0"
 	property string AutoPillOff = "a7f5b9cf3825428fa4d1f52d47321345"
@@ -67,6 +68,10 @@ script BattleHUDLogic extends Logic
 	property string BossWarningRUIDs = "2e31c8191b9a4aa18d5015f55919694c|75a3a791b7c144ae91913f8381fde97f|2595b5fa0d8646a896604cf4162b2907|7560bde2f2614e4cbb0a4eba3e3a6281|b6e94af205b94a348a49506df71a6cf3|57a6d3f456864f89ab28b5c2470db2d8"
 	property number BossWarningTime = 1.2
 	property number BossWarningFrame = 0.1
+	-- 심연 판 표시(Docs/Plans/20261212-Abyss-Accessory-Set.md 6-8절 A안, output/ui/abyss_hud/manifest.json): 보라 바 틀 · 일반 바 틀 · DANGER 6프레임
+	property string AbyssBarRUID = "b2a998d08a2b4fd48be050d1619d1f07"
+	property string NormalBarRUID = "8f7470ef5e7e4acbb7a1b43505a41a9a"
+	property string AbyssDangerRUIDs = "6250ba510cf543e0ba54a327191e6775|ccffe7701fb34ac780fbe821ed404cb0|64b76be62fc149bc99bf9dcf6ed0c0f4|a195704ac97d440d935cfa9731bf8ffa|d0fa908ea6c142549f147a6a250c9e11|e68af610bb0044619e20ee9d40b663f9"
 	property string BossPortraitRUIDs = "머쉬맘=c9a9386c74d74ce787bb74062775125c|주니어 발록=a11cfa63768c4724b8d37def44fc1755|피아누스=0fb45995f5c34bd3b82996f5ac9fdef0|그리프=a1bdaa53afae47718ca0d2988cd7cdcb|마뇽=ba5f59bcb40c43718b77deeb3bd2eb23"
 	-- 카드 HP·MP 채움 최대 폭(홈 안쪽 162 − 좌우 1px), 보스 HP 채움 최대 폭(홈 880 − 좌우 4px), 예고 띠 폭
 	property number MemberBarWidth = 190
@@ -77,6 +82,8 @@ script BattleHUDLogic extends Logic
 	property number MonsterBarScale = 1
 	-- 맨 앞이 아닌 웨이브 몬스터 체력바 크기 (맨 앞 대비)
 	property number QueueBarScale = 0.75
+	-- 2026-12-12 사용자 요청: 몬스터 체력바는 피격 박스 바로 위(+px), 체력이 깎였을 때만 보인다
+	property number QueueBarHitGap = 10
 	-- 새 HUD: 몬스터 체력바는 머리 위(시각적 꼭대기 + MonsterBarGap px), 이름표는 발밑(- NameTagGap px)
 	property number MonsterBarGap = 32
 	property number NameTagGap = 32
@@ -194,9 +201,14 @@ script BattleHUDLogic extends Logic
 		local panel = _MainPanelLogic.panelRoot
 		local panelOpen = isvalid(panel) and panel.Enable
 		-- 장신구 뽑기 창(SHOP)이 열려 있으면 창 위에 겹치므로 숨긴다
-		local show = running and not panelOpen and s ~= "SHOP"
+		local show = running and not panelOpen and s ~= "SHOP" and not self.AutoHidden
 		if btn.Enable ~= show then btn:SetEnable(show) end
 		if mgr ~= nil then _AutoRunLogic:EnsureClient() end
+		-- 2026-12-12 사용자 요청 "오토 모드 안 보이게 가려놔": 버튼을 숨기고, 저장된 오토가 켜져 있으면 끌 방법이 없으므로 한 번 끈다.
+		if self.AutoHidden and _AutoRunLogic.Loaded and _AutoRunLogic.AutoOn then
+			_AutoRunLogic:ToggleAuto()
+			log("[VRF] hud auto hidden -> forced off")
+		end
 		-- 켜짐 값: 서버 저장값을 받았으면 클라이언트 값(누른 즉시 반영), 아니면 판 매니저 값
 		local on = mgr ~= nil and mgr.AutoMode
 		if _AutoRunLogic.Loaded then on = _AutoRunLogic.AutoOn end
@@ -410,10 +422,6 @@ script BattleHUDLogic extends Logic
 			_TooltipLogic:Unregister(self.autoBtn)
 		end
 		self._T.autoHandler = nil
-		if self._T.ruleTip ~= nil then
-			if isvalid(self._T.ruleTip) then _TooltipLogic:Unregister(self._T.ruleTip) end
-			self._T.ruleTip = nil
-		end
 		for _, rec in ipairs(self._T.rewardHandlers or {}) do
 			if isvalid(rec.entity) then
 				rec.entity:DisconnectEvent(ButtonClickEvent, rec.fn)
@@ -545,6 +553,11 @@ script BattleHUDLogic extends Logic
 	method void UpdateFloorTitle(Component mgr)
 		-- 제목 글자에서 "스테이지 n/N"을 떼어 내고, 진행 바(원본 layer_progress_back)로 비율을 보여 준다. 보스전 제목처럼 스테이지가 없으면 진행 바를 숨기고 제목을 가운데로.
 		if not isvalid(self.floorText) then return end
+		self:ApplyAbyssBar(mgr)
+		if mgr.RunMode == "abyss" then
+			self:UpdateAbyssTitle(mgr)
+			return
+		end
 		local raw = mgr.FloorTitle or ""
 		local s, e = string.find(raw, "%s*스테이지%s*%d+%s*/%s*%d+")
 		local nRaw, totalRaw = string.match(raw, "스테이지%s*(%d+)%s*/%s*(%d+)")
@@ -552,6 +565,11 @@ script BattleHUDLogic extends Logic
 		if s ~= nil then title = string.sub(raw, 1, s - 1) .. string.sub(raw, e + 1) end
 		title = (string.gsub(title, "^%s+", ""))
 		title = (string.gsub(title, "%s+$", ""))
+		-- 2026-12-12 사용자 요청: "1층 이름" → "1-3 이름"(층-스테이지)
+		if nRaw ~= nil then
+			local fl, rest = string.match(title, "^(%d+)층%s*(.*)$")
+			if fl ~= nil then title = fl .. "-" .. nRaw .. "  " .. rest end
+		end
 		if self.floorText.Text ~= title then self.floorText.Text = title end
 		local show = s ~= nil
 		local align = show and TextHorizontalAlignmentOption.Left or TextHorizontalAlignmentOption.Center
@@ -602,6 +620,159 @@ script BattleHUDLogic extends Logic
 		if self._T.lastStageLog ~= self._T.stageText then
 			self._T.lastStageLog = self._T.stageText
 			log("[VRF] hud progress " .. self._T.stageText .. " title=" .. title)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyAbyssBar(Component mgr)
+		-- 심연 판이면 진행 바를 보라 틀·결정 표식·보스 방패로, 아니면 원래 모양으로 (바뀔 때만).
+		local abyss = mgr ~= nil and mgr.RunMode == "abyss"
+		if self._T.abyssBarOn == abyss then return end
+		self._T.abyssBarOn = abyss
+		local base = "/ui/BattleHUD/FloorText/Progress"
+		local prog = _EntityService:GetEntityByPath(base)
+		if not isvalid(prog) then return end
+		prog.SpriteGUIRendererComponent.ImageRUID = DataRef(abyss and self.AbyssBarRUID or self.NormalBarRUID)
+		prog.UITransformComponent.RectSize = abyss and Vector2(364, 50) or Vector2(352, 38)
+		local function en(sub, on)
+			local e = _EntityService:GetEntityByPath(base .. "/" .. sub)
+			if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+		end
+		en("AbyssMark", abyss)
+		en("AbyssShield", abyss)
+		en("BossIcon", not abyss)
+		en("Fill", not abyss)
+		-- 칸 자리: 심연 10칸은 바 전체에 고르게, 일반 판은 원래 자리로
+		self._T.cellHome = self._T.cellHome or {}
+		for i = 1, 30 do
+			local e = _EntityService:GetEntityByPath(base .. "/Cells/C" .. tostring(i))
+			if isvalid(e) then
+				local rt = e.UITransformComponent
+				if self._T.cellHome[i] == nil then self._T.cellHome[i] = { pos = rt.anchoredPosition, size = rt.RectSize } end
+				if abyss and i <= 9 then
+					rt.anchoredPosition = Vector2(-100 + (i - 1) * 27, 0)
+					rt.RectSize = Vector2(20, 16)
+				else
+					rt.anchoredPosition = self._T.cellHome[i].pos
+					rt.RectSize = self._T.cellHome[i].size
+				end
+			end
+		end
+		log("[VRF] hud abyss bar=" .. tostring(abyss))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateAbyssTitle(Component mgr)
+		-- 심연 판 제목·10칸: 제목 = "깊이-스테이지  구역 이름"(서버 FloorTitle), 지난 칸 보라 · 지금 칸 연보라 깜빡임 · 남은 칸 흐린 보라 · 정예(3·6·9) 빨강 · 10칸 = 방패.
+		local title = mgr.FloorTitle or ""
+		if self.floorText.Text ~= title then self.floorText.Text = title end
+		if self.floorText.HorizontalAlignment ~= TextHorizontalAlignmentOption.Left then self.floorText.HorizontalAlignment = TextHorizontalAlignmentOption.Left end
+		local prog = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress")
+		if not isvalid(prog) then return end
+		if not prog.Enable then prog:SetEnable(true) end
+		local n = mgr.Stage or 1
+		local total = math.max(1, mgr.StagesPerFloor or 10)
+		self._T.stageText = "심연 깊이 " .. tostring(mgr.AbyssDepth) .. " · 적 체력 ×" .. tostring(mgr.AbyssHpMul)
+		local blink = 0.55 + 0.45 * math.abs(math.sin(_UtilLogic.ElapsedSeconds * 4))
+		for i = 1, 30 do
+			local e = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress/Cells/C" .. tostring(i))
+			if isvalid(e) then
+				local on = i < total
+				if e.Enable ~= on then e:SetEnable(on) end
+				if on then
+					local elite = (i % 3 == 0)
+					local c
+					if i < n then
+						c = elite and Color(0.95, 0.3, 0.35, 1) or Color(0.65, 0.37, 1, 1)
+					elseif i == n then
+						c = elite and Color(1, 0.45, 0.5, blink) or Color(0.85, 0.7, 1, blink)
+					else
+						c = elite and Color(0.9, 0.3, 0.35, 0.45) or Color(0.65, 0.37, 1, 0.25)
+					end
+					e.SpriteGUIRendererComponent.Color = c
+				end
+			end
+		end
+		local shield = _EntityService:GetEntityByPath("/ui/BattleHUD/FloorText/Progress/AbyssShield")
+		if isvalid(shield) then
+			local a = 0.55
+			if n >= total then a = blink end
+			shield.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
+		end
+		if self._T.lastStageLog ~= title then
+			self._T.lastStageLog = title
+			log("[VRF] hud abyss title=" .. title .. " stage=" .. tostring(n) .. "/" .. tostring(total))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateAbyssFx(Component mgr, number delta)
+		-- 심연 판 화면 효과: 가장자리 보라 안개, 10스테이지 DANGER 반복(보스 처치 때 위로+페이드), 판 시작 구역 이름 띠(아래→위 페이드 0.4 · 유지 1.2 · 위로 페이드 0.4).
+		local abyss = mgr ~= nil and mgr.RunMode == "abyss"
+		local fog = _EntityService:GetEntityByPath("/ui/BattleHUD/AbyssFog")
+		if isvalid(fog) and fog.Enable ~= abyss then fog:SetEnable(abyss) end
+		-- DANGER
+		local d = _EntityService:GetEntityByPath("/ui/BattleHUD/AbyssDanger")
+		if isvalid(d) then
+			if self._T.dangerFrames == nil then
+				self._T.dangerFrames = {}
+				for id in string.gmatch(self.AbyssDangerRUIDs, "[^|]+") do table.insert(self._T.dangerFrames, id) end
+			end
+			local want = abyss and mgr.StageKind == "boss" and (mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR") and not mgr.IsStageClear
+			local rt = d.UITransformComponent
+			if want then
+				self._T.dangerOut = nil
+				if not d.Enable then d:SetEnable(true) log("[VRF] hud abyss danger on") end
+				rt.anchoredPosition = Vector2(300, -84)
+				local idx = math.floor(_UtilLogic.ElapsedSeconds / 0.1) % #self._T.dangerFrames + 1
+				local id = self._T.dangerFrames[idx]
+				if d.SpriteGUIRendererComponent.ImageRUID.DataId ~= id then d.SpriteGUIRendererComponent.ImageRUID = DataRef(id) end
+				d.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			elseif d.Enable then
+				-- 사라짐: 위로 16 + 페이드 0.3초
+				self._T.dangerOut = (self._T.dangerOut or 0) + delta
+				local t = math.min(1, self._T.dangerOut / 0.3)
+				rt.anchoredPosition = Vector2(300, -84 + 16 * t)
+				d.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1 - t)
+				if t >= 1 then d:SetEnable(false) self._T.dangerOut = nil end
+			end
+		end
+		-- 구역 이름 띠: 판(깊이)마다 한 번
+		local band = _EntityService:GetEntityByPath("/ui/BattleHUD/AbyssZoneBand")
+		if not isvalid(band) then return end
+		local key = ""
+		if abyss then key = tostring(mgr.AbyssDepth) .. ":" .. tostring(mgr.AbyssRunNo) end
+		if abyss and mgr.Stage == 1 and key ~= self._T.bandKey and (mgr.RunState == "FIGHT" or mgr.RunState == "ENTER" or mgr.RunState == "WALK") then
+			self._T.bandKey = key
+			self._T.bandT = 0
+			local name = _EntityService:GetEntityByPath("/ui/BattleHUD/AbyssZoneBand/Name")
+			if isvalid(name) then name.TextGUIRendererComponent.Text = mgr.AbyssZone or "" end
+			local dep = _EntityService:GetEntityByPath("/ui/BattleHUD/AbyssZoneBand/Mark/Depth")
+			if isvalid(dep) then dep.TextGUIRendererComponent.Text = tostring(mgr.AbyssDepth) end
+			band:SetEnable(true)
+			log("[VRF] hud abyss zone band " .. tostring(mgr.AbyssZone))
+		end
+		if not abyss then self._T.bandKey = nil end
+		if self._T.bandT == nil then
+			if band.Enable then band:SetEnable(false) end
+			return
+		end
+		self._T.bandT = self._T.bandT + delta
+		local t = self._T.bandT
+		local a, y = 1, 150
+		if t < 0.4 then
+			a = t / 0.4
+			y = 150 - 24 * (1 - a)
+		elseif t > 1.6 then
+			local k = math.min(1, (t - 1.6) / 0.4)
+			a = 1 - k
+			y = 150 + 24 * k
+		end
+		band.UITransformComponent.anchoredPosition = Vector2(0, y)
+		band.CanvasGroupComponent.GroupAlpha = a
+		if t >= 2.0 then
+			self._T.bandT = nil
+			band:SetEnable(false)
 		end
 	end
 
@@ -973,6 +1144,18 @@ script BattleHUDLogic extends Logic
 			self._T.lastProcSeq = mgr.ProcSeq
 		elseif mgr.ProcSeq ~= self._T.lastProcSeq then
 			self._T.lastProcSeq = mgr.ProcSeq
+			-- 2026-12-12 사용자 요청: 스킬석 획득("@stone|n")은 글자 대신 스킬석 아이콘 + "+n"만, 띠 바탕 없이
+			local stoneN = string.match(mgr.ProcText or "", "^@stone|(%d+)$")
+			self._T.procStone = stoneN ~= nil
+			local sIc = self.procText.Entity:GetChildByName("StoneIcon")
+			if isvalid(sIc) and sIc.Enable ~= self._T.procStone then sIc:SetEnable(self._T.procStone) end
+			if stoneN ~= nil then
+				self.procText.Text = "  +" .. stoneN
+				local srt = self.procText.Entity.UITransformComponent
+				srt.RectSize = Vector2(140, srt.RectSize.y)
+				self._T.procTimer = self.ProcTextTime
+				log("[VRF] proc stone +" .. stoneN)
+			else
 			self.procText.Text = mgr.ProcText
 			-- 단순함 점검 F1: 긴 판 안 알림("저금통 대박 ×4! +40")도 한 줄로 — 글자 수에 맞춰 띠 폭을 늘린다(최소 240)
 			local w = 0
@@ -983,6 +1166,7 @@ script BattleHUDLogic extends Logic
 			rt.RectSize = Vector2(math.max(240, w + 56), rt.RectSize.y)
 			self._T.procTimer = self.ProcTextTime
 			log("[VRF] proc text " .. mgr.ProcText)
+			end
 		end
 		local t = self._T.procTimer or 0
 		local show = t > 0
@@ -999,7 +1183,11 @@ script BattleHUDLogic extends Logic
 		self.procText.FontColor = Color(c.r, c.g, c.b, a)
 		-- 원본 알림 띠 바탕도 글자와 함께 사라진다
 		local spr = self.procText.Entity.SpriteGUIRendererComponent
-		if isvalid(spr) then spr.Color = Color(1, 1, 1, 0.9 * a) end
+		if isvalid(spr) then spr.Color = Color(1, 1, 1, self._T.procStone and 0 or 0.9 * a) end
+		if self._T.procStone then
+			local sIc = self.procText.Entity:GetChildByName("StoneIcon")
+			if isvalid(sIc) then sIc.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a) end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1066,6 +1254,21 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void QueueBlessBanner(string id)
+		-- 축복 카드를 고르면(TarotLogic.OnPick) 전투가 시작될 때 그 축복을 배너로 먼저 보여 준다.
+		local t = _DataService:GetTable("BlessTable")
+		if t == nil or id == "" then return end
+		for r = 1, t:GetRowCount() do
+			if t:GetCell(r, "Id") == id then
+				local desc = string.gsub(t:GetCell(r, "Desc") or "", "\\n", " ")
+				self._T.blessBanner = { icon = t:GetCell(r, "IconRUID") or "", name = t:GetCell(r, "Name") or id, desc = desc }
+				log("[VRF] bless banner queued " .. id)
+				return
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetBannerCompact(boolean compact)
 		-- 배너 틀 높이·제목 위치를 설명 줄 유무에 맞춘다(설명 있음 110 / 없음 96, 제목은 아이콘 중심 높이로).
 		if not isvalid(self.symbolBanner) then return end
@@ -1102,48 +1305,19 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void UpdateFloorRule(Component mgr)
-		-- 층의 기운: 왼쪽 위 아이콘(누르면 툴팁) + 첫 전투 때 배너. 붉은 길 스테이지 시작 때도 배너.
-		local badge = _EntityService:GetEntityByPath("/ui/BattleHUD/RuleBadge")
-		if not isvalid(badge) then return end
-		local raw = mgr.FloorRule or ""
-		local show = raw ~= "" and mgr.RunState ~= "RESULT" and mgr.RunState ~= "DEFEAT"
-		if badge.Enable ~= show then badge:SetEnable(show) end
-		-- 2026-12-05 사용자 요청: 중단 버튼(왼쪽 위 16, 폭 68·높이 74) 바로 아래 가운데
-		local bx = self.RuleBadgeX + _MainPanelLogic:EdgeShift()
-		local brt = badge.UITransformComponent
-		if math.abs(brt.anchoredPosition.x - bx) > 0.5 then brt.anchoredPosition = Vector2(bx, brt.anchoredPosition.y) end
-		if self._T.ruleTip == nil then
-			self._T.ruleTip = badge
-			local function tip()
-				local r = self._T.ruleParts
-				if r == nil then _TooltipLogic:Hide() return end
-				_TooltipLogic:ShowText(badge, r.name, r.desc)
-			end
-			_TooltipLogic:Register(badge, tip)
-			-- 누르면 효과를 툴팁으로 다시 보여 준다 (다시 누르면 닫힘)
-			badge:ConnectEvent(ButtonClickEvent, function()
-				_UISoundLogic:PlayScaled("click", 0.6)
-				if _TooltipLogic:IsShowing(badge) then _TooltipLogic:Hide() else tip() end
-			end)
+	method void UpdateRunBanners(Component mgr)
+		-- 판 안 배너: 고른 축복(첫 전투 시작 때) + 붉은 길 스테이지 시작. 층의 기운은 2026-12-12 사용자 요청으로 제거.
+		if self._T.blessBanner ~= nil and mgr.RunState == "FIGHT" then
+			local bb = self._T.blessBanner
+			self._T.blessBanner = nil
+			self:ShowRuleBanner(bb.icon, bb.name, bb.desc)
 		end
-		if raw ~= self._T.ruleRaw then
-			self._T.ruleRaw = raw
-			self._T.ruleParts = nil
-			if raw ~= "" then
-				local f = {}
-				for part in string.gmatch(raw .. "|", "([^|]*)|") do table.insert(f, part) end
-				self._T.ruleParts = { id = f[1] or "", icon = f[2] or "", name = f[3] or "", desc = f[4] or "" }
-				local icon = badge:GetChildByName("Icon")
-				if isvalid(icon) and (f[2] or "") ~= "" then _IconLogic:Set(icon, f[2]) end
-				self._T.rulePending = true
-				log("[VRF] hud floor rule " .. (f[1] or ""))
-			end
-		end
-		if self._T.rulePending and mgr.RunState == "FIGHT" and self._T.ruleParts ~= nil then
-			self._T.rulePending = false
-			local r = self._T.ruleParts
-			self:ShowRuleBanner(r.icon, r.name, r.desc)
+		-- 장신구 3세트 특수 효과 첫 발동 (TowerRunManager.AccBannerMsg "번호|아이콘|제목")
+		local am = mgr.AccBannerMsg or ""
+		if am ~= "" and am ~= self._T.accBannerLast then
+			self._T.accBannerLast = am
+			local seq, icon, title = string.match(am, "^([^|]*)|([^|]*)|(.*)$")
+			if title ~= nil then self:ShowRuleBanner(icon, title, "") end
 		end
 		-- 붉은 길 스테이지 시작
 		local trial = mgr.TrialStage == true and mgr.RunState == "FIGHT"
@@ -1384,11 +1558,16 @@ script BattleHUDLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method number MonsterTop(Entity target)
 		-- 몬스터 발밑에서 머리 꼭대기까지 높이(월드 단위): 등장할 때 대기 그림 첫 프레임으로 한 번 잰다 (크기 배율 반영).
-		if self._T.monTopId ~= target.Id then
-			self._T.monTopId = target.Id
+		-- 몬스터마다 따로 잰다(예전엔 마지막에 잰 한 마리 값을 모든 체력바가 같이 써서 작은 몬스터 바가 높이 떴다)
+		if self._T.topById == nil then self._T.topById = {} end
+		local cached = self._T.topById[target.Id]
+		if cached ~= nil then
+			self._T.monTop = cached
+		else
 			local top = 0.8
 			-- 그림을 불러오는 동안(대기 중) 다음 프레임이 읽어도 되게 기본값 먼저
 			self._T.monTop = top
+			self._T.topById[target.Id] = top
 			local ruid = isvalid(target.SpriteRendererComponent) and target.SpriteRendererComponent.SpriteRUID or ""
 			if ruid ~= "" then
 				local clip = _ResourceService:LoadAnimationClipAndWait(ruid)
@@ -1404,6 +1583,7 @@ script BattleHUDLogic extends Logic
 				end
 			end
 			self._T.monTop = top
+			self._T.topById[target.Id] = top
 		end
 		return self._T.monTop * math.abs(target.TransformComponent.Scale.y)
 	end
@@ -1417,7 +1597,7 @@ script BattleHUDLogic extends Logic
 		if isvalid(map) then
 			local comps = map:GetChildComponentsByTypeName("script.TowerMonster", false)
 			for _, tm in ipairs(comps or {}) do
-				if isvalid(tm) and not tm.IsDead and tm.MaxHp > 0 and not tm.BigBar then table.insert(mons, tm) end
+				if isvalid(tm) and not tm.IsDead and tm.MaxHp > 0 and not tm.BigBar and tm.Hp < tm.MaxHp then table.insert(mons, tm) end
 			end
 		end
 		local src = isvalid(self.monsterHpRoot) and self.monsterHpRoot.Entity or nil
@@ -1439,9 +1619,15 @@ script BattleHUDLogic extends Logic
 			if not b.Enable then b:SetEnable(true) end
 			local e = tm.Entity
 			local wp = e.TransformComponent.WorldPosition
-			local p = self:ToUI(_UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + top * math.abs(e.TransformComponent.Scale.y))))
+			-- 피격 박스 꼭대기 = 위치 + (충돌 오프셋 + 박스 오프셋 + 박스 높이/2) × 크기 배율
+			-- 피격 박스가 몸보다 큰 작은 몬스터(달팽이 등)는 그림 꼭대기를 쓴다 → 둘 중 낮은 쪽 바로 위
+			local hc = e.HitComponent
+			local sy = math.abs(e.TransformComponent.Scale.y)
+			local boxTop = self:MonsterTop(e)
+			if isvalid(hc) then boxTop = math.min(boxTop, (hc.ColliderOffset.y + hc.BoxOffset.y + hc.BoxSize.y / 2) * sy) end
+			local p = self:ToUI(_UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + boxTop)))
 			local ut = b.UITransformComponent
-			ut.anchoredPosition = Vector2(p.x, p.y + self.MonsterBarGap * 0.8)
+			ut.anchoredPosition = Vector2(p.x, p.y + self.QueueBarHitGap)
 			local sc = self.MonsterBarScale * self.QueueBarScale
 			if ut.UIScale.x ~= sc then ut.UIScale = Vector3(sc, sc, 1) end
 			local fill = b:GetChildByName(fillName, true)
@@ -1583,14 +1769,9 @@ script BattleHUDLogic extends Logic
 			self:UpdateBossBar(nil, nil)
 			self:UpdateBossHud(nil, nil)
 			self:UpdateBossWarning(nil, 0)
+			self:UpdateAbyssFx(nil, 0)
+			self:ApplyAbyssBar(nil)
 			self:UpdateMission(nil, 0)
-			-- 판 밖(로비)에서는 층의 기운 배지도 끈다 (밤샘 3차: 로비 프로필 사진 위에 남던 문제)
-			local ruleBadge = _EntityService:GetEntityByPath("/ui/BattleHUD/RuleBadge")
-			if isvalid(ruleBadge) and ruleBadge.Enable then
-				ruleBadge:SetEnable(false)
-				if _TooltipLogic:IsShowing(ruleBadge) then _TooltipLogic:Hide() end
-				log("[VRF] hud rule badge hidden outside run")
-			end
 			for _, qb in ipairs(self._T.qbars or {}) do
 				if isvalid(qb) and qb.Enable then qb:SetEnable(false) end
 			end
@@ -1608,10 +1789,11 @@ script BattleHUDLogic extends Logic
 		end
 
 		self:UpdateFloorTitle(mgr)
+		self:UpdateAbyssFx(mgr, delta)
 		self:UpdateRewardMul(mgr)
 		self:UpdateAuto(mgr)
 		self:UpdateBossWarning(mgr, delta)
-		self:UpdateFloorRule(mgr)
+		self:UpdateRunBanners(mgr)
 		self:UpdateRestBar(mgr)
 		self:UpdateMission(mgr, delta)
 		self:UpdateStageAlert(mgr)
@@ -1865,6 +2047,11 @@ script BattleHUDLogic extends Logic
 		if isvalid(pasIcon) then
 			local pr = self:PassiveDef(cc.JobId).icon
 			if pr ~= "" then _IconLogic:Set(pasIcon, pr) end
+			-- 2026-12-12: 상점 판에서 전용 패시브 카드를 아직 안 샀으면 아이콘을 어둡게
+			local pasOn = not (mgr.ShopActive and mgr.ShopPassiveCard) or (mgr.ShopOwned["PS_" .. cc.JobId] or 0) > 0
+			local ps = pasIcon.SpriteGUIRendererComponent
+			local pc = pasOn and Color(1, 1, 1, 1) or Color(0.35, 0.35, 0.35, 0.6)
+			if ps ~= nil and ps.Color ~= pc then ps.Color = pc end
 		end
 		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
@@ -1998,9 +2185,8 @@ script BattleHUDLogic extends Logic
 		end
 	end
 
-	@ExecSpace("ClientOnly")
 	method table PassiveDef(string job)
-		-- 직업 고유 패시브 이름·아이콘·설명 (캐릭터 화면 CharacterUILogic.PassiveDef 와 같은 값).
+		-- 직업 고유 패시브 이름·아이콘·설명 (캐릭터 화면 CharacterUILogic.PassiveDef 와 같은 값). 서버 상점 패시브 카드도 쓰므로 실행 위치 지정 없음.
 		if job == "Hero" then return { name = "콤보 어택", icon = "7328c199a3494a2ab0c12335f637c762", desc = "콤보를 소비하지 않는 직접 공격이 맞으면 확률로 콤보 1 획득 (자연 감소 없음). 콤보당 기본 공격력 증가" } end
 		if job == "Bishop" then return { name = "성수", icon = "76770391ff1d4424acd5bee07d81c4f5", desc = "직접 공격이 맞을 때 확률로 성수 1개 획득. 성수 1개당 기본 공격력 증가. 샤이닝 레이·빅뱅·디바인 퍼니시먼트가 성수를 써서 강해진다" } end
 		if job == "NightLord" then return { name = "마크 오브 나이트로드", icon = "cdbd9959dee2488b923d01636d71327c", desc = "직접 공격 타수마다 확률로 맞은 몬스터에게 표식 1. 표식 1개당 그 몬스터가 나이트로드에게 받는 피해 증가. 가득 차면 약점 노출: 파티 치명타 증가, 표창 추가" } end

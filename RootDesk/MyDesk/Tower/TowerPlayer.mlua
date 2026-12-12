@@ -793,7 +793,8 @@ script TowerPlayer extends AttackComponent
 			-- 구성원(2·3번): 서버가 상태 머신 ATTACK으로 동작을 재생한다 (무기 잔상 포함). 스킬 동작이 끝난 뒤 선택기만 되살린다.
 			self.ActionSeq = self.ActionSeq + 1
 			self:SetBodySelector(true)
-		elseif isvalid(sc) then
+		elseif isvalid(sc) and sc.CurrentStateName ~= "DEAD" then
+			-- (DEAD면 엔진이 상태 전환을 막아 LEA-3002가 난다 — 쓰러진 동안은 동작을 건너뛴다)
 			-- 스킬 동작 중이었으면 동작 선택기를 먼저 되살린다 (이전 스킬의 복구 타이머는 순번으로 무효화)
 			self.ActionSeq = self.ActionSeq + 1
 			self:SetBodySelector(true)
@@ -1173,12 +1174,22 @@ script TowerPlayer extends AttackComponent
 	handler HandleHitEvent(HitEvent event)
 		-- 몬스터에게 맞은 데미지를 판 HP에 반영하고, 엔진 HP는 가득 유지(엔진 사망 방지).
 		local map = self.Entity.CurrentMap
-		if isvalid(map) then
-			local mgr = map:GetComponent("script.TowerRunManager")
-			if mgr ~= nil then mgr:ApplyPlayerDamage(event.TotalDamage) end
-		end
+		local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
+		if mgr ~= nil then mgr:ApplyPlayerDamage(event.TotalDamage) end
 		local pc = self.Entity.PlayerComponent
-		if isvalid(pc) then pc.Hp = pc.MaxHp end
+		if isvalid(pc) then
+			-- 심연(공격 배율 3배 이상)에서는 한 방이 엔진 최대 체력 1000을 넘어 엔진이 먼저 사망 처리한다
+			-- (DEAD 상태 → 공격 동작 LEA-3002 반복·조작 캐릭터 안 보임). 엔진 체력을 크게 두고, 이미 죽었으면 되살린다.
+			if pc.MaxHp < 100000000 then pc.MaxHp = 100000000 end
+			local down = mgr ~= nil and (mgr.PlayerDown or mgr.RunState == "DEFEAT")
+			if pc:IsDead() and not down then
+				pc:ProcessRevive()
+				local sc = self.Entity.StateComponent
+				if isvalid(sc) and sc.CurrentStateName == "DEAD" then sc:ChangeState("IDLE") end
+				log("[VRF] player engine death revived dmg=" .. tostring(event.TotalDamage))
+			end
+			pc.Hp = pc.MaxHp
+		end
 		log("[VRF] player hit dmg=" .. tostring(event.TotalDamage))
 	end
 

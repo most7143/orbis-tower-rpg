@@ -1,0 +1,638 @@
+@Component
+script PlayerAbyss extends Component
+
+	-- 심연 모드 계정 데이터 (Docs/Plans/20261212-Abyss-Accessory-Set.md 6·7절, 저장 키 OrbisAbyssV1).
+	-- 저장: 오늘 쓴 무료 입장·오늘 산 추가 입장(다이아·코인)·남은 추가 입장권·천장 2개(레전더리·유니크)·목표 세트·최고 깊이·상점 한정 기록.
+	-- 무료 입장은 하루 DailyFree회(UTC+9 0시 초기화), 클리어할 때만 1회 차감(무료 먼저, 없으면 추가 입장권). 실패는 차감·보상 없음.
+	-- 심연 코인 보유량은 PlayerGear(OrbisGearV1 acn)에 있다. 장신구 지급은 PlayerGear.AddAccCopy.
+	-- 모든 판정·지급은 서버. 클라이언트는 Sync 값만 읽고 표(깊이·구역·상점·설정)는 양쪽 공용 함수로 읽는다.
+	property string AbyssKey = "OrbisAbyssV1"
+	property number LoadRetryDelay = 10
+
+	@Sync
+	property boolean AbyssLoaded = false
+	-- 오늘 남은 무료 입장 / 하루 최대
+	@Sync
+	property integer FreeLeft = 3
+	@Sync
+	property integer FreeMax = 3
+	-- 사 둔 추가 입장권 (하루가 지나도 남는다)
+	@Sync
+	property integer Credits = 0
+	-- 오늘 산 추가 입장 (다이아 0~2회, 코인 0~1회)
+	@Sync
+	property integer ExtraDiaToday = 0
+	@Sync
+	property integer ExtraCoinToday = 0
+	-- 천장 진행 (깊이 PityFromDepth 이상에서 얻은 장신구 수)
+	@Sync
+	property integer PityLeg = 0
+	@Sync
+	property integer PityUni = 0
+	-- 목표 레전더리 세트 Id ("" = 없음)
+	@Sync
+	property string TargetSet = ""
+	-- 클리어한 최고 깊이 (0 = 없음)
+	@Sync
+	property integer BestDepth = 0
+	-- 상점 한정 기록 "Id:n,Id:n" (주간·일간 초기화 반영 후)
+	@Sync
+	property string ShopUsed = ""
+	-- 마지막 판 드롭 "Id:새로(1/0):코인,..." (결과 화면용) / 클리어 코인
+	@Sync
+	property string LastDrops = ""
+	@Sync
+	property integer LastCoin = 0
+	-- 처리 결과 (화면이 순번이 바뀌면 읽는다)
+	@Sync
+	property integer AbyssSeq = 0
+	@Sync
+	property string AbyssMsg = ""
+	@Sync
+	property string AbyssResult = ""
+
+	-- 로비가 정한 다음 심연 판 깊이 (탑 입장 때 TowerRunManager가 TakePending으로 꺼낸다, 저장 안 함)
+	@HideFromInspector
+	property integer PendingDepth = 0
+	@HideFromInspector
+	property number RetryTimer = 0
+	@HideFromInspector
+	property number TickTimer = 0
+
+	-- ───────────────────────── 생명주기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 표를 읽고 저장값을 불러온다.
+		self:EnsureTables()
+		self:LoadAbyss()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 실패 시 재시도, 1초마다 날짜·주 바뀜(무료 입장·상점 한정 초기화) 확인 (저장 호출 없음).
+		if not self.AbyssLoaded then
+			self.RetryTimer = self.RetryTimer - delta
+			if self.RetryTimer <= 0 then self:LoadAbyss() end
+			return
+		end
+		self.TickTimer = self.TickTimer - delta
+		if self.TickTimer <= 0 then
+			self.TickTimer = 1
+			self:RefreshDay()
+		end
+	end
+
+	-- ───────────────────────── 표 (양쪽 공용) ─────────────────────────
+
+	method void EnsureTables()
+		-- AbyssConfig·AbyssDepthTable·AbyssZoneTable·AbyssShopTable 을 한 번만 읽는다.
+		if self._T.cfg ~= nil then return end
+		local cfg = {}
+		local c = _DataService:GetTable("AbyssConfig")
+		if c ~= nil then
+			for i = 1, c:GetRowCount() do cfg[c:GetCell(i, "Key")] = c:GetCell(i, "Value") end
+		end
+		local depths = {}
+		local d = _DataService:GetTable("AbyssDepthTable")
+		if d ~= nil then
+			for i = 1, d:GetRowCount() do
+				local n = math.floor(tonumber(d:GetCell(i, "Depth")) or i)
+				depths[n] = {
+					depth = n, unlockFloor = math.floor(tonumber(d:GetCell(i, "UnlockFloor")) or 999),
+					hp = tonumber(d:GetCell(i, "HpMul")) or 1, atk = tonumber(d:GetCell(i, "AtkMul")) or 1,
+					w = { tonumber(d:GetCell(i, "W1")) or 0, tonumber(d:GetCell(i, "W2")) or 0, tonumber(d:GetCell(i, "W3")) or 0, tonumber(d:GetCell(i, "W4")) or 0, tonumber(d:GetCell(i, "W5")) or 0 },
+					coin = math.floor(tonumber(d:GetCell(i, "Coin")) or 0),
+				}
+			end
+		end
+		local z = _DataService:GetTable("AbyssZoneTable")
+		if z ~= nil then
+			for i = 1, z:GetRowCount() do
+				local n = math.floor(tonumber(z:GetCell(i, "Depth")) or i)
+				local row = depths[n]
+				if row ~= nil then
+					local mons = {}
+					for m in string.gmatch(z:GetCell(i, "MonsterIds") or "", "[^|]+") do table.insert(mons, m) end
+					row.zone = z:GetCell(i, "ZoneName") or ""
+					row.bg = z:GetCell(i, "BgRUID") or ""
+					row.ts = z:GetCell(i, "TileSetRUID") or ""
+					row.bossBg = z:GetCell(i, "BossBgRUID") or ""
+					row.bossTs = z:GetCell(i, "BossTileSetRUID") or ""
+					row.mons = mons
+					row.elite = z:GetCell(i, "EliteId") or ""
+					row.boss = z:GetCell(i, "BossId") or ""
+					row.dim = tonumber(z:GetCell(i, "BgDim")) or 0
+					row.fog = z:GetCell(i, "FogFx") or ""
+				end
+			end
+		end
+		local shop = {}
+		local s = _DataService:GetTable("AbyssShopTable")
+		if s ~= nil then
+			for i = 1, s:GetRowCount() do
+				table.insert(shop, {
+					id = s:GetCell(i, "Id"), name = s:GetCell(i, "Name"), kind = s:GetCell(i, "Kind"),
+					costType = s:GetCell(i, "CostType"), cost = math.floor(tonumber(s:GetCell(i, "Cost")) or 0),
+					limit = math.floor(tonumber(s:GetCell(i, "Limit")) or 0), period = s:GetCell(i, "Period"),
+					param = s:GetCell(i, "Param") or "", unlock = s:GetCell(i, "UnlockId") or "",
+				})
+			end
+		end
+		self._T.depths = depths
+		self._T.shop = shop
+		self._T.cfg = cfg
+	end
+
+	method number Cfg(string key, number fallback)
+		-- AbyssConfig 숫자 값 (없으면 fallback).
+		self:EnsureTables()
+		local v = tonumber(self._T.cfg[key])
+		if v == nil then return fallback end
+		return v
+	end
+
+	method table EliteStages()
+		-- 정예 스테이지 번호 { [3] = true, ... } (AbyssConfig EliteStages "3,6,9").
+		self:EnsureTables()
+		local out = {}
+		for n in string.gmatch(self._T.cfg["EliteStages"] or "3,6,9", "%d+") do out[math.floor(tonumber(n))] = true end
+		return out
+	end
+
+	method integer DepthCount()
+		self:EnsureTables()
+		return #self._T.depths
+	end
+
+	method any Depth(integer n)
+		-- 깊이 행 { depth, unlockFloor, hp, atk, w = {5}, coin, zone, bg, ts, bossBg, bossTs, mons, elite, boss, dim, fog } 또는 nil.
+		self:EnsureTables()
+		return self._T.depths[n]
+	end
+
+	method table ShopList()
+		self:EnsureTables()
+		return self._T.shop
+	end
+
+	method any ShopItem(string id)
+		for _, it in ipairs(self:ShopList()) do
+			if it.id == id then return it end
+		end
+		return nil
+	end
+
+	method table ParseUsed(string s)
+		-- "Id:n,Id:n" → { Id = n }.
+		local out = {}
+		for k, v in string.gmatch(s or "", "([^,:]+):(%d+)") do out[k] = math.floor(tonumber(v) or 0) end
+		return out
+	end
+
+	method integer ShopLeft(string id)
+		-- 상품 남은 한정 (Sync ShopUsed 기준, 양쪽 공용).
+		local it = self:ShopItem(id)
+		if it == nil then return 0 end
+		return math.max(0, it.limit - (self:ParseUsed(self.ShopUsed)[id] or 0))
+	end
+
+	method integer MaxOpenDepth(integer clearedFloor)
+		-- 고를 수 있는 가장 깊은 깊이: 해금 층을 넘었고 (최고 깊이 + 1) 이하.
+		local best = 0
+		for n = 1, self:DepthCount() do
+			local row = self:Depth(n)
+			if row ~= nil and clearedFloor >= row.unlockFloor and n <= self.BestDepth + 1 then best = n end
+		end
+		return best
+	end
+
+	method integer ExtraDiaPrice()
+		-- 다음 다이아 추가 입장 가격 (오늘 2회 다 샀으면 0).
+		if self.ExtraDiaToday >= 2 then return 0 end
+		if self.ExtraDiaToday == 0 then return math.floor(self:Cfg("ExtraDia1", 100)) end
+		return math.floor(self:Cfg("ExtraDia2", 200))
+	end
+
+	-- ───────────────────────── 시각 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method integer Now()
+		return math.floor(DateTime.UtcNow.Elapsed / 1000)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer DayOf(integer sec)
+		-- UTC+9 날짜 번호 (0시 기준).
+		return math.floor((sec + 9 * 3600) / 86400)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer WeekOf(integer day)
+		-- 월요일 시작 주 번호 (1970-01-01 = 목요일).
+		return math.floor((day + 3) / 7)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RefreshDay()
+		-- 날짜가 바뀌면 무료 입장·오늘 추가 입장·일간 한정, 주가 바뀌면 주간 한정을 0으로 (저장은 다음 변경 때).
+		local day = self:DayOf(self:Now())
+		local changed = false
+		if (self._T.day or 0) ~= day then
+			self._T.day = day
+			self._T.used = 0
+			self._T.exDia = 0
+			self._T.exCoin = 0
+			self._T.shopDay = {}
+			changed = true
+		end
+		local week = self:WeekOf(day)
+		if (self._T.week or 0) ~= week then
+			self._T.week = week
+			self._T.shopWeek = {}
+			changed = true
+		end
+		self.FreeMax = math.floor(self:Cfg("DailyFree", 3))
+		local left = math.max(0, self.FreeMax - (self._T.used or 0))
+		if self.FreeLeft ~= left then self.FreeLeft = left end
+		if self.ExtraDiaToday ~= (self._T.exDia or 0) then self.ExtraDiaToday = self._T.exDia or 0 end
+		if self.ExtraCoinToday ~= (self._T.exCoin or 0) then self.ExtraCoinToday = self._T.exCoin or 0 end
+		if changed then self:SyncShopUsed() end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncShopUsed()
+		-- 일간·주간 기록을 합쳐 Sync ShopUsed 로.
+		local parts = {}
+		for k, v in pairs(self._T.shopDay or {}) do table.insert(parts, k .. ":" .. tostring(v)) end
+		for k, v in pairs(self._T.shopWeek or {}) do table.insert(parts, k .. ":" .. tostring(v)) end
+		table.sort(parts)
+		self.ShopUsed = table.concat(parts, ",")
+	end
+
+	-- ───────────────────────── 저장 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method string EncodeMap(table t)
+		local parts = {}
+		for k, v in pairs(t or {}) do table.insert(parts, k .. ":" .. tostring(v)) end
+		table.sort(parts)
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Encode()
+		-- 저장 JSON (값은 문자열·정수만).
+		local t = {
+			v = 1, day = math.floor(self._T.day or 0), week = math.floor(self._T.week or 0), used = math.floor(self._T.used or 0),
+			exd = math.floor(self._T.exDia or 0), exc = math.floor(self._T.exCoin or 0), cr = self.Credits,
+			pl = self.PityLeg, pu = self.PityUni, tg = self.TargetSet or "", best = self.BestDepth,
+			sd = self:EncodeMap(self._T.shopDay), sw = self:EncodeMap(self._T.shopWeek),
+		}
+		return _HttpService:JSONEncode(t)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadAbyss()
+		-- OrbisAbyssV1을 불러온다. 없으면 빈 값으로 시작. 실패·형식 오류면 10초 뒤 재시도.
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code, raw = ds:GetAndWait(self.AbyssKey)
+		local t = nil
+		if code == 0 and raw ~= nil and raw ~= "" then
+			local ok, dec = pcall(function() return _HttpService:JSONDecode(raw) end)
+			if not ok or type(dec) ~= "table" then
+				log_warning("[VRF] abyss load bad format raw=" .. tostring(raw))
+				self.RetryTimer = self.LoadRetryDelay
+				return
+			end
+			t = dec
+		elseif not (code == 1000002 or (code == 0 and (raw == nil or raw == ""))) then
+			log_warning("[VRF] abyss load failed code=" .. tostring(code))
+			self.RetryTimer = self.LoadRetryDelay
+			return
+		end
+		t = t or {}
+		local int = function(v) return math.floor(tonumber(v) or 0) end
+		self._T.day = int(t["day"])
+		self._T.week = int(t["week"])
+		self._T.used = int(t["used"])
+		self._T.exDia = int(t["exd"])
+		self._T.exCoin = int(t["exc"])
+		self.Credits = int(t["cr"])
+		self.PityLeg = int(t["pl"])
+		self.PityUni = int(t["pu"])
+		self.TargetSet = tostring(t["tg"] or "")
+		self.BestDepth = int(t["best"])
+		self._T.shopDay = self:ParseUsed(tostring(t["sd"] or ""))
+		self._T.shopWeek = self:ParseUsed(tostring(t["sw"] or ""))
+		self:RefreshDay()
+		self:SyncShopUsed()
+		self.AbyssLoaded = true
+		log("[VRF] abyss loaded free=" .. tostring(self.FreeLeft) .. " credits=" .. tostring(self.Credits) .. " best=" .. tostring(self.BestDepth) .. " target=" .. self.TargetSet .. " pity=" .. tostring(self.PityLeg) .. "/" .. tostring(self.PityUni))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Save()
+		-- 비동기 저장 (불러오기 전에는 저장하지 않는다).
+		if not self.AbyssLoaded then return end
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		ds:SetAsync(self.AbyssKey, self:Encode(), function(errorCode, key)
+			if errorCode ~= 0 then log_warning("[VRF] abyss save failed code=" .. tostring(errorCode)) end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Reply(string code, string result)
+		-- 처리 결과를 Sync 값에 쓰고 로그를 남긴 뒤 코드를 돌려준다.
+		self.AbyssSeq = self.AbyssSeq + 1
+		self.AbyssMsg = code
+		self.AbyssResult = result
+		log("[VRF] abyss reply " .. code .. " " .. result)
+		return code
+	end
+
+	-- ───────────────────────── 공용 검사 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean InLobby()
+		-- 로비 맵(LobbyManager가 붙은 맵)에 있는지.
+		local map = self.Entity.CurrentMap
+		return isvalid(map) and map:GetComponent("script.LobbyManager") ~= nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ClearedFloor()
+		return _UnlockRules:ClearedFloorOf(self.Entity)
+	end
+
+	@ExecSpace("ServerOnly")
+	method any Gear()
+		return self.Entity:GetComponent("script.PlayerGear")
+	end
+
+	@ExecSpace("ServerOnly")
+	method string CheckEntry(integer depth)
+		-- 심연 입장 검사: "ok" 또는 거절 코드 (notready / locked / depth / entry).
+		if not self.AbyssLoaded then return "notready" end
+		if not _UnlockRules:IsOpen(self.Entity, "Abyss") then return "locked" end
+		if depth < 1 or depth > self:MaxOpenDepth(self:ClearedFloor()) then return "depth" end
+		self:RefreshDay()
+		if self.FreeLeft <= 0 and self.Credits <= 0 then return "entry" end
+		return "ok"
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer TakePending()
+		-- 로비가 정한 심연 판 깊이를 꺼내고 비운다 (0 = 없음).
+		local n = self.PendingDepth or 0
+		self.PendingDepth = 0
+		return n
+	end
+
+	-- ───────────────────────── 요청 ─────────────────────────
+
+	@ExecSpace("Server")
+	method void RequestSetTarget(string setId)
+		-- 목표 레전더리 세트 고르기 (빈칸 = 해제). 로비에서만.
+		local player = _UserService:GetUserEntityByUserId(senderUserId)
+		if player ~= self.Entity or not self.AbyssLoaded or not self:InLobby() then return end
+		local gear = self:Gear()
+		if setId ~= "" then
+			local s = gear ~= nil and gear:AccSet(setId) or nil
+			if s == nil or s.grade ~= 5 then
+				self:Reply("err_arg", "target:" .. tostring(setId))
+				return
+			end
+		end
+		self.TargetSet = setId
+		self:Save()
+		self:Reply("ok", "target:" .. setId)
+	end
+
+	@ExecSpace("Server")
+	method void RequestBuyExtra(string kind)
+		-- 추가 입장권 사기: "dia" = 다이아(하루 2회, 100 → 200), "coin" = 심연 코인(하루 1회). 로비에서만.
+		local player = _UserService:GetUserEntityByUserId(senderUserId)
+		if player ~= self.Entity then return end
+		self:DoBuyExtra(kind)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoBuyExtra(string kind)
+		local res = "extra:" .. tostring(kind)
+		if not self.AbyssLoaded or not self:InLobby() then return self:Reply("err_lobby", res) end
+		if not _UnlockRules:IsOpen(self.Entity, "Abyss") then return self:Reply("err_locked", res) end
+		self:RefreshDay()
+		if kind == "dia" then
+			local price = self:ExtraDiaPrice()
+			if price <= 0 then return self:Reply("err_limit", res) end
+			local roster = self.Entity:GetComponent("script.PlayerRoster")
+			if roster == nil or not roster:SpendDiamonds(price) then return self:Reply("err_cost", res) end
+			self._T.exDia = (self._T.exDia or 0) + 1
+		elseif kind == "coin" then
+			if (self._T.exCoin or 0) >= 1 then return self:Reply("err_limit", res) end
+			local gear = self:Gear()
+			local price = math.floor(self:Cfg("ExtraCoin", 300))
+			if gear == nil or not gear:SpendAbyssCoin(price) then return self:Reply("err_cost", res) end
+			gear:SaveGear()
+			self._T.exCoin = (self._T.exCoin or 0) + 1
+		else
+			return self:Reply("err_arg", res)
+		end
+		self.Credits = self.Credits + 1
+		self:RefreshDay()
+		self:Save()
+		return self:Reply("ok", res .. ":" .. tostring(self.Credits))
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopBuy(string id, string pick)
+		-- 심연 상점 구매 (AbyssShopTable). pick = 레전더리 상자면 세트 Id, 선택 상품이면 장신구 Id. 로비에서만.
+		local player = _UserService:GetUserEntityByUserId(senderUserId)
+		if player ~= self.Entity then return end
+		self:DoShopBuy(id, pick)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoShopBuy(string id, string pick)
+		local res = "shop:" .. tostring(id) .. ":" .. tostring(pick)
+		if not self.AbyssLoaded or not self:InLobby() then return self:Reply("err_lobby", res) end
+		if not _UnlockRules:IsOpen(self.Entity, "Abyss") then return self:Reply("err_locked", res) end
+		local it = self:ShopItem(id)
+		if it == nil then return self:Reply("err_arg", res) end
+		if it.unlock ~= "" and not _UnlockRules:IsOpen(self.Entity, it.unlock) then return self:Reply("err_locked", res) end
+		self:RefreshDay()
+		local book = it.period == "Day" and self._T.shopDay or self._T.shopWeek
+		if (book[id] or 0) >= it.limit then return self:Reply("err_limit", res) end
+		local gear = self:Gear()
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if gear == nil or roster == nil then return self:Reply("err_arg", res) end
+		-- 받을 것 먼저 확인 (돈을 낸 뒤 실패하지 않게)
+		local giveId = ""
+		if it.kind == "LegBox" then
+			local s = gear:AccSet(pick)
+			if s == nil or s.grade ~= 5 then return self:Reply("err_arg", res) end
+			local ids = {}
+			for _, pid in pairs(s.pieces) do table.insert(ids, pid) end
+			table.sort(ids)
+			if #ids == 0 then return self:Reply("err_arg", res) end
+			giveId = ids[_UtilLogic:RandomIntegerRange(1, #ids)]
+		elseif it.kind == "Pick" then
+			local d = gear:AccDef(pick)
+			if d == nil or d.grade ~= math.floor(tonumber(it.param) or 0) then return self:Reply("err_arg", res) end
+			giveId = pick
+		elseif it.kind ~= "Potion" and it.kind ~= "Cube" then
+			return self:Reply("err_arg", res)
+		end
+		-- 값 치르기
+		if it.costType == "Dia" then
+			if not roster:SpendDiamonds(it.cost) then return self:Reply("err_cost", res) end
+		else
+			if not gear:SpendAbyssCoin(it.cost) then return self:Reply("err_cost", res) end
+		end
+		-- 지급
+		local extra = ""
+		if giveId ~= "" then
+			local r = gear:AddAccCopy(giveId, 1)
+			extra = giveId .. ":" .. (r.isNew and "1" or "0") .. ":" .. tostring(r.coin)
+		elseif it.kind == "Potion" then
+			roster:GiveBooks(math.floor(tonumber(it.param) or 10), 0, 0)
+		elseif it.kind == "Cube" then
+			gear:AddCubes(it.param ~= "" and it.param or "R", 1)
+		end
+		gear:SaveGear()
+		book[id] = (book[id] or 0) + 1
+		self:SyncShopUsed()
+		self:Save()
+		log("[VRF] abyss shop buy " .. id .. " pick=" .. tostring(pick) .. " give=" .. extra .. " used=" .. self.ShopUsed)
+		return self:Reply("ok", res .. ":" .. extra)
+	end
+
+	-- ───────────────────────── 드롭·정산 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method string RollDrop(integer depth)
+		-- 장신구 1개 뽑기: 깊이 등급 확률(W1~W5) → 천장(깊이 PityFromDepth 이상) → 레전더리면 목표 세트 TargetPct% → 같은 등급 안 부위 균등·종류 균등.
+		local gear = self:Gear()
+		local row = self:Depth(depth)
+		if gear == nil or row == nil then return "" end
+		local counts = depth >= math.floor(self:Cfg("PityFromDepth", 4))
+		local grade = 1
+		local forcedTarget = false
+		if counts and self.PityLeg + 1 >= math.floor(self:Cfg("PityLeg", 80)) then
+			grade = 5
+			forcedTarget = true
+		else
+			local sum = 0
+			for g = 1, 5 do sum = sum + (row.w[g] or 0) end
+			local r = _UtilLogic:RandomDouble() * math.max(0.0001, sum)
+			for g = 1, 5 do
+				local w = row.w[g] or 0
+				if w > 0 then
+					r = r - w
+					grade = g
+					if r <= 0 then break end
+				end
+			end
+			if counts and grade < 4 and self.PityUni + 1 >= math.floor(self:Cfg("PityUni", 25)) then grade = 4 end
+		end
+		local id = ""
+		if grade == 5 then
+			local target = gear:AccSet(self.TargetSet)
+			local useTarget = target ~= nil and (forcedTarget or _UtilLogic:RandomDouble() * 100 < self:Cfg("TargetPct", 50))
+			if useTarget then
+				local ids = {}
+				for _, pid in pairs(target.pieces) do table.insert(ids, pid) end
+				table.sort(ids)
+				if #ids > 0 then id = ids[_UtilLogic:RandomIntegerRange(1, #ids)] end
+			end
+		end
+		if id == "" then
+			local slots = gear:AccSlots()
+			local ids = gear:AccIdsOf(grade, slots[_UtilLogic:RandomIntegerRange(1, #slots)])
+			if #ids == 0 then ids = gear:AccIdsOf(grade, "") end
+			if #ids > 0 then id = ids[_UtilLogic:RandomIntegerRange(1, #ids)] end
+		end
+		if counts then
+			if grade >= 5 then self.PityLeg = 0 else self.PityLeg = self.PityLeg + 1 end
+			if grade >= 4 then self.PityUni = 0 else self.PityUni = self.PityUni + 1 end
+		end
+		return id
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Settle(integer depth, boolean cleared, integer dropCount, boolean debugRun)
+		-- 심연 판 끝 정산. 실패 = 아무것도 없음. 클리어 = 입장 1회 차감(무료 먼저) + 장신구 dropCount개 + 클리어 코인 + 최고 깊이 갱신.
+		-- 결과 LastDrops "Id:새로:코인,..." 를 돌려준다. 디버그 판은 지급·저장 없이 뽑기 결과만.
+		self.LastDrops = ""
+		self.LastCoin = 0
+		if not cleared or not self.AbyssLoaded then
+			log("[VRF] abyss settle depth=" .. tostring(depth) .. " cleared=" .. tostring(cleared) .. " (no reward)")
+			return ""
+		end
+		local gear = self:Gear()
+		local row = self:Depth(depth)
+		if gear == nil or row == nil then return "" end
+		local parts = {}
+		local pityL, pityU = self.PityLeg, self.PityUni
+		for _ = 1, math.max(0, dropCount) do
+			local id = self:RollDrop(depth)
+			if id ~= "" then
+				if debugRun then
+					table.insert(parts, id .. ":0:0")
+				else
+					local r = gear:AddAccCopy(id, 1)
+					table.insert(parts, id .. ":" .. (r.isNew and "1" or "0") .. ":" .. tostring(r.coin))
+				end
+			end
+		end
+		if debugRun then
+			self.PityLeg = pityL
+			self.PityUni = pityU
+		else
+			self:RefreshDay()
+			if self.FreeLeft > 0 then self._T.used = (self._T.used or 0) + 1 elseif self.Credits > 0 then self.Credits = self.Credits - 1 end
+			if depth > self.BestDepth then self.BestDepth = depth end
+			self.LastCoin = row.coin
+			gear:AddAbyssCoin(row.coin)
+			gear:SaveGear()
+			self:RefreshDay()
+			self:Save()
+		end
+		self.LastDrops = table.concat(parts, ",")
+		log("[VRF] abyss settle depth=" .. tostring(depth) .. " drops=" .. self.LastDrops .. " coin=" .. tostring(self.LastCoin) .. " free=" .. tostring(self.FreeLeft) .. " credits=" .. tostring(self.Credits) .. " pity=" .. tostring(self.PityLeg) .. "/" .. tostring(self.PityUni) .. " best=" .. tostring(self.BestDepth) .. " debug=" .. tostring(debugRun))
+		return self.LastDrops
+	end
+
+	-- ───────────────────────── 테스트 전용 (메이커 플레이에서만) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void DebugSet(integer best, integer used, integer pityLeg, integer pityUni)
+		-- 테스트: 최고 깊이·오늘 쓴 무료 입장·천장 값을 바꾼다 (메모리만, 저장 안 함).
+		if not Environment:IsMakerPlay() or not self.AbyssLoaded then return end
+		self.BestDepth = math.max(0, best)
+		self._T.used = math.max(0, used)
+		self.PityLeg = math.max(0, pityLeg)
+		self.PityUni = math.max(0, pityUni)
+		self:RefreshDay()
+		log("[VRF] abyss debug best=" .. tostring(self.BestDepth) .. " free=" .. tostring(self.FreeLeft) .. " pity=" .. tostring(self.PityLeg) .. "/" .. tostring(self.PityUni))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DebugRoll(integer depth, integer n)
+		-- 테스트: 깊이 depth 에서 n개를 뽑아 등급 수만 센다 (지급·천장 변화 없음).
+		if not Environment:IsMakerPlay() then return "" end
+		local gear = self:Gear()
+		local pl, pu = self.PityLeg, self.PityUni
+		local cnt = { 0, 0, 0, 0, 0 }
+		for _ = 1, n do
+			local d = gear ~= nil and gear:AccDef(self:RollDrop(depth)) or nil
+			if d ~= nil then cnt[d.grade] = cnt[d.grade] + 1 end
+		end
+		self.PityLeg, self.PityUni = pl, pu
+		local s = table.concat({ tostring(cnt[1]), tostring(cnt[2]), tostring(cnt[3]), tostring(cnt[4]), tostring(cnt[5]) }, ",")
+		log("[VRF] abyss debug roll depth=" .. tostring(depth) .. " n=" .. tostring(n) .. " grades=" .. s)
+		return s
+	end
+
+end

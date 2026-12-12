@@ -36,6 +36,8 @@ script ResultPopupLogic extends Logic
 	-- 2026-12-06: 혼돈의 주문서 (보스 클리어 보상)
 	property string IconChaosScroll = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
 	property integer LootSlots = 7
+	-- 2026-12-12 심연 판 결과: 심연 코인 아이콘 (output/ui/abyss_acc/manifest.json abyss_coin)
+	property string IconAbyssCoin = "bd24992603984e85b859086d12589197"
 
 	@HideFromInspector
 	property table handlers = {}
@@ -229,10 +231,17 @@ script ResultPopupLogic extends Logic
 		local bossRun = mgr.RunMode == "boss"
 		self._T.bossRun = bossRun
 		if bossRun then self:SetText("resultTitle", self:BossName(mgr.BossRunId) .. " " .. tostring(mgr.BossRunStep) .. "단계" .. (clear and " 처치!" or " 실패"), nil) end
+		-- 심연 판: 제목 = 구역 이름, 별·미션·구간 칸은 보스전처럼 숨기고 보상 칸에 이번 판 장신구·코인
+		local abyssRun = mgr.RunMode == "abyss"
+		if abyssRun then
+			self:SetText("resultTitle", (mgr.AbyssZone or "심연") .. (clear and " 클리어!" or " 실패"), nil)
+			bossRun = true
+			self._T.bossRun = true
+		end
 		for _, k in ipairs({ "largeStar0", "largeStar1", "largeStar2", "resultMissions", "resultSectionPanel", "resultSectionPlaque", "resultSectionCount", "resultSectionGauge", "resultChestTile0", "resultChestTile1", "resultChestTile2" }) do
 			self:Show(k, not bossRun)
 		end
-		self:BossLayout(bossRun, mgr.BossRunId)
+		self:BossLayout(bossRun, abyssRun and "" or mgr.BossRunId)
 		-- 큰 별: 누적 달성, 이번에 새로 얻은 별은 반짝이는 그림
 		for j = 0, 2 do
 			local b = 1 << j
@@ -276,6 +285,7 @@ script ResultPopupLogic extends Logic
 		self:SetText("battleRewardsPlaque/battleRewardsTitle", mul > 1 and ("전투 보상 ×" .. tostring(mul)) or "전투 보상", nil)
 		-- 2026-12-01: 항목 만들기는 전투 HUD 보상 상자 창과 같이 쓰도록 RunRewardItems 로 뺐다(내용·순서 그대로)
 		local items = self:RunRewardItems(mgr, bossRun)
+		if abyssRun then items = self:AbyssItems(mgr) end
 		-- 보상 칸은 최대 7개(Loot0~6, 계정 경험치 영역 왼쪽 112 간격). Loot7은 쓰지 않는다.
 		for k = 0, 7 do
 			local it = items[k + 1]
@@ -294,7 +304,11 @@ script ResultPopupLogic extends Logic
 					end
 					if k == 0 then log("[VRF] result loot icon via _IconLogic n=" .. tostring(#items)) end
 				end
-				self:SetText(p .. "/Loot" .. tostring(k) .. "Count", "x" .. tostring(it.n), nil)
+				-- 글자색: 처음 색을 기억해 두고 NEW(심연 새 장신구)만 유리 초록
+				local cntEnt = self:E(p .. "/Loot" .. tostring(k) .. "Count")
+				self._T.cntColor = self._T.cntColor or {}
+				if isvalid(cntEnt) and self._T.cntColor[k] == nil then self._T.cntColor[k] = cntEnt.TextGUIRendererComponent.FontColor end
+				self:SetText(p .. "/Loot" .. tostring(k) .. "Count", it.tag ~= nil and it.tag or ("x" .. tostring(it.n)), it.tag == "NEW" and Color(0.204, 0.498, 0.141, 1) or self._T.cntColor[k])
 				self:SetText(p .. "/Loot" .. tostring(k) .. "Name", it.name, nil)
 			end
 		end
@@ -391,8 +405,29 @@ script ResultPopupLogic extends Logic
 		-- 5-F: 이번 판 큐브 (레드 / 미라클). 아이콘·이름은 GearCubeTable (PlayerGear.CubeInfo)
 		if mgr.RunCubes > 0 then table.insert(items, self:CubeItem("R", "레드 큐브", mgr.RunCubes)) end
 		if mgr.RunFreeCubes > 0 then table.insert(items, self:CubeItem("F", "미라클 큐브", mgr.RunFreeCubes)) end
-		-- 2026-12-06: 보스 클리어 혼돈의 주문서
-		if mgr.RunChaos ~= nil and mgr.RunChaos > 0 then table.insert(items, { icon = self.IconChaosScroll, name = "혼돈의 주문서", n = mgr.RunChaos }) end
+		-- 보스 클리어 옛 혼돈의 주문서 자리 = 심연 코인(1장 = 코인 10, PlayerGear.AddChaos). 재화라 이름 없이 아이콘 + 숫자
+		if mgr.RunChaos ~= nil and mgr.RunChaos > 0 then table.insert(items, { icon = self.IconAbyssCoin, name = "", n = mgr.RunChaos * 10, center = true }) end
+		return items
+	end
+
+	@ExecSpace("ClientOnly")
+	method table AbyssItems(Component mgr)
+		-- 심연 판 결과 보상 칸: AbyssDrops "Id:새로(1/0):코인,..." → 장신구 칸(새 종류 = NEW, 중복 = ★+1, 5성 뒤 = 코인 수) + 심연 코인 합계.
+		local items = {}
+		local p = _UserService.LocalPlayer
+		local gear = isvalid(p) and p:GetComponent("script.PlayerGear") or nil
+		for part in string.gmatch(mgr.AbyssDrops or "", "[^,]+") do
+			local v = {}
+			for x in string.gmatch(part, "[^:]+") do table.insert(v, x) end
+			local def = gear ~= nil and gear:AccDef(v[1]) or nil
+			if def ~= nil then
+				local tag = "★+1"
+				if v[2] == "1" then tag = "NEW" elseif (tonumber(v[3] or "0") or 0) > 0 then tag = "+" .. tostring(v[3]) end
+				table.insert(items, { icon = def.icon, name = def.name, n = 1, tag = tag, grade = def.grade })
+			end
+		end
+		if (mgr.AbyssCoinGot or 0) > 0 then table.insert(items, { icon = self.IconAbyssCoin, name = "", n = mgr.AbyssCoinGot, center = true }) end
+		log("[VRF] result abyss items=" .. tostring(#items) .. " drops=" .. tostring(mgr.AbyssDrops))
 		return items
 	end
 
@@ -524,6 +559,8 @@ script ResultPopupLogic extends Logic
 		if _RegionSelectLogic ~= nil then _RegionSelectLogic.PendingOpenFloor = math.max(1, self._T.floor or mgr.ResultFloor) end
 		-- 보스전이면 지역 선택을 보스 탭으로 연다
 		if _RegionSelectLogic ~= nil then _RegionSelectLogic.PendingBossTab = mgr.RunMode == "boss" end
+		-- 심연 판이면 [심연] 탭으로
+		if _RegionSelectLogic ~= nil then _RegionSelectLogic.PendingAbyssTab = mgr.RunMode == "abyss" end
 		_ScreenFadeLogic:FadeOut(function() mgr:RequestLobby() end)
 		log("[VRF] back to region select floor=" .. tostring(self._T.floor))
 	end
@@ -600,6 +637,8 @@ script ResultPopupLogic extends Logic
             pbr = isvalid(lp) and lp:GetComponent("script.PlayerBoss") or nil
             if isvalid(retry) then retry.ButtonComponent.Enable = mgr.ResultAccountSaved and pbr ~= nil and (pbr.TicketsLeft > 0 or mgr.ResultDebugRun) end
         end
+        -- 심연 판: 입장은 지역 선택 [심연] 탭에서만(입장 횟수 확인) → 다시 도전 비활성
+        if mgr.RunMode == "abyss" and isvalid(retry) then retry.ButtonComponent.Enable = false end
         local back = self:E("resultBack")
         if isvalid(back) then back.ButtonComponent.Enable = mgr.ResultAccountSaved end
 		if pbr ~= nil then

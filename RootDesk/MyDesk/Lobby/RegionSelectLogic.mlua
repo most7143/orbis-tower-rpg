@@ -5,6 +5,8 @@ script RegionSelectLogic extends Logic
 	-- 왼쪽 위 = 누적 별 보상(전체 별 n / 다음 기준, 상자 1개, 15개마다 기준 상승), 아래 = 고정 5칸 층 목록(맨 위 = 도전 층, 도전 층까지만 보임).
 	-- 휠·드래그로 한 층씩 넘기면 칸은 그대로 두고 칸 안의 층 내용만 바뀐다. 오른쪽 위 = 고른 층 큰 그림, 아래 한 줄 = 몬스터·별(툴팁)·보상·입장·배수.
 	-- 선택만으로는 입장·에너지 소모가 없고 입장 버튼으로만 들어간다. 별·상자 수령 판정은 서버(PlayerEngrave)가 한다.
+	property number WheelStep = 1
+	property number WheelGap = 0.06
 	property string Base = "/ui/LobbyUI/Root/RegionSelect"
 	property integer Slots = 5
 	-- 누적 별 상자 기준 (서버 PlayerEngrave.StarChestStars 와 같게)
@@ -42,6 +44,8 @@ script RegionSelectLogic extends Logic
 	property integer PendingOpenFloor = 0
 	-- 보스 개편 B7: 결과 화면에서 보스전으로 돌아오면 보스 탭으로 연다
 	property boolean PendingBossTab = false
+	-- 2026-12-12: 결과 화면에서 심연 판으로 돌아오면 [심연] 탭으로 연다 (AbyssSelectLogic)
+	property boolean PendingAbyssTab = false
 
 	@HideFromInspector
 	property table handlers = {}
@@ -362,6 +366,8 @@ script RegionSelectLogic extends Logic
 		-- 보스 개편 B7: [지역]/[보스] 탭 (보스 탭 화면은 BossSelectLogic)
 		if _BossSelectLogic ~= nil then _BossSelectLogic:OnRegionOpen(self.PendingBossTab) end
 		self.PendingBossTab = false
+		if _AbyssSelectLogic ~= nil then _AbyssSelectLogic:OnRegionOpen(self.PendingAbyssTab) end
+		self.PendingAbyssTab = false
 		self._T.openT = 0
 		self._T.enterRiseLogged = false
 		self:ApplyOpen(0)
@@ -415,11 +421,18 @@ script RegionSelectLogic extends Logic
 		local over = self._T.towerHover == true
 		for _, st in pairs(self._T.rowState or {}) do if st.hover then over = true end end
 		if not over then return end
-		-- 트랙패드는 한 번 쓸 때 신호가 수십 개 온다: 0.15초에 한 칸까지만 넘긴다.
+		-- 2026-12-12: 예전엔 0.15초에 한 칸만 넘기고 그 사이 신호를 버려 뻑뻑했다. 이제:
+		--   ① 멈춰 있다 굴리면 바로 한 층. ② 계속 굴리는 동안은 WheelGap(0.06초)마다 한 층.
+		--   ③ 한 신호가 WheelStep 이상이면(마우스 빠른 굴림) 그만큼 여러 층(최대 3). 방향이 바뀌면 바로 반대로.
 		local now = _UtilLogic.ElapsedSeconds
-		if self._T.wheelAt ~= nil and now - self._T.wheelAt < 0.15 then return end
+		local dir = d > 0 and 1 or -1
+		local last = self._T.wheelAt
+		local idle = last == nil or now - last > 0.2 or self._T.wheelDir ~= dir
+		if not idle and now - last < self.WheelGap then return end
+		local n = math.max(1, math.min(3, math.floor(math.abs(d) / self.WheelStep)))
 		self._T.wheelAt = now
-		self:Scroll(d > 0 and 1 or -1)
+		self._T.wheelDir = dir
+		self:Scroll(dir * n)
 	end
 
 	@ExecSpace("ClientOnly")

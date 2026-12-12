@@ -45,14 +45,14 @@
 | 스킬 피해 맥락 | `_T.dmgCtx = { aoe, single, elem, dot }` (스킬 표 `Element` 열이 있으면 elem=true → 유물 '속성 피해' 적용) | `DmgCtxOf`, `RelicDamageBonus` |
 | 최종 피해 통로 | 모든 타격이 숫자를 띄우기 전에 `FinalDouble(damage)` 를 지난다 (13곳) | TowerRunManager 6 · HeroCombat 4 · JobCombat · BishopCombat · TowerPlayer 각 1 |
 | 빗나감(우리 공격) | `missRate = max(0, 몬스터 회피 - 명중)` %. 몬스터 회피 = 타입(`MonsterTypeTable.EvadeRate` 5/25/5/10) + 접두사 '날렵한' +20 | `ActorAttack` |
-| 명중 | 1칸 망토 `Accuracy` + `Bonus("Acc")` (파티 공용) | 3421행 |
+| 명중 | 1칸 망토 `Acc` + `Bonus("Acc")` (파티 공용) | 3421행 |
 | 빗나감(몬스터 공격) | 히어로 디버프 암흑, 각인·펫 `Evade`%, '피격 무효' | `DoMonsterAttack` |
 | 받는 피해 | 몬스터 공격 × `1 - 방어/(방어+100)` × 감소 % | `DoMonsterAttack` |
 | 몬스터 방어 | 평소 0. 정예 접두사 '단단한' 60 × 등급 배율(정예 2, 보스 3) | 3820~3866행 |
 | 몬스터 데이터 | `MonsterTable.csv`(684종): `Type`(공격·회피·방어·밸런스형), `Trait`(**글자로만** "불 약점, 얼음 반감" 등 — 코드에서 안 씀) | `Data/MonsterTable.csv` |
 | 스킬 속성 | `JobSkillTable.Element` — 대부분 빈칸, 히어로·팔라딘 일부 "불/얼음/신성/출혈" | `Data/JobSkillTable.csv` |
 | 장비 잠재 | 무기·장갑·망토·투구·갑옷 옵션 (AtkPct·SkillDmg·EliteDmg·Crit·…·UltDmg) | `Data/GearPotTable.csv` |
-| 펫 효과 | HpPct·DefPct·Evade·Crit·BossDmg·EliteDmg·… | `Data/PetTable.csv` |
+| 펫 효과 | HpPct·DefPct·Evade·Crit·EliteDmg·… | `Data/PetTable.csv` |
 | 각인 | AtkPct·Crit·Evade·DefIgnore 없음(돌파·유물 쪽)… | `Data/TalentTable.csv` |
 | 유물 | `ElemDmg`(눈의 여왕: 속성 피해 +%) | `Data/RelicTable.csv` RL16 |
 
@@ -150,7 +150,7 @@
 마법:  빗나감% = 0      (원본 클래식 규칙 차용: 마법은 빗나가지 않음)
 ```
 - 몬스터 회피 = 타입 기본(§3.2 표) + 접두사 + 보스 패턴 보너스.
-- 명중 = 망토 `Accuracy` + `Bonus("Acc")`. **파티 공용 → 구성원별**로 바꾼다(자기 편성 칸 망토, `EquipStatFor("Cape", 칸)`). 지금 망토 1칸 값만 쓰는 건 5-C 단계 임시 처리였다.
+- 명중 = 망토 `Acc` + `Bonus("Acc")`. **파티 공용 → 구성원별**로 바꾼다(자기 편성 칸 망토, `EquipStatFor("Cape", 칸)`). 지금 망토 1칸 값만 쓰는 건 5-C 단계 임시 처리였다.
 - 레벨 차 보정은 넣지 않는다: 캐릭터 레벨(1~40)과 몬스터 원본 레벨(1~200+)의 척도가 달라 오해만 생긴다.
 - 상한 60%: 회피형 보스 + 명중 0이어도 전투가 끝나게.
 
@@ -185,9 +185,9 @@
 |---|---|
 | 방어력·DefPct (갑옷·투구·펫 분홍색토끼) | 그대로. 물리 100%, 마법 50% 적용 |
 | DefIgnore (돌파·슬롯 마일스톤) | 물리·마법 방어 모두 무시 |
-| Accuracy (망토 1단계 장비 능력치) | 그대로, **구성원별 적용**으로 변경 |
+| Acc (망토 1단계 장비 능력치, 2026-12-12 표 이름 Accuracy → Acc) | 그대로, **구성원별 적용**으로 변경 |
 | Evade (펫 디노 걸·각인) | 그대로 + 상한 50% |
-| EliteDmg / BossDmg (잠재·펫 반반·피에르) | 그대로. 속성 배율과 곱연산 |
+| EliteDmg (잠재·펫 반반·피에르. 2026-12-12 펫 BossDmg 통일) | 그대로. 속성 배율과 곱연산 |
 | ElemDmg (유물 눈의 여왕) | 무속성이 아닌 타격에 적용 (지금과 동일 의미) |
 | **새 효과 키** | `WeakDmg`(약점 공격 피해 +%), `ShieldDmg`(보호막 피해 +%), `ElemPierce`(반감을 보통으로 보는 확률%) — 망토 잠재·펫·유물 후보. 이번 단계에서는 **키만 만들고** 옵션 배치는 하지 않는다 |
 
@@ -258,7 +258,7 @@ MagicNeverMiss,1
 | S2 읽기 | 몬스터 정보에 `atkType·defP·defM·elem` 로드, 직업 `atkType·element`, 스킬 `dmgType` 로드 | `TowerRunManager` `LoadMonsterTables`, `LoadJobTables`, `LoadRunConfig` |
 | S3 계산 | `CombatMul(target, ctx)` 추가, `FinalDouble` 호출 전 적용. `ActorHitDamage`·`PlayerHitDamage`의 `monDef` 제거→`CombatMul`. `DmgCtxOf`가 `dmgType·elem·target` 채우기. 마법 필중(`ActorAttack` 빗나감 판정) | `TowerRunManager.mlua`, `HeroCombat/BishopCombat/JobCombat.mlua`의 dmgCtx 세팅 부분(13개 `FinalDouble` 호출 지점 확인) |
 | S4 방어 | 몬스터 마법 공격 시 방어 50% 적용, 회피 상한 | `DoMonsterAttack` |
-| S5 명중 구성원별 | `Accuracy` → `ActorAcc(actor)` | `TowerRunManager` 3421행, `ActorAttack` |
+| S5 명중 구성원별 | 망토 `Acc` → `ActorAcc(actor)` | `TowerRunManager` 3421행, `ActorAttack` |
 | S6 표시 | 피해 숫자 색·"약점/무효" (서버가 `ShowDamage` 에 플래그 전달), 지역 선택 몬스터 약점 점, 캐릭터 화면 공격 타입 아이콘, 툴팁 문구 | `Tower/TowerPlayer.mlua`(숫자), `Lobby/RegionSelectLogic.mlua` `FillMonsters`, `Character/CharacterUILogic.mlua`, `Tooltip/TooltipLogic.mlua`, `.ui`는 UIBuilder로만 |
 
 - `PlayerEngrave.mlua`, `RelicUILogic.mlua`, `ui/RelicUI`, `Docs/UI-Design-System.md` 는 다른 세션 작업 중 → 건드리지 않는다.

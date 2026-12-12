@@ -1,0 +1,271 @@
+@Logic
+script CardFlyLogic extends Logic
+	-- 카드 효과 비행 연출 (2026-12-12 사용자 요청): 카드를 고르거나 사면 하얀 빛 구슬이 카드에서 효과를 받을 캐릭터에게
+	-- 베지어 곡선으로 꼬리를 끌며 빨려 들어간다. 돌파 효과만 닿을 때 발밑 고리 + 오르는 빛을 한 번 재생한다.
+	-- 화면: ui/FlyFxUI (구슬 3개 × 머리 1 + 꼬리 24, 그룹 순서 30). 대상 = 파티 1·2·3번(본인·동료·동료2).
+	property string FlyRoot = "/ui/FlyFxUI/Orb"
+	-- 움직임(2026-12-12 개편): 튀어나오기 PopDur(감속) → 멈칫 HoldDur → 빨려 들기 HomeDur(가속), 구슬마다 시간 ±Jitter
+	property number PopDur = 0.16
+	property number HoldDur = 0.01
+	property number HomeDur = 0.38
+	property number PopDist = 150
+	property number Jitter = 0.1
+	property number FlyStagger = 0.04
+	property number ArcHeight = 260
+	-- 머리: 빠를수록 진행 방향으로 최대 StretchMax배 길쭉(StretchSpeed px/초에서 최대), 닿으면 ArriveShrink초 동안 작아지며 사라짐
+	property number StretchMax = 1.6
+	property number StretchSpeed = 2600
+	property number ArriveShrink = 0.08
+	property number HeadSize = 126
+	property number TrailSize = 112
+	-- 꼬리 = 최근 TrailTime초 동안 머리가 지나온 실제 자리(빠르면 길고, 멈칫하면 머리 쪽으로 줄어든다)
+	property number TrailTime = 0.13
+	property integer TrailCount = 24
+	property number TrailAlpha = 0.42
+	-- 효과 받음 이펙트: 발밑에 얇게 퍼지는 물결 고리 한 번(266×156, 10프레임) — 가볍게 (사용자 요청: 화려하지 않게)
+	property string ReceiveFxRUID = "2945905fb308488a86ce44cc9d7c15ee"
+	property number ReceiveFxScale = 0.55
+	-- 고리 중심을 발밑으로 (캐릭터 기준점이 허리 쪽이라 아래로 내린다)
+	property number ReceiveFxY = -0.3
+	property number TargetHeadY = 0.55
+	-- 돌파 효과(2026-12-12 사용자 요청: 조금 잘 보이게): 구슬 1.3배·연한 금빛, 고리 크게 + 몸을 타고 오르는 빛 한 번
+	property number StrongScale = 1.3
+	property Color StrongTint = Color(1, 0.92, 0.6, 1)
+	property number StrongRingScale = 0.85
+	property string StrongFxRUID = "2ca64ceef0194b55a30e268e1d772b13"
+	property number StrongFxScale = 1.0
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 비행 목록 초기화.
+		self._T.flights = {}
+		log("[VRF] CardFlyLogic begin")
+	end
+
+	@ExecSpace("ClientOnly")
+	method string JobOfBreak(string breakId)
+		-- 돌파 옵션 Id → 그 스킬의 직업 Id (TarotLogic이 읽어 둔 돌파·스킬 표). 못 찾으면 "".
+		local tt = _TarotLogic._T
+		local b = tt.breakById and tt.breakById[breakId] or nil
+		local sk = (b ~= nil and tt.skillById ~= nil) and tt.skillById[b.skill] or nil
+		return sk ~= nil and (sk.job or "") or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Manager()
+		-- 지금 맵의 판 진행 관리자 (없으면 nil).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) then return nil end
+		return player.CurrentMap:GetComponent("script.TowerRunManager")
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity MemberEntity(Component mgr, integer slot)
+		-- 파티 slot번 캐릭터 엔티티: 1 = 본인, 2 = 동료(Companion), 3 = 동료2(Companion2).
+		if slot == 1 then return _UserService.LocalPlayer end
+		if mgr == nil then return nil end
+		if slot == 2 then return mgr.Entity:GetChildByName("Companion") end
+		return mgr.Entity:GetChildByName("Companion2")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table SlotsForJob(string job)
+		-- 직업 Id → 파티 칸 번호 목록. "all" = 있는 구성원 모두, 빈 값 = 아무도 없음.
+		local mgr = self:Manager()
+		local out = {}
+		if mgr == nil then return out end
+		local jobs = { mgr.JobId or "", mgr.CompJobId or "", mgr.Comp2JobId or "" }
+		for k = 1, 3 do
+			local e = self:MemberEntity(mgr, k)
+			if jobs[k] ~= "" and isvalid(e) and (job == "all" or job == jobs[k]) then table.insert(out, k) end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method Vector2 AnchoredOf(Entity uiEntity)
+		-- 다른 UI 엔티티의 화면 위치 → FlyFxUI 구슬 좌표(가운데 기준). WorldPosition은 실제 화면 픽셀이라 구슬 칸으로 배율을 잰다.
+		local o = _EntityService:GetEntityByPath(self.FlyRoot .. "1")
+		if not isvalid(o) or not isvalid(uiEntity) then return Vector2(0, 0) end
+		local rt = o.UITransformComponent
+		local keep = rt.anchoredPosition
+		rt.anchoredPosition = Vector2(0, 0)
+		local w0 = rt.WorldPosition
+		rt.anchoredPosition = Vector2(100, 100)
+		local w1 = rt.WorldPosition
+		rt.anchoredPosition = keep
+		local kx = (w1.x - w0.x) / 100
+		local ky = (w1.y - w0.y) / 100
+		if math.abs(kx) < 0.001 or math.abs(ky) < 0.001 then return Vector2(0, 0) end
+		local wp = uiEntity.UITransformComponent.WorldPosition
+		return Vector2((wp.x - w0.x) / kx, (wp.y - w0.y) / ky)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Vector2 TargetPos(Entity e)
+		-- 캐릭터 몸 가운데(발 위 TargetHeadY) → 구슬 좌표.
+		local wp = e.TransformComponent.WorldPosition
+		local sp = _UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + self.TargetHeadY))
+		return _BattleHUDLogic:ToUI(sp)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlyFromCard(Entity card, string job, boolean strong)
+		-- 카드 엔티티에서 그 직업 캐릭터(빈 값·"all" = 파티 전원)에게 구슬을 날린다.
+		local slots = self:SlotsForJob(job)
+		if #slots == 0 or not isvalid(card) then
+			log("[VRF] card fly skip job=" .. tostring(job) .. " n=" .. tostring(#slots))
+			return
+		end
+		local from = self:AnchoredOf(card)
+		local mgr = self:Manager()
+		for i, slot in ipairs(slots) do
+			local e = self:MemberEntity(mgr, slot)
+			if isvalid(e) then
+				local side = (i - (#slots + 1) / 2) * 120
+				-- 머리가 꼬리 칸 위에 그려지도록 맨 뒤 순서로
+				local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(slot))
+				local hd = isvalid(o) and o:GetChildByName("Head") or nil
+				if isvalid(hd) then _UILogic:SetSiblingIndex(hd.UITransformComponent, 99) end
+				-- 구슬마다 시간·튀는 방향을 조금씩 다르게 (기계적인 느낌 줄이기)
+				local j = 1 + (_UtilLogic:RandomDouble() * 2 - 1) * self.Jitter
+				local pop = Vector2(from.x + side * 0.7 + (_UtilLogic:RandomDouble() * 2 - 1) * 30, from.y + self.PopDist * (0.85 + 0.3 * _UtilLogic:RandomDouble()))
+				table.insert(self._T.flights, { orb = slot, target = e, from = from, pop = pop, j = j, hist = {}, t = -(i - 1) * self.FlyStagger, side = side, strong = strong == true })
+			end
+		end
+		log("[VRF] card fly strong=" .. tostring(strong == true) .. " job=" .. tostring(job) .. " n=" .. tostring(#slots) .. " from=" .. tostring(from))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 구슬 갱신: 튀어나오기(감속) → 잠깐 멈칫 → 빨려 들기(가속) → 닿으면 머리가 쏙 작아지고 꼬리가 뒤따라 들어가며 사라진다.
+		local list = self._T.flights
+		if list == nil or #list == 0 then return end
+		local keep = {}
+		for _, f in ipairs(list) do
+			f.t = f.t + delta
+			local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(f.orb))
+			if not isvalid(o) or not isvalid(f.target) then
+				if isvalid(o) then o:SetEnable(false) end
+			elseif f.t < 0 then
+				table.insert(keep, f)
+			else
+				local popEnd = self.PopDur * f.j
+				local holdEnd = popEnd + self.HoldDur
+				local arriveT = holdEnd + self.HomeDur * f.j
+				local target = self:TargetPos(f.target)
+				local pos = nil
+				if f.t < popEnd then
+					-- 튀어나오기: 처음 빠르고 끝에서 거의 멈춤 (3차 감속)
+					local k = f.t / popEnd
+					-- 2026-12-12: 끝에서 완전히 멈추지 않게 2차 감속 (멈칫 느낌 줄이기)
+					local e = 1 - (1 - k) * (1 - k)
+					pos = Vector2(f.from.x + (f.pop.x - f.from.x) * e, f.from.y + (f.pop.y - f.from.y) * e)
+				elseif f.t < holdEnd then
+					pos = f.pop
+				elseif f.t < arriveT then
+					-- 빨려 들기: 튀어나온 방향을 이어 가는 곡선, 점점 빨라짐
+					local k = (f.t - holdEnd) / (arriveT - holdEnd)
+					-- 2026-12-12: 끝 속도를 조금 낮춤 (끝 속도 2.4 → 1.65배)
+					local u = k * (0.35 + 0.65 * k)
+					local c = Vector2(f.pop.x + (f.pop.x - f.from.x) * 0.35, f.pop.y + self.ArcHeight * 0.5)
+					local a = (1 - u) * (1 - u)
+					local b = 2 * (1 - u) * u
+					local cc = u * u
+					pos = Vector2(a * f.pop.x + b * c.x + cc * target.x, a * f.pop.y + b * c.y + cc * target.y)
+				else
+					pos = target
+				end
+				-- 지나온 자리 기록 (꼬리는 이 기록을 시간 기준으로 따라 그린다)
+				table.insert(f.hist, { t = f.t, p = pos })
+				while #f.hist > 2 and f.hist[2].t < f.t - self.TrailTime - 0.05 do table.remove(f.hist, 1) end
+				if not o.Enable then o:SetEnable(true) end
+				local sc = f.strong and self.StrongScale or 1
+				local tint = f.strong and self.StrongTint or Color(1, 1, 1, 1)
+				-- 머리: 빠를수록 진행 방향으로 길쭉, 닿으면 짧게 작아지며 옅어짐
+				local head = o:GetChildByName("Head")
+				local hs = self.HeadSize * sc
+				local ha = 1
+				if f.t >= arriveT then
+					local s = math.min(1, (f.t - arriveT) / self.ArriveShrink)
+					hs = hs * (1 - 0.8 * s)
+					ha = 1 - s
+				end
+				local vx, vy = 0, 0
+				if f.prev ~= nil and delta > 0 then
+					vx = (pos.x - f.prev.x) / delta
+					vy = (pos.y - f.prev.y) / delta
+				end
+				f.prev = pos
+				local speed = math.sqrt(vx * vx + vy * vy)
+				local st = 1 + (self.StretchMax - 1) * math.min(1, speed / self.StretchSpeed)
+				local ht = head.UITransformComponent
+				ht.anchoredPosition = pos
+				ht.RectSize = Vector2(hs * st, hs / math.sqrt(st))
+				if speed > 30 then ht.ZRotation = math.deg(math.atan(vy, vx)) end
+				head.SpriteGUIRendererComponent.Color = Color(tint.r, tint.g, tint.b, ha)
+				-- 꼬리: 최근 TrailTime초 동안 지나온 자리. 이미 몸에 닿은 자리는 감춘다
+				for i = 1, self.TrailCount do
+					local tr = o:GetChildByName("T" .. tostring(i))
+					if isvalid(tr) then
+						local sT = f.t - i * self.TrailTime / self.TrailCount
+						local p = self:Sample(f.hist, sT)
+						if p == nil or sT < 0 or sT >= arriveT then
+							tr.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
+						else
+							local r = 1 - i / (self.TrailCount + 1)
+							local sz = self.TrailSize * sc * (0.5 + 0.5 * r)
+							tr.UITransformComponent.anchoredPosition = p
+							tr.UITransformComponent.RectSize = Vector2(sz, sz)
+							tr.SpriteGUIRendererComponent.Color = Color(tint.r, tint.g, tint.b, self.TrailAlpha * r * r)
+						end
+					end
+				end
+				if f.t >= arriveT and not f.arrived then
+					f.arrived = true
+					-- 도착 이펙트는 돌파 효과에만 (2026-12-12 사용자 확정)
+					if f.strong then self:PlayReceive(f.target, true) end
+				end
+				if f.t >= arriveT + math.max(self.TrailTime, self.ArriveShrink) then
+					o:SetEnable(false)
+				else
+					table.insert(keep, f)
+				end
+			end
+		end
+		self._T.flights = keep
+	end
+
+	@ExecSpace("ClientOnly")
+	method any Sample(table hist, number st)
+		-- 기록에서 st초 때 위치를 앞뒤 기록 사이로 보간 (없으면 nil).
+		local n = #hist
+		if n == 0 or st < hist[1].t then return nil end
+		if st >= hist[n].t then return hist[n].p end
+		for i = n - 1, 1, -1 do
+			local a = hist[i]
+			if a.t <= st then
+				local b = hist[i + 1]
+				local w = (st - a.t) / math.max(0.0001, b.t - a.t)
+				return Vector2(a.p.x + (b.p.x - a.p.x) * w, a.p.y + (b.p.y - a.p.y) * w)
+			end
+		end
+		return hist[1].p
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayReceive(Entity e, boolean strong)
+		-- 효과 받음: 캐릭터 발밑에 물결 고리 한 번. 돌파는 고리를 크게 + 몸을 타고 오르는 빛.
+		if not isvalid(e) or self.ReceiveFxRUID == "" then return end
+		local s = self.ReceiveFxScale
+		if strong then
+			s = self.StrongRingScale
+			if self.StrongFxRUID ~= "" then
+				local k = self.StrongFxScale
+				_EffectService:PlayEffectAttached(self.StrongFxRUID, e, Vector3(0, self.ReceiveFxY, 0), 0, Vector3(k, k, 1), false)
+			end
+		end
+		_EffectService:PlayEffectAttached(self.ReceiveFxRUID, e, Vector3(0, self.ReceiveFxY, 0), 0, Vector3(s, s, 1), false)
+		log("[VRF] card fly arrive " .. e.Name)
+	end
+end

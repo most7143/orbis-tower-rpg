@@ -54,10 +54,12 @@ script RunShopUILogic extends Logic
 	property number CellW = 310
 	property number CellH = 130
 	property string AtlasKeys = "H01,H02,H05,H06,H07,H08,H09,H10,H11,H12,H13,H14,H15,WarriorFinalAttack,PaladinSlashBlast,PaladinBlast,PaladinSanctuary,DarkKnightSlashBlast,B01,B02,B03,B04,B05,B06,B07,B08,B10,B12,B13,B14,B15,N01,N04,N05,N07,N08,N09,N10,N11,N14,N15,A01,A04,A05,A06,A07,A08,A10,A12,A14,A15,V01,V03,V08,V09,V10,V12,V13,V14,V15,H20,H21,H22,H23,H24,H25,H26,H27,H30,H31,H32,H33,B20,B21,B22,B23,B24,B25,B26,N20,N21,N22,N23,N24,N25,N26,N27,N28,N29,A20,A21,A22,A23,A24,A25,A26,A27,A28,A29,A30,V20,V21,V23,V24,V25,V26,V27,V28,V29,V30,V31,V32,B30,B31,B32,N30,Hero,Bishop,NightLord,Bowmaster,Viper,Red,Elixir,Pill,Power"
-	-- 등급 1~6(일반·레어·에픽·유니크·레전드리·럭키) 테두리 / 바탕 / 아래 띠 색 "r,g,b;..."
+	-- 등급 1~6(일반·레어·에픽·유니크·레전더리·럭키) 테두리 / 바탕 / 아래 띠 색 "r,g,b;..."
 	-- 6번 럭키 = 황금 진열 금테 (2026-12-10: 쓰이지 않던 붉은 색을 밝은 금색으로. 4번 유니크 황토색보다 밝고 바탕이 연한 금)
 	property string FrameColors = "0.580,0.580,0.580;0.305,0.464,0.655;0.462,0.337,0.629;0.774,0.617,0.186;0.490,0.761,0.199;1.000,0.840,0.300"
 	property string GradColors = "0.660,0.660,0.660;0.399,0.545,0.721;0.544,0.431,0.695;0.830,0.685,0.290;0.569,0.818,0.302;1.000,0.930,0.620"
+	-- 2026-12-12 사용자 확정(A안): 아래 이름 띠 색 = 카드 종류 (스킬·돌파 보라 / 아이템 주황 / 능력치 초록). 테두리·바탕은 그대로 등급 색. 그 밖의 종류(저금통 등)는 BandColors(등급)
+	property string KindBandColors = "skill=0.380,0.250,0.600;break=0.380,0.250,0.600;item=0.640,0.370,0.120;stat=0.180,0.480,0.270"
 	property string BandColors = "0.186,0.186,0.186;0.120,0.151,0.187;0.151,0.127,0.183;0.210,0.180,0.097;0.156,0.208,0.100;0.360,0.260,0.040"
 	-- 소리는 _UISoundLogic:Play(키)로 낸다(2026-12-06, UI-Kit-Guide "UI 소리 기준"): 구매 buy / 돌파 고름 success / 리롤 reroll /
 	-- 레벨업 shop_levelup / 잠금 lock·unlock / 메소 부족 fail. RUID 는 UISoundLogic 표 한 곳에서만 바꾼다.
@@ -174,6 +176,17 @@ script RunShopUILogic extends Logic
 					self:Hover(idx, false)
 				end)
 				_TooltipLogic:Register(card, function() self:ShowTip(idx) end)
+				-- 2026-12-12 사용자 요청: 오른쪽 위 종류 아이콘(1.5배)을 누르면 사지 않고 효과 툴팁만 (아이콘이 자체 버튼이라 카드 구매로 안 넘어감)
+				local badge = card:GetChildByName("Badge")
+				if isvalid(badge) then
+					self:On(badge, ButtonClickEvent, function()
+						if self._T.cardData[idx] == nil then return end
+						if _TooltipLogic:IsShowing(card) then _TooltipLogic:Hide() return end
+						self:ShowTip(idx)
+						log("[VRF] shop badge tip card=" .. tostring(idx))
+					end)
+					_TooltipLogic:Register(badge, function() self:ShowTip(idx) end)
+				end
 			end
 		end
 		-- 이자 칩·행운 막대: 누르면(짧게·길게) 툴팁. 버튼이 아니라 클릭 이벤트 대신 터치로 받는다
@@ -958,6 +971,19 @@ script RunShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method any KindBand(string kind)
+		-- 카드 종류별 아래 띠 색(KindBandColors). 없는 종류면 nil.
+		if self._T.kindBand == nil then
+			local t = {}
+			for k, r, g, b in string.gmatch(self.KindBandColors, "(%w+)=([%d%.]+),([%d%.]+),([%d%.]+)") do
+				t[k] = Color(tonumber(r), tonumber(g), tonumber(b), 1)
+			end
+			self._T.kindBand = t
+		end
+		return self._T.kindBand[kind]
+	end
+
+	@ExecSpace("ClientOnly")
 	method void DrawCard(Component m, integer i)
 		-- 카드 1장: 빈 칸이면 숨기고, 아니면 등급 색·그림 칸·배지·별·키워드·이름·가격.
 		local card = self:Card(i)
@@ -1002,7 +1028,8 @@ script RunShopUILogic extends Logic
 		local fc = self._T.frame[tier] or Color(1, 1, 1, 1)
 		card.SpriteGUIRendererComponent.Color = mul(fc, can and 1 or 0.6)
 		self:Tint(child("Grad"), mul(self._T.grad[tier] or fc, dim))
-		self:Tint(child("Band"), self._T.band[tier] or Color(0.2, 0.2, 0.2, 1))
+		local bandCol = self:KindBand(c.kind) or self._T.band[tier] or Color(0.2, 0.2, 0.2, 1)
+		self:Tint(child("Band"), bandCol)
 		self._T.newCol[i] = card.SpriteGUIRendererComponent.Color
 		-- 잠금 모드에선 못 사는 카드도 눌러서 잠글 수 있다
 		card.ButtonComponent.Enable = (can or (self._T.lockMode and c.kind ~= "break")) and not self:GoldFxOn()
@@ -1030,7 +1057,10 @@ script RunShopUILogic extends Logic
 		-- 모서리 칸 = 카드 종류 (큰 그림과 겹치지 않게 스킬·능력치는 종류 아이콘)
 		local badge = child("Badge")
 		local kindIc = c.icon
-		if c.kind == "skill" or c.kind == "break" then kindIc = self.KindSkillIcon elseif c.kind == "stat" then kindIc = self.KindStatIcon end
+		-- 2026-12-12 사용자 요청: 스킬 카드 모서리 = 그 스킬의 아이콘 (공용 스킬 아이콘 하나로 통일돼 구분이 안 되던 문제)
+		if c.kind == "skill" then
+			if kindIc == "" then kindIc = self.KindSkillIcon end
+		elseif c.kind == "break" then kindIc = self.KindSkillIcon elseif c.kind == "stat" then kindIc = self.KindStatIcon end
 		-- 2026-12-09 빌드: 돌파 카드 모서리 = 그 돌파가 속한 빌드의 대표 스킬 아이콘 + 빌드 색 바탕 (글자 없이 구분)
 		local bsr = badge.SpriteGUIRendererComponent
 		if self._T.badgeColor == nil and bsr ~= nil then self._T.badgeColor = bsr.Color end
@@ -1063,9 +1093,11 @@ script RunShopUILogic extends Logic
 			local stars = child("Stars")
 			for k = 1, 3 do self:SetImg(stars:GetChildByName("S" .. tostring(k)), (k <= n) and self.StarFull or self.StarEmpty) end
 			-- 신규 = 테두리 밝기 맥동, 이번에 사면 돌파(3장째) = 빛 점 연출
+			-- 전용 패시브 카드(PS_직업)는 돌파가 없어 빛 점 연출 없음
+			local isPas = string.sub(c.ref, 1, 3) == "PS_"
 			self._T.newCard[i] = owned == 0
-			self._T.glowCard[i] = owned % 3 == 2
-			self:Show(child("New"), owned % 3 == 2)
+			self._T.glowCard[i] = (not isPas) and owned % 3 == 2
+			self:Show(child("New"), (not isPas) and owned % 3 == 2)
 		elseif c.kind == "break" then
 			self._T.glowCard[i] = true
 			self:Show(child("New"), true)
@@ -1126,6 +1158,15 @@ script RunShopUILogic extends Logic
 			_UISoundLogic:Play("buy")
 		end
 		log("[VRF] shop buy sound card=" .. tostring(i))
+		-- 2026-12-12: 산 카드에서 효과 받을 캐릭터에게 하얀 빛 구슬 (직업 없는 아이템 = 파티 전원, 저금통 깨기는 없음)
+		local bought = self._T.cardData[i]
+		if not piggyIn and bought ~= nil and bought.kind ~= "piggy" then
+			local flyJob = bought.job or ""
+			-- 돌파 카드는 직업 칸이 비어 있어 돌파 → 스킬 → 직업으로 찾는다 (그 캐릭터에게만, 2026-12-12 사용자 요청)
+			if bought.kind == "break" then flyJob = _CardFlyLogic:JobOfBreak(bought.ref) end
+			if flyJob == "" and bought.kind ~= "break" then flyJob = "all" end
+			_CardFlyLogic:FlyFromCard(card, flyJob, bought.kind == "break")
+		end
 		_TooltipLogic:Hide()
 		m:RequestShopBuy(i)
 	end
@@ -1380,8 +1421,13 @@ script RunShopUILogic extends Logic
 			local m = self:Mgr()
 			local owned = 0
 			if m ~= nil then owned = m.ShopOwned[c.ref] or 0 end
-			if owned == 0 then body = body .. "처음 사면 스킬을 배운다." else body = body .. "구매 " .. tostring(owned) .. "장" end
-			body = body .. "\n3장마다 돌파 선택"
+			if string.sub(c.ref, 1, 3) == "PS_" then
+				if owned == 0 then body = body .. "처음 사면 패시브를 배운다." else body = body .. "구매 " .. tostring(owned) .. "장" end
+				body = body .. "\n살 때마다 패시브 레벨 +" .. tostring(m ~= nil and m.ShopPassiveLvPerStar or 2) .. " (최대 3장)"
+			else
+				if owned == 0 then body = body .. "처음 사면 스킬을 배운다." else body = body .. "구매 " .. tostring(owned) .. "장" end
+				body = body .. "\n3장마다 돌파 선택"
+			end
 		elseif c.kind == "break" then
 			if c.buildName ~= "" then body = body .. "빌드: " .. c.buildName else body = body .. "돌파 선택" end
 		elseif c.kind == "item" then

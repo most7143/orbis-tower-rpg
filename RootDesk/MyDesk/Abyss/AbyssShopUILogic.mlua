@@ -1,0 +1,405 @@
+@Logic
+script AbyssShopUILogic extends Logic
+
+	-- 재화 화면 [심연] 탭 = 심연 상점 (Docs/Plans/20261212-Abyss-Accessory-Set.md 7-3절, AbyssShopTable).
+	-- 상품 6칸 고정(표 순서): 그림 칸 + 이름 + 남은 한정 n/m + 구매 버튼(재화 아이콘+숫자). 다 사면 흐림 + 매진 그림 + 버튼 비활성.
+	-- 레전더리 세트 선택 상자 = 세트 7개 중 고르기, 유니크·에픽 선택 = 그 등급 장신구 중 고르기(12칸 쪽 넘김) → 확인.
+	-- 판정·차감·지급은 서버(PlayerAbyss.RequestShopBuy). 열림은 EquipGachaUILogic 탭 1(해금 Abyss).
+	property string Base = "/ui/CharGachaUI/Root/AbyssShop"
+	property string IconDiamond = "81462aeb825b4660991cef05651271cf"
+	property string IconAbyssCoin = "bd24992603984e85b859086d12589197"
+	property string IconChest = "7269636979ec41ebaf1828601e572c30"
+	property string IconPotion = "77c887f29c5841e7a24f2b7d9b95769f"
+	property integer Cells = 6
+	property integer PickCells = 12
+
+	@HideFromInspector
+	property table handlers = {}
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		return _EntityService:GetEntityByPath(self.Base .. "/" .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self.handlers, { e = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component PA()
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerAbyss")
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Gear()
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerGear")
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Roster()
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerRoster")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		self.handlers = {}
+		for i = 0, self.Cells - 1 do
+			local idx = i + 1
+			self:On(self:E("List/C" .. tostring(i) .. "/Buy"), ButtonClickEvent, function() self:Buy(idx) end)
+			local box = self:E("List/C" .. tostring(i) .. "/Box")
+			local fn = function() self:ShowTip(idx) end
+			self:On(box, UITouchDownEvent, fn)
+			if isvalid(box) then _TooltipLogic:Register(box, fn) end
+		end
+		for i = 0, self.PickCells - 1 do
+			local k = i
+			self:On(self:E("Pick/Box/S" .. tostring(i)), ButtonClickEvent, function() self:PickCell(k) end)
+		end
+		self:On(self:E("Pick/Box/Prev"), ButtonClickEvent, function() self:PickPage(-1) end)
+		self:On(self:E("Pick/Box/Next"), ButtonClickEvent, function() self:PickPage(1) end)
+		self:On(self:E("Pick/Box/Ok"), ButtonClickEvent, function() self:PickOk() end)
+		self:On(self:E("Pick/Box/Close"), ButtonClickEvent, function() _UISoundLogic:PlayClick() self:ClosePick() end)
+		local coin = self:E("Side/Coin")
+		local tip = function() _TooltipLogic:ShowText(coin, "심연 코인", "심연 클리어 · 5성 뒤 중복 장신구") end
+		self:On(coin, UITouchDownEvent, tip)
+		if isvalid(coin) then _TooltipLogic:Register(coin, tip) end
+		log("[VRF] AbyssShopUILogic begin handlers=" .. tostring(#self.handlers))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, r in ipairs(self.handlers) do
+			if isvalid(r.e) then r.e:DisconnectEvent(r.evt, r.h) end
+		end
+		self.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnShow(boolean show)
+		-- EquipGachaUILogic.ApplyTab 이 부른다.
+		local root = _EntityService:GetEntityByPath(self.Base)
+		if isvalid(root) and root.Enable ~= show then root:SetEnable(show) end
+		self._T.open = show
+		if show then
+			self:ClosePick()
+			self._T.sig = nil
+			self:Refresh()
+			log("[VRF] abyss shop show items=" .. tostring(#self:Items()))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Items()
+		local pa = self:PA()
+		if pa == nil then return {} end
+		return pa:ShopList()
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ItemIcon(any it)
+		-- 상품 그림: 레전더리 상자 = 보상 상자, 선택 = 그 등급 첫 장신구, 비약·큐브 = 원래 아이콘.
+		local gear = self:Gear()
+		if it.kind == "LegBox" then return self.IconChest end
+		if it.kind == "Potion" then return self.IconPotion end
+		if it.kind == "Cube" and gear ~= nil then
+			local info = gear:CubeInfo(it.param ~= "" and it.param or "R")
+			if info ~= nil and info.icon ~= nil and info.icon ~= "" then return info.icon end
+		end
+		if it.kind == "Pick" and gear ~= nil then
+			local g = math.floor(tonumber(it.param) or 0)
+			for _, d in ipairs(gear:AccAllList()) do
+				if d.grade == g and d.slot == "Pendant" then return d.icon end
+			end
+		end
+		return self.IconChest
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer ItemGrade(any it)
+		if it.kind == "LegBox" then return 5 end
+		if it.kind == "Pick" then return math.floor(tonumber(it.param) or 0) end
+		return 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(string rel, string s, any color)
+		local e = self:E(rel)
+		if not isvalid(e) then return end
+		local t = e.TextGUIRendererComponent
+		if t.Text ~= s then t.Text = s end
+		if color ~= nil then t.FontColor = color end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetCost(string rel, string ruid, string num)
+		-- 재화 줄(rel/Icon + rel/Num): 아이콘 + 숫자.
+		local ic = self:E(rel .. "/Icon")
+		local tx = self:E(rel .. "/Num")
+		if not isvalid(ic) or not isvalid(tx) then return end
+		_IconLogic:Set(ic, ruid)
+		self:SetText(rel .. "/Num", num, nil)
+		-- 자리는 상점 카드 구매 버튼과 같게: 아이콘 -40, 숫자 칸(왼쪽 정렬) 77
+		ic.UITransformComponent.anchoredPosition = Vector2(-40, 0)
+		tx.UITransformComponent.anchoredPosition = Vector2(77, 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		local s = tostring(math.floor(n))
+		local out = s
+		while true do
+			local k
+			out, k = string.gsub(out, "^(-?%d+)(%d%d%d)", "%1,%2")
+			if k == 0 then break end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh()
+		local pa = self:PA()
+		local gear = self:Gear()
+		local roster = self:Roster()
+		if pa == nil or gear == nil then return end
+		self:SetText("Side/Num", self:Comma(gear.AbyssCoin), nil)
+		local items = self:Items()
+		for i = 0, self.Cells - 1 do
+			local it = items[i + 1]
+			local base = "List/C" .. tostring(i)
+			local c = self:E(base)
+			if isvalid(c) then
+				if c.Enable ~= (it ~= nil) then c:SetEnable(it ~= nil) end
+				if it ~= nil then
+					_IconLogic:Set(self:E(base .. "/Box/Icon"), self:ItemIcon(it))
+					local g = self:ItemGrade(it)
+					local fr = self:E(base .. "/Box/Frame")
+					if isvalid(fr) then
+						if fr.Enable ~= (g > 0) then fr:SetEnable(g > 0) end
+						if g > 0 then fr.SpriteGUIRendererComponent.Color = gear:AccGradeColor(g) end
+					end
+					local qty = ""
+					if it.kind == "Potion" then qty = "×" .. it.param end
+					self:SetText(base .. "/Box/Qty", qty, nil)
+					self:SetText(base .. "/Name", it.name, nil)
+					local left = pa:ShopLeft(it.id)
+					self:SetText(base .. "/Limit", tostring(left) .. "/" .. tostring(it.limit), nil)
+					local dia = it.costType == "Dia"
+					self:SetCost(base .. "/Buy/Labels/Cost", dia and self.IconDiamond or self.IconAbyssCoin, self:Comma(it.cost))
+					local have = dia and (roster ~= nil and roster.Diamonds or 0) or gear.AbyssCoin
+					local locked = it.unlock ~= "" and not _UnlockRules:IsOpenLocal(it.unlock)
+					local sold = left <= 0
+					local dim = self:E(base .. "/Dim")
+					if isvalid(dim) and dim.Enable ~= sold then dim:SetEnable(sold) end
+					_UIButtonLogic:SetDisabled(self:E(base .. "/Buy"), sold or locked or have < it.cost or self._T.busy == true)
+				end
+			end
+		end
+		self._T.sig = self:Sig()
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Sig()
+		local pa = self:PA()
+		local gear = self:Gear()
+		local roster = self:Roster()
+		if pa == nil or gear == nil then return "" end
+		return pa.ShopUsed .. ":" .. tostring(gear.AbyssCoin) .. ":" .. tostring(roster ~= nil and roster.Diamonds or 0) .. ":" .. tostring(self._T.busy)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTip(integer idx)
+		local it = self:Items()[idx]
+		local box = self:E("List/C" .. tostring(idx - 1) .. "/Box")
+		if it == nil or not isvalid(box) then return end
+		local body = ""
+		if it.kind == "LegBox" then body = "고른 레전더리 세트의 장신구 1개 (부위 무작위)"
+		elseif it.kind == "Pick" then body = "고른 장신구 1개"
+		elseif it.kind == "Potion" then body = "성장의 비약 " .. it.param .. "개"
+		elseif it.kind == "Cube" then body = "레드 큐브 1개" end
+		body = body .. "\n" .. (it.period == "Week" and "주간 한정 " or "일일 한정 ") .. tostring(it.limit) .. "회"
+		_TooltipLogic:ShowText(box, it.name, body)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Buy(integer idx)
+		local it = self:Items()[idx]
+		local pa = self:PA()
+		if it == nil or pa == nil or self._T.busy then return end
+		_UISoundLogic:PlayClick()
+		if it.kind == "LegBox" or it.kind == "Pick" then
+			self:OpenPick(it)
+			return
+		end
+		self:Send(it.id, "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Send(string id, string pick)
+		local pa = self:PA()
+		if pa == nil then return end
+		self._T.busy = true
+		self._T.busyT = 5
+		self._T.seq = pa.AbyssSeq
+		pa:RequestShopBuy(id, pick)
+		self:Refresh()
+		log("[VRF] abyss shop request " .. id .. " pick=" .. pick)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OpenPick(any it)
+		-- 고르기 창: 레전더리 상자 = 등급 5 세트들, 선택 = 그 등급 장신구 전부.
+		local gear = self:Gear()
+		if gear == nil then return end
+		local list = {}
+		if it.kind == "LegBox" then
+			for _, s in ipairs(gear:AccSetList()) do
+				if s.grade == 5 then
+					local d = gear:AccDef(s.iconItem)
+					table.insert(list, { id = s.id, icon = d ~= nil and d.icon or "", grade = 5, name = s.name .. " 세트" })
+				end
+			end
+		else
+			local g = math.floor(tonumber(it.param) or 0)
+			for _, d in ipairs(gear:AccAllList()) do
+				if d.grade == g then table.insert(list, { id = d.id, icon = d.icon, grade = g, name = d.name }) end
+			end
+		end
+		self._T.pick = { item = it, list = list, page = 1, sel = 0 }
+		local root = self:E("Pick")
+		if isvalid(root) then root:SetEnable(true) end
+		self:DrawPick()
+		log("[VRF] abyss shop pick open " .. it.id .. " n=" .. tostring(#list))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClosePick()
+		self._T.pick = nil
+		local root = self:E("Pick")
+		if isvalid(root) and root.Enable then root:SetEnable(false) end
+		_TooltipLogic:Hide()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPick()
+		local p = self._T.pick
+		local gear = self:Gear()
+		if p == nil or gear == nil then return end
+		local pages = math.max(1, math.ceil(#p.list / self.PickCells))
+		p.page = math.max(1, math.min(pages, p.page))
+		for i = 0, self.PickCells - 1 do
+			local k = (p.page - 1) * self.PickCells + i + 1
+			local d = p.list[k]
+			local base = "Pick/Box/S" .. tostring(i)
+			local e = self:E(base)
+			if isvalid(e) then
+				if e.Enable ~= (d ~= nil) then e:SetEnable(d ~= nil) end
+				if d ~= nil then
+					_IconLogic:Set(self:E(base .. "/Icon"), d.icon)
+					local fr = self:E(base .. "/Frame")
+					if isvalid(fr) then fr.SpriteGUIRendererComponent.Color = gear:AccGradeColor(d.grade) end
+					local sel = self:E(base .. "/Sel")
+					if isvalid(sel) and sel.Enable ~= (k == p.sel) then sel:SetEnable(k == p.sel) end
+				end
+			end
+		end
+		local prev = self:E("Pick/Box/Prev")
+		local nxt = self:E("Pick/Box/Next")
+		if isvalid(prev) and prev.Enable ~= (pages > 1) then prev:SetEnable(pages > 1) end
+		if isvalid(nxt) and nxt.Enable ~= (pages > 1) then nxt:SetEnable(pages > 1) end
+		_UIButtonLogic:SetDisabled(prev, p.page <= 1)
+		_UIButtonLogic:SetDisabled(nxt, p.page >= pages)
+		_UIButtonLogic:SetDisabled(self:E("Pick/Box/Ok"), p.sel <= 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PickPage(integer dir)
+		local p = self._T.pick
+		if p == nil then return end
+		_UISoundLogic:PlayClick()
+		p.page = p.page + dir
+		self:DrawPick()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PickCell(integer i)
+		local p = self._T.pick
+		if p == nil then return end
+		local k = (p.page - 1) * self.PickCells + i + 1
+		local d = p.list[k]
+		if d == nil then return end
+		_UISoundLogic:PlayClick()
+		p.sel = k
+		self:DrawPick()
+		local e = self:E("Pick/Box/S" .. tostring(i))
+		_TooltipLogic:ShowText(e, d.name, "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PickOk()
+		local p = self._T.pick
+		if p == nil or p.sel <= 0 then return end
+		local d = p.list[p.sel]
+		local id = p.item.id
+		_UISoundLogic:PlayClick()
+		self:ClosePick()
+		if d ~= nil then self:Send(id, d.id) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Toast(string s)
+		local t = self:E("List/Toast")
+		if not isvalid(t) then return end
+		self:SetText("List/Toast/Text", s, nil)
+		t:SetEnable(true)
+		self._T.toastT = 2
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		if not self._T.open then return end
+		local pa = self:PA()
+		if pa == nil then return end
+		if self._T.busy then
+			self._T.busyT = (self._T.busyT or 0) - delta
+			if pa.AbyssSeq ~= self._T.seq or self._T.busyT <= 0 then
+				self._T.busy = false
+				local msg = pa.AbyssMsg
+				local gear = self:Gear()
+				if pa.AbyssSeq == self._T.seq then
+					self:Toast("응답이 없습니다")
+				elseif msg == "ok" then
+					_UISoundLogic:Play("buy")
+					-- 받은 장신구 이름 (결과 "shop:Id:pick:장신구Id:새로:코인")
+					local parts = {}
+					for x in string.gmatch(pa.AbyssResult, "[^:]+") do table.insert(parts, x) end
+					local d = gear ~= nil and parts[4] ~= nil and gear:AccDef(parts[4]) or nil
+					self:Toast(d ~= nil and (d.name .. (parts[5] == "1" and "  NEW" or "")) or "구매 완료")
+				else
+					_UISoundLogic:Play("fail")
+					local t = { err_cost = "재화가 부족합니다", err_limit = "한정 수량을 다 샀습니다", err_locked = "아직 열리지 않았습니다", err_lobby = "로비에서만 살 수 있습니다" }
+					self:Toast(t[msg] or msg)
+				end
+				log("[VRF] abyss shop reply " .. msg .. " " .. pa.AbyssResult)
+				self:Refresh()
+			end
+		end
+		if (self._T.toastT or 0) > 0 then
+			self._T.toastT = self._T.toastT - delta
+			if self._T.toastT <= 0 then
+				local t = self:E("List/Toast")
+				if isvalid(t) then t:SetEnable(false) end
+			end
+		end
+		if self._T.sig ~= self:Sig() then self:Refresh() end
+	end
+
+end

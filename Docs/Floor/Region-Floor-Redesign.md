@@ -32,7 +32,7 @@
 
 - `FloorTable.csv` 48행 = 층 하나. 1번 맵은 기존 칸(MonsterIds·BgRUID·TileSetRUID·#SourceMap), 2·3번 맵은 `Map2*`/`Map3*` 칸(빈칸 = 1번 맵 값). 층 이름 = 지역 이름, 필드보스 = 그 지역 마지막 옛 층의 보스. 만든 스크립트 기록: `output/report/floor_dedupe/floor48_build.json` (옛 층 → 새 층 대응표 포함). 옛 209층 표는 git 기록에 있다.
 - `TowerRunManager`: `CurMap()`/`MapNoOf()` — 스테이지 1~10 = 1번 맵, 11~20 = 2번, 21~30 = 3번. 배경·바닥(`ApplyFloorLook`)과 몬스터(`PickFloorInfo`)가 지금 맵을 따른다. `@Sync MapNo`. `StagesPerFloor` 30.
-- 전투 HUD 진행 띠 30칸(맵 사이 틈).
+- 전투 HUD 진행 띠 30칸(맵 사이 틈). 상단 제목은 "층-스테이지 지역 이름"(예: `1-3 메이플 아일랜드`, `BattleHUDLogic.UpdateFloorTitle`, 2026-12-12). 스테이지가 없는 보스전 제목은 그대로.
 - ★ 새 배경: 원본 back 합성 PNG(`output/floor_bg48/`)를 올려 `sprite:<RUID>`로 쓴다. 합성이 안 되는 맵(제1군영·조종간1·깊어지는 비극의 숲5·지하열차1)과 △ 맵은 임시로 같은 층 1번 맵 배경을 쓴다. 새 맵 몬스터는 원본 맵 몬스터 중 MonsterTable에 있는 것, 없으면 앞 맵 몬스터(임시).
 - 바닥은 층 안에서 1번 맵 것을 같이 쓴다 (△ 발판 차이는 아직 표현하지 않음).
 - 저장 옮기기(`PlayerEngrave`, 저장에 `f48` 표시): 클리어 층 = 지역 마지막 옛 층까지 깼으면 그 층 클리어(`Floor48Bounds`). 별은 새 클리어 층까지 클리어 별만 다시 채움, 문양은 지역별 최고 단계로 합침, 구간 수령 기록은 그대로. 장비·펫 첫 클리어 기록과 다이아 첫 클리어 기록은 새 클리어 층으로 낮춤(받은 보상은 회수 안 함).

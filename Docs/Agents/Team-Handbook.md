@@ -78,6 +78,8 @@
 | 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugOpenMystery` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
 | 여신의 제안 | `Tower/DealUILogic` |
 | 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`·`TalentRouteTable.csv`(`Character/PlayerTalent`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
+| **공통 등급 사다리**(일반·레어·에픽·유니크·레전더리 이름·색, 스킬 제외, 초월 없음) | `Docs/UI-Design-System.md` 3-1절 · 기록 `Docs/Plans/20261212-Grade-Unify.md` |
+| **효과 키 기준표**(같은 뜻은 한 키: EliteDmg·MesoPct·ClearHeal·CdReduce·Crit·Acc, 남긴 비슷한 키와 이유) | `Docs/Plans/20261212-Effect-Key-Unify.md` |
 | 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`) |
 | 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
 | 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |

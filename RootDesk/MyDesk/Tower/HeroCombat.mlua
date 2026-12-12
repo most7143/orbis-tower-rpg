@@ -919,7 +919,10 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method number LvMul(string id)
 		-- 4-C: 칸 표 위력 배율(CharSkillSlotTable PctMul). 아웃게임 스킬 레벨 배율은 쓰지 않는다.
-		return (self._T.pctMul or {})[id] or 1
+		-- 2026-12-12: 상점에서 같은 스킬을 더 살수록 피해 증가 (TowerRunManager.ShopStarMul)
+		local star = 1
+		if self._T.mgr ~= nil then star = self._T.mgr:ShopStarMul(id) end
+		return ((self._T.pctMul or {})[id] or 1) * star
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1002,7 +1005,7 @@ script HeroCombat extends Component
 		-- 마나 획득 (최대 100).
 		-- 유물 '마나 획득량': 얻는 마나만 늘린다
 		local mgr = self._T.mgr
-		if n > 0 and mgr ~= nil then n = n * (1 + mgr:Bonus("RelicMana") / 100) end
+		if n > 0 and mgr ~= nil then n = n * (1 + (mgr:Bonus("RelicMana") + mgr:AccOnlyBonus(self.Entity, "RelicMana")) / 100) end
 		self.Mana = math.min(self.ManaMax, self.Mana + n)
 	end
 
@@ -1132,7 +1135,7 @@ script HeroCombat extends Component
 		if sk.id == "H30" and self:Has(sk.id, 2) then cd = math.min(cd, 10) end
 		-- 장신구 '미스틱 이어링' 등: 재사용 대기시간 감소
 		local mgr = self._T.mgr
-		if mgr ~= nil then cd = cd * math.max(0.2, 1 - (mgr:AccessoryBonus(self.Entity, "CdReduce") + mgr:Bonus("RelicCd")) / 100) end
+		if mgr ~= nil then cd = cd * math.max(0.2, 1 - mgr:AccessoryBonus(self.Entity, "CdReduce") / 100) end
 		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
 		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
 		return cd
@@ -2459,9 +2462,32 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void AccResetLongestCd()
+		-- 마이스터 3세트 '재정비': 남은 재사용 대기가 가장 긴 스킬 하나를 0으로.
+		local best, bestT = nil, 0
+		for id, t in pairs(self._T.cd or {}) do
+			if t > bestT then
+				best = id
+				bestT = t
+			end
+		end
+		if best ~= nil then
+			self._T.cd[best] = 0
+			log("[VRF] acc cdreset " .. tostring(self.Entity.Name) .. " skill=" .. best .. " was=" .. tostring(math.floor(bestT * 10) / 10))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyCast(Component mgr, table r, Entity target)
 		-- 시전 결과 적용: 버프·소환·기절·자상, 타격(이펙트·사운드·숫자), 추가 공격.
 		self._T.mgr = mgr
+		-- 장신구 3세트(2026-12-12): 스킬 시전마다 한 번 — 스칼렛 광폭 확률·마이스터 5번째 시전 재사용 대기 초기화
+		if not r.accCounted then
+			r.accCounted = true
+			local sid = r.id
+			if sid == nil and r.sk ~= nil then sid = r.sk.id end
+			if sid ~= nil and sid ~= "" and mgr:AccCastTick(self.Entity, sid) then self:AccResetLongestCd() end
+		end
 		if r.comboGain ~= nil then self:AddCombo(r.comboGain) end
 		if r.manaGain ~= nil then self:AddMana(r.manaGain) end
 		if r.buff then self:ApplyBuff(r) end

@@ -61,7 +61,7 @@
 게임 밸런스가 원작 수치 그대로면 지나치게 커지는 옵션(보공 40%, 방무 40%)은 **전투 계산에 들어갈 때 배율 `PotScale*`(설정)** 로 조절할 수 있게 하되 기본은 1(원작 값 그대로)로 두고, 실측에서 판이 깨질 정도면 0.5로 낮추고 보고한다.
 
 ### 2-3. 등급 색·이름
-- 이름: 레어 / 에픽 / 유니크 / **레전드리**(원작 표기). 색은 지금 등급색 유지.
+- 이름: 레어 / 에픽 / 유니크 / **레전더리**(2026-12-12 공통 등급 사다리로 통일, 옛 표기 "레전드리"). 색은 공통 등급 사다리(`Docs/UI-Design-System.md`).
 - 잠재 화면 줄 앞에 원작 등급 점 아이콘(`UIToolTip.img/Item/Equip/textIcon/potential/detail/{rare,epic,unique,legendary}`)을 둔다.
 
 ### 2-4. 기존 저장 데이터
@@ -78,11 +78,11 @@
 - 화면: 잠재 줄 문구·등급 점, 값은 구간 반영값. 버튼 배치는 직전 다듬은 상태 유지.
 
 ## 5. 구현 기록 (2026-12-01, 완료)
-- 표 `Data/GearPotTable.csv` 새 열: `Slot,OptId,Stat,Weight,MinG,MaxG,MinTier,B1,B2,B3,B4,Label`. B1~B4 = 장착 장비 단계 구간(없음·1~5 / 6~10 / 11~20 / 21~22)의 "레어/에픽/유니크/레전드리" 값. 레전드리 값이 둘인 옵션(보스 데미지 35·40, 방무 35·40)은 id 를 둘로 나눔(BossDmg/BossDmg2, DefIgnore/DefIgnore2, 같은 Stat). 피격 시 무시는 확률·무시량 조합마다 id(DmgIgnoreU20/U40/L20/L40)이고 문구 그대로, 값은 받는 피해 감소 기대값(1·2·2·4%). 재사용 대기시간 -1초/-2초(CdSec1/CdSec2, -2초는 장비 11단계 이상에서만 나옴)는 CdReduce 5%/10% 로 환산.
+- 표 `Data/GearPotTable.csv` 새 열: `Slot,OptId,Stat,Weight,MinG,MaxG,MinTier,B1,B2,B3,B4,Label`. B1~B4 = 장착 장비 단계 구간(없음·1~5 / 6~10 / 11~20 / 21~22)의 "레어/에픽/유니크/레전더리" 값. 레전더리 값이 둘인 옵션(보스 데미지 35·40, 방무 35·40)은 id 를 둘로 나눔(BossDmg/BossDmg2, DefIgnore/DefIgnore2, 같은 Stat). 피격 시 무시는 확률·무시량 조합마다 id(DmgIgnoreU20/U40/L20/L40)이고 문구 그대로, 값은 받는 피해 감소 기대값(1·2·2·4%). 재사용 대기시간 -1초/-2초(CdSec1/CdSec2, -2초는 장비 11단계 이상에서만 나옴)는 CdReduce 5%/10% 로 환산.
 - 원본 확인: `Item/Item/_root.xml` ItemOption.img 의 원작 문구(공격력·데미지·크리티컬 확률·보스 몬스터 데미지·피격 시 무시·HP 회복 효율·재사용 대기시간 -초·크리티컬 데미지·최대 HP·방어력)와 레벨별 값(예 레어 공격력% 1/2/3/4, 에픽 이상 % 6/9/13 등)이 설계 표와 맞음. "몬스터 방어율 무시"는 이 데이터에 잠재 문구가 없어 나무위키 문구를 씀.
 - 서버 `PlayerGear`: `PotBand`·`PotRow`·`LineValueT`·`LineLabelT`·`LineStat`·`PickOptionG`(등급·장비 단계 제한), `PotSum` = 능력치(Stat) 키 합 × `PotScale<Stat>`(GearConfig, 기본 1). `PotMul`·`EquipPotStep` 사용 중지(항상 1). 큐브 굴림은 장착 장비 단계를 넘겨 -2초 출현 조건을 본다.
-- 저장 전환 `ConvertPotLines`(불러올 때 1회 이상, 바뀐 줄이 있으면 저장): SkillDmg→데미지%, EliteDmg→보스 몬스터 데미지(유니크 이상), CdReduce→-1초(레전드리), LifestealPct→회복 효율(유니크 이상), 상의 DmgReduce→피격 시 무시(유니크·레전드리), 그 밖·등급 제한 위반은 같은 등급으로 다시 뽑음. 실측: 저장 16줄 전환 로그.
+- 저장 전환 `ConvertPotLines`(불러올 때 1회 이상, 바뀐 줄이 있으면 저장): SkillDmg→데미지%, EliteDmg→보스 몬스터 데미지(유니크 이상), CdReduce→-1초(레전더리), LifestealPct→회복 효율(유니크 이상), 상의 DmgReduce→피격 시 무시(유니크·레전더리), 그 밖·등급 제한 위반은 같은 등급으로 다시 뽑음. 실측: 저장 16줄 전환 로그.
 - 전투 `TowerRunManager`(판정 코드는 그대로, 합산만): 방어율 무시 = `DefFactor` 의 DefIgnore 에 잠재 합 더함, 회복 효율 = `HealPlayer`/`HealActor` 의 HealRecv 에 더함, 고정 HP·방어력 = 최대 HP·방어력 기준값에 더한 뒤 %. 나머지(공격력%·데미지(SkillDmg)·크리티컬·크뎀·보스(EliteDmg)·HP%·방어력%·공속·받는 피해·쿨감)는 기존 경로 그대로.
-- 등급 이름 GearGradeTable 4 = "레전드리". 잠재 화면 줄 앞 원작 등급 점(output/ui/pot_grade_icons), 줄 값은 구간 반영값, 합계는 능력치별.
-- 테스트(부위·줄 등급별 150~400회 `DebugPotSim`): 등급 제한 위반 0, 유니크 이상에서만 보스 데미지·피격 무시·회복 효율, 레전드리에서만 -초·크뎀, -2초는 장비 11단계 이상만. 구간 값 확인(무기 레전드리 공격력 0·3단계 6 / 6·10단계 9 / 11·20단계 12 / 21·22단계 13). 1층 전투: `gear run` 로그에 HpFlat·DefFlat 등 새 능력치 키 합계, 최대 HP 1595(고정 HP 245 포함)로 판이 깨지지 않아 PotScale 은 모두 1 유지.
+- 등급 이름 GearGradeTable 4 = "레전더리"(2026-12-12 통일). 잠재 화면 줄 앞 원작 등급 점(output/ui/pot_grade_icons), 줄 값은 구간 반영값, 합계는 능력치별.
+- 테스트(부위·줄 등급별 150~400회 `DebugPotSim`): 등급 제한 위반 0, 유니크 이상에서만 보스 데미지·피격 무시·회복 효율, 레전더리에서만 -초·크뎀, -2초는 장비 11단계 이상만. 구간 값 확인(무기 레전더리 공격력 0·3단계 6 / 6·10단계 9 / 11·20단계 12 / 21·22단계 13). 1층 전투: `gear run` 로그에 HpFlat·DefFlat 등 새 능력치 키 합계, 최대 HP 1595(고정 HP 245 포함)로 판이 깨지지 않아 PotScale 은 모두 1 유지.
 
