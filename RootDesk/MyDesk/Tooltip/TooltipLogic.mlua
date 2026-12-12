@@ -211,6 +211,90 @@ script TooltipLogic extends Logic
 		self:Layout(target, "TextTip", w, titleH, th)
 	end
 
+	-- ───────────────────────── 아이템·재화 설명 (2026-12-13) ─────────────────────────
+	-- 아이템 아이콘이 보이는 모든 화면이 같은 이름·설명을 쓰도록 한 곳에 모았다.
+	-- 종류 키(ShopTable Kind)·이름·아이콘 RUID 어느 것으로도 찾는다. 설명은 실제 코드 쓰임 기준.
+
+	@ExecSpace("ClientOnly")
+	method table ItemCatalog()
+		-- { 찾는 키 = { name, desc } } (처음 한 번 만든다).
+		if self._T.itemCat ~= nil then return self._T.itemCat end
+		local defs = {
+			{ { "elixir", "성장의 비약", "77c887f29c5841e7a24f2b7d9b95769f" }, "성장의 비약", "캐릭터 레벨업 재료 (1개 = 경험치 {exp})\n레벨업할 때 금색 메소도 함께 듭니다" },
+			{ { "abysscoin", "심연 코인", "bd24992603984e85b859086d12589197" }, "심연 코인", "심연 상점에서 장신구를 사거나\n심연 추가 입장에 씁니다" },
+			{ { "key", "탑의 열쇠", "b2a7cfc3e2a649d39a75dc31019a99d4" }, "탑의 열쇠", "유물 뽑기 1회에 1개 씁니다" },
+			{ { "petticket", "펫 뽑기권", "ba3ec0068bf34bba879ef0f01f3775a0" }, "펫 뽑기권", "펫 뽑기에 씁니다" },
+			{ { "feather", "축복 깃털", "여신의 깃털", "804a3c5f7abe4ad48f6e428e112da0a5" }, "여신의 깃털", "축복(미네르바의 은총) 옵션 5줄을\n새로 받을 때 씁니다" },
+			{ { "redcube", "레드 큐브", "009913f229524a09828296535165b2df" }, "레드 큐브", "장비 칸 잠재능력을 새로 굴려\n바로 적용합니다" },
+			{ { "blackcube", "블랙 큐브", "1edec01f822c422293f62729e7462a22" }, "블랙 큐브", "장비 칸 잠재능력을 새로 굴리고\n이전·새 결과 중 고릅니다" },
+			{ { "freecube", "미라클 큐브" }, "미라클 큐브", "장비 칸 잠재능력을 새로 굴려\n바로 적용합니다" },
+			{ { "meso", "금색 메소", "메소", "02a489cccff24a139a6c3582a5871f58" }, "금색 메소", "캐릭터 레벨업·스킬 강화·큐브에 씁니다" },
+			{ { "dia", "다이아", "81462aeb825b4660991cef05651271cf" }, "다이아", "일일 상점·에너지 충전·심연 추가 입장에 씁니다" },
+			{ { "red", "레드 다이아", "ec4e595c101e4782b8204d64403fb2d3" }, "레드 다이아", "다이아와 패키지를 살 때 씁니다" },
+			{ { "energy", "입장 에너지" }, "입장 에너지", "탑에 들어갈 때 5 × 배수만큼 듭니다\n10분마다 1씩 찹니다" },
+		}
+		local cat = {}
+		for _, d in ipairs(defs) do
+			local rec = { name = d[2], desc = d[3] }
+			for _, k in ipairs(d[1]) do cat[k] = rec end
+		end
+		self._T.itemCat = cat
+		return cat
+	end
+
+	@ExecSpace("ClientOnly")
+	method table ItemInfo(string key)
+		-- 키(종류·이름·아이콘 RUID)로 { name, desc } 찾기. 없으면 nil. 비약 경험치는 설정 값으로 채운다.
+		if key == nil or key == "" then return nil end
+		local rec = self:ItemCatalog()[key]
+		if rec == nil then return nil end
+		local desc = rec.desc
+		local a, b = string.find(desc, "{exp}", 1, true)
+		if a ~= nil then
+			local exp = 100
+			local p = _UserService.LocalPlayer
+			local roster = isvalid(p) and p:GetComponent("script.PlayerRoster") or nil
+			if roster ~= nil then
+				---@type PlayerRoster
+				local r = roster
+				exp = math.floor(r:Cfg("BookExpS", 100))
+			end
+			desc = string.sub(desc, 1, a - 1) .. tostring(exp) .. string.sub(desc, b + 1)
+		end
+		return { name = rec.name, desc = desc }
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ItemDesc(any keys)
+		-- 키 하나(문자열) 또는 여러 후보(표) 중 처음 찾은 설명. 없으면 "".
+		local list = keys
+		if type(keys) ~= "table" then list = { keys } end
+		for _, k in ipairs(list) do
+			local info = self:ItemInfo(tostring(k or ""))
+			if info ~= nil then return info.desc end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowItem(Entity target, any keys, string title, string line)
+		-- 아이템 툴팁: 타이틀(비면 표의 이름) + 본문(수량 등 line + 설명). 표에 없으면 line만.
+		local list = keys
+		if type(keys) ~= "table" then list = { keys } end
+		local info = nil
+		for _, k in ipairs(list) do
+			if info == nil then info = self:ItemInfo(tostring(k or "")) end
+		end
+		local t = title or ""
+		local body = line or ""
+		if info ~= nil then
+			if t == "" then t = info.name end
+			if body ~= "" then body = body .. "\n" .. info.desc else body = info.desc end
+		end
+		self:ShowText(target, t, body)
+		log("[VRF] Tooltip item title=" .. t .. " found=" .. tostring(info ~= nil))
+	end
+
 	@ExecSpace("ClientOnly")
 	method void ShowItems(Entity target, string title, table ruids)
 		-- 아이템 목록 툴팁: 제목 1줄 + 아이콘 칸 (한 줄 최대 ItemPerRow칸, 최대 12칸).

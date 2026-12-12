@@ -369,9 +369,6 @@ script TowerRunManager extends Component
 	property string ShopStatDefs = "AtkPct:4:723dcff9bf824f31b272c30f6ff476ad,Crit:2:254e97f1c7674dc5a927ee8cdf26cff4,HpPct:6:6efc330a0cfc4a7f988275404d3bf8b7"
 	-- 소비 아이템: Id:등급:효과:값:아이콘:이름
 	property string ShopItemDefs = "Red:1:Heal:20:234aca1a4ce946119b68e3717991e775:빨간 포션,Elixir:2:Heal:50:00000001b5003300db5f1e4304eb53c5:엘릭서,Pill:3:AtkBuff:25:55951b4ac1c04198a6a2c4a746c47e35:전사의 알약,Power:4:Heal:100:00000001b5003300816dd30a4311ab2d:파워 엘릭서,ManaE:2:Mana:50:00000001b50033008210bf83f45ebb0f:마나 엘릭서,Sharp:3:CritBuff:15:15abb3b6913a4facabf28cd7ac8e4f87:명사수의 물약,Sage:3:Ult:30:5141d590a4ce423897a7c36dd0fa1879:현자의 물약,Cure:2:Cleanse:0:37ba20c9cd1b4597b8f7d5dce7c786b6:만병통치약"
-	-- 이번 판 장비 뽑기 경험치 합계 (주문서 하급·중급·상급 × GearConfig ScrollToGachaExp1~3, 배수 포함). 결과창 표시용, 실제 지급은 PlayerGear.AddScrolls
-	@Sync
-	property integer RunScrollExp = 0
 	property number AutoCardFallback = 4.0
 	-- 머쉬맘 소환물 (MonsterTable id, 주황버섯)
 	property string BossSummonMonsterId = "8"
@@ -400,9 +397,9 @@ script TowerRunManager extends Component
 	property number ShopSellRate = 0.5
 	-- 판 안 메소 장비 강화 사용 안 함
 	property boolean InRunEnhanceDisabled = true
-	-- 전투 스테이지 완료 보상 (설계 문서 2-14): 처치 메소 배수 / 여신의 깃털 / 주문서 / 스킬북 (최소~최대)
-	property string StageRewardNormal = "meso:3,feather:0-1,scroll:0-0"
-	property string StageRewardElite = "meso:8,feather:2-3,scroll:1-1"
+	-- 전투 스테이지 완료 보상 (설계 문서 2-14): 처치 메소 배수 / 여신의 깃털 (최소~최대). 주문서는 2026-12-13 게임에서 삭제
+	property string StageRewardNormal = "meso:3,feather:0-1"
+	property string StageRewardElite = "meso:8,feather:2-3"
 	-- 금색 메소(아웃게임 재화): 전투 스테이지 클리어마다 (기본 + 층 × 증가) × 배율(정예·보스). RunConfig로 덮어씀
 	property number GoldMesoStageBase = 20
 	property number GoldMesoPerFloor = 5
@@ -438,13 +435,6 @@ script TowerRunManager extends Component
 	-- 정예·보스 처치 깃털 (2026-12-08 1년 설계: 2~4 → 0~1)
 	property integer BossFeatherMin = 0
 	property integer BossFeatherMax = 1
-	-- 슬롯 강화 주문서 드랍 (RunConfig / ScrollDropTable)
-	property number ScrollChance = 4
-	property number ScrollChancePerFloor = 0.04
-	property number ScrollChancePerStage = 0.1
-	property integer ScrollBossMin = 2
-	property integer ScrollBossMax = 3
-	property number ScrollStageShift = 0.2
 	-- 슬롯 강화 단계당 장비 수치 증가 비율
 	property number SlotStatStep = 0.1
 	-- 스킬북: 층 보스 처치 시 (기본 + 층 × 증가)개
@@ -652,8 +642,6 @@ script TowerRunManager extends Component
 	-- 이번 판에 얻은 여신의 깃털 (결과 팝업 표시용)
 	@Sync
 	property integer RunFeathers = 0
-	@Sync
-	property integer RunScrolls = 0
 	-- 5-D: 이번 판에 얻은 레드 큐브 / 미라클 큐브 (결과 팝업 표시용)
 	@Sync
 	property integer RunCubes = 0
@@ -1913,12 +1901,6 @@ script TowerRunManager extends Component
 		self.StageFreeChance = n("StageFreeChance", self.StageFreeChance)
 		self.BossFeatherMin = i("BossFeatherMin", self.BossFeatherMin)
 		self.BossFeatherMax = i("BossFeatherMax", self.BossFeatherMax)
-		self.ScrollChance = n("ScrollChance", self.ScrollChance)
-		self.ScrollChancePerFloor = n("ScrollChancePerFloor", self.ScrollChancePerFloor)
-		self.ScrollChancePerStage = n("ScrollChancePerStage", self.ScrollChancePerStage)
-		self.ScrollBossMin = i("ScrollBossMin", self.ScrollBossMin)
-		self.ScrollBossMax = i("ScrollBossMax", self.ScrollBossMax)
-		self.ScrollStageShift = n("ScrollStageShift", self.ScrollStageShift)
 		self.SlotStatStep = n("SlotStatStep", self.SlotStatStep)
 		self.BookRerollStart = i("BookRerollStart", self.BookRerollStart)
 		self.BookRerollStep = i("BookRerollStep", self.BookRerollStep)
@@ -2202,7 +2184,6 @@ script TowerRunManager extends Component
 		for _, slot in ipairs(self._T.slots) do self._T.equip[slot] = {} end
 		-- 부위 해금 조건 (최고 기록 층)
 		self._T.unlockFloor = {}
-		self:LoadScrollDrop()
 		self._T.costMul = {}
 		local slotDs = _DataService:GetTable(self.EquipSlotTableName)
 		if slotDs ~= nil then
@@ -4478,8 +4459,6 @@ script TowerRunManager extends Component
 		self.EntryHold = false
 		self.RunFeathers = 0
 		self.RunKeys = 0
-		self.RunScrolls = 0
-		self.RunScrollExp = 0
 		self.RunCubes = 0
 		self.RunFreeCubes = 0
 		self.RunChaos = 0
@@ -6387,7 +6366,6 @@ script TowerRunManager extends Component
 		self:MissionKill(e)
 		self:GiveKillReward()
 		self:DropFeathers(qElite)
-		self:DropScrolls(qElite)
 		self:DropGear(self._T.bossOf ~= nil and self._T.bossOf[e] == true, qElite)
 		if qElite and not (self._T.bossOf ~= nil and self._T.bossOf[e] == true) then self:DropCubes("elite") end
 		self.MonsterElite = elite
@@ -6956,7 +6934,6 @@ script TowerRunManager extends Component
 		self:MissionKill(monster)
 		self:GiveKillReward()
 		self:DropFeathers(bossKilled)
-		self:DropScrolls(bossKilled)
 		self:DropGear(self.MonsterBoss, self.MonsterElite)
 		if bossKilled and not self.MonsterBoss then self:DropCubes("elite") end
 		if bossKilled then
@@ -7139,41 +7116,6 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method void LoadScrollDrop()
-		-- 주문서 단계 비율표 (층 오름차순).
-		self._T.scrollDrop = {}
-		local ds = _DataService:GetTable("ScrollDropTable")
-		if ds == nil then return end
-		for i = 1, ds:GetRowCount() do
-			table.insert(self._T.scrollDrop, { floor = tonumber(ds:GetCell(i, "Floor")) or 1, rates = { tonumber(ds:GetCell(i, "Tier1")) or 0, tonumber(ds:GetCell(i, "Tier2")) or 0, tonumber(ds:GetCell(i, "Tier3")) or 0 } })
-		end
-	end
-
-	@ExecSpace("ServerOnly")
-	method table ScrollRates()
-		-- 지금 층·스테이지의 주문서 단계 비율 {1단계, 2단계, 3단계}: 층 구간 사이는 직선 보간, 스테이지마다 1단계 비율을 2·3단계로 옮긴다.
-		local list = self._T.scrollDrop
-		local rates = { 100, 0, 0 }
-		for i, row in ipairs(list) do
-			local nextRow = list[i + 1]
-			if nextRow == nil or self.Floor < nextRow.floor then
-				local k = 0
-				if nextRow ~= nil then k = math.max(0, (self.Floor - row.floor) / (nextRow.floor - row.floor)) end
-				for t = 1, 3 do
-					rates[t] = row.rates[t]
-					if nextRow ~= nil then rates[t] = row.rates[t] + (nextRow.rates[t] - row.rates[t]) * k end
-				end
-				break
-			end
-		end
-		local shift = math.min(rates[1], self.ScrollStageShift * (self.Stage - 1))
-		rates[1] = rates[1] - shift
-		rates[2] = rates[2] + shift / 2
-		rates[3] = rates[3] + shift / 2
-		return rates
-	end
-
-	@ExecSpace("ServerOnly")
 	method void DropCubes(string why)
 		-- 5-D 큐브 드랍(수치는 GearConfig): boss = 레드 BossCubeRed + 미라클 BossCubeFree, elite = EliteCubeRedChance% 레드 1, stage = StageFreeChance%(RunConfig) 미라클 1. 저장은 판 끝 gear:Flush. 디버그 판은 지급 안 함.
 		local gear = self:GetGear()
@@ -7271,42 +7213,6 @@ script TowerRunManager extends Component
 			self._T.slotInfo = self._T.gearRun.party.slots or {}
 			self._T.slotBonus = self._T.gearRun.party.bonus or {}
 			self:RecalcStats()
-		end
-	end
-
-	@ExecSpace("ServerOnly")
-	method void DropScrolls(boolean boss)
-		-- 2026-12-08 장비 뽑기 폐지로 주문서 드롭 중지 (AddScrolls가 폐지된 뽑기 경험치로만 바뀌어 쓸모가 없음). 아래는 되살릴 때를 위해 남겨 둔다.
-		if true then return end
-		-- 슬롯 강화 주문서: 보스는 ScrollBossMin~Max장 확정, 일반 몬스터는 층·스테이지가 오를수록 조금씩 높아지는 확률로 1장. 부위는 무작위. 슬롯 해금 전에는 없음.
-		if not self:ContentOpen("Slot") then return end
-		local n = 0
-		if boss then
-			n = _UtilLogic:RandomIntegerRange(self.ScrollBossMin, self.ScrollBossMax)
-		else
-			local chance = self.ScrollChance + self.ScrollChancePerFloor * (self.Floor - 1) + self.ScrollChancePerStage * (self.Stage - 1)
-			if _UtilLogic:RandomDouble() * 100 < chance then n = 1 end
-		end
-		if n <= 0 then return end
-		-- 보상 배수(3·5배 입장): 장비 뽑기 경험치(주문서)도 배수만큼
-		n = n * self:RewardMulNow()
-		-- 메소 재화 개편: 주문서는 부위 무관 공용 등급(하급·중급·상급)으로 PlayerGear에 넣는다 (등급 비율은 ScrollDropTable)
-		local gear = self:GetGear()
-		if gear == nil then return end
-		local rates = self:ScrollRates()
-		for i = 1, n do
-			local slot = "Any"
-			local tier = 3
-			local r = _UtilLogic:RandomDouble() * 100
-			if r < rates[1] then
-				tier = 1
-			elseif r < rates[1] + rates[2] then
-				tier = 2
-			end
-			if not self._T.debugRun then gear:AddScrolls(slot, tier, 1) end
-			self.RunScrolls = self.RunScrolls + 1
-			self.RunScrollExp = self.RunScrollExp + math.floor(gear:Cfg("ScrollToGachaExp" .. tostring(tier), tier))
-			log("[VRF] scroll drop " .. slot .. " tier=" .. tostring(tier) .. " floor=" .. tostring(self.Floor) .. " stage=" .. tostring(self.Stage) .. " run=" .. tostring(self.RunScrolls))
 		end
 	end
 
@@ -7652,9 +7558,6 @@ script TowerRunManager extends Component
 			self.RunFeathers = self.RunFeathers + feather
 			table.insert(got, "깃털 +" .. tostring(feather))
 		end
-		local scroll = range("scroll")
-		for _ = 1, scroll do self:DropScrolls(true) end
-		if scroll > 0 then table.insert(got, "주문서") end
 		if #got > 0 then self:SetEnhanceMsg("스테이지 보상: " .. table.concat(got, " · ")) end
 		log("[VRF] stage reward " .. self.StageKind .. " " .. table.concat(got, ","))
 	end
@@ -10597,11 +10500,8 @@ script TowerRunManager extends Component
 		local function n(i) return math.floor(tonumber(v[i] or "0") or 0) end
 		self.RunGoldMeso = n(3)
 		self.RunCubes = n(7)
-		self.RunScrolls = n(8) + n(9) + n(10)
-		-- 장비 뽑기 경험치 = 하급·중급·상급 장 수 × ScrollToGachaExp1~3
+		-- 결과 문자열 8~10번 칸(옛 주문서)은 형식 유지용으로 늘 0 (2026-12-13 주문서 삭제)
 		local gearCfg = self:GetGear()
-		local function rx(t) return gearCfg ~= nil and math.floor(gearCfg:Cfg("ScrollToGachaExp" .. tostring(t), t)) or t end
-		self.RunScrollExp = n(8) * rx(1) + n(9) * rx(2) + n(10) * rx(3)
 		self.RunDiamonds = n(11)
 		-- 2026-12-06: 보스 클리어 보상 혼돈의 주문서 1장 (정산 성공 + 디버그 판 아님)
 		if gearCfg ~= nil and res ~= "" and self._T.debugRun ~= true then

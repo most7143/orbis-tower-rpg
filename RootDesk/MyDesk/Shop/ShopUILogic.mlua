@@ -291,7 +291,9 @@ script ShopUILogic extends Logic
 		local t = _DataService:GetTable("RelicTable")
 		if t ~= nil then
 			for i = 1, t:GetRowCount() do
-				if t:GetCell(i, "Id") == id then return { name = t:GetCell(i, "Name") or id, icon = t:GetCell(i, "IconRUID") or "" } end
+				if t:GetCell(i, "Id") == id then
+					return { name = t:GetCell(i, "Name") or id, icon = t:GetCell(i, "IconRUID") or "", base = tonumber(t:GetCell(i, "Base")) or 0, label = t:GetCell(i, "Label") or "" }
+				end
 			end
 		end
 		return { name = id, icon = "" }
@@ -599,7 +601,9 @@ script ShopUILogic extends Logic
 		if not isvalid(card) or row == nil then return end
 		local icon = row.icon
 		if row.kind == "relic" then icon = self:RelicInfo(arg).icon end
-		_IconLogic:Set(self:Child(card, "Box/Icon"), icon)
+		-- 유물 아이콘은 아바타 아이템이라 썸네일로 넣는다 (2026-12-13, 유물 화면과 같은 방식)
+		if row.kind == "relic" then _IconLogic:SetThumb(self:Child(card, "Box/Icon"), icon)
+		else _IconLogic:Set(self:Child(card, "Box/Icon"), icon) end
 		local qty = ""
 		if row.kind == "relic" then qty = ""
 		else qty = tostring(math.floor(row.amount)) end
@@ -937,8 +941,33 @@ script ShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string RelicTipBody(string relicId)
+		-- 유물 칸 툴팁 본문: 효과(보유 레벨 기준, 없으면 Lv1) + 중복 규칙.
+		local info = self:RelicInfo(relicId)
+		local lv = 0
+		local p = _UserService.LocalPlayer
+		local eng = isvalid(p) and p:GetComponent("script.PlayerEngrave") or nil
+		if eng ~= nil then
+			---@type PlayerEngrave
+			local pe = eng
+			local st = _RelicUILogic:ParseState(pe.RelicData)[relicId]
+			if st ~= nil then lv = st.lv end
+		end
+		local r = { base = info.base or 0, label = info.label or "" }
+		local lines = {}
+		if lv > 0 then
+			table.insert(lines, "보유 Lv." .. tostring(lv) .. " · " .. _RelicUILogic:EffectText(r, lv))
+			table.insert(lines, "사면 강화 재료 +1")
+		else
+			table.insert(lines, "새 유물 · " .. _RelicUILogic:EffectText(r, 1))
+			table.insert(lines, "이미 있으면 강화 재료 +1")
+		end
+		return table.concat(lines, "\n")
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ShowTip(Entity card, string kind, any key)
-		-- 아이콘 칸을 누르면 이름·수량 툴팁.
+		-- 아이콘 칸을 누르면 이름 · 수량 · 쓰임 설명 툴팁 (설명은 공용 _TooltipLogic 표, 2026-12-13).
 		local roster = self:Roster()
 		if roster == nil or not isvalid(card) then return end
 		local row = nil
@@ -950,12 +979,14 @@ script ShopUILogic extends Logic
 			row = roster:ShopRow(key)
 		end
 		if row == nil then return end
-		local name = row.name
-		if row.kind == "relic" then name = self:RelicInfo(arg).name end
-		local body = "×" .. self:Comma(row.amount)
-		if row.kind == "relic" then body = "유물 1개 (이미 있으면 강화 재료 +1)" end
 		local box = self:Child(card, "Box")
-		_TooltipLogic:ShowText(box, name, body)
+		if row.kind == "relic" then
+			_TooltipLogic:ShowText(box, "<color=#1F5FA8>유물</color> " .. self:RelicInfo(arg).name, self:RelicTipBody(arg))
+		elseif kind == "daily" or row.kind == "meso" or row.kind == "dia" or row.kind == "red" then
+			_TooltipLogic:ShowItem(box, { row.kind, row.name }, row.name, "×" .. self:Comma(row.amount))
+		else
+			_TooltipLogic:ShowText(box, row.name, "×" .. self:Comma(row.amount))
+		end
 		_TooltipLogic:Register(box, function() self:ShowTip(card, kind, key) end)
 	end
 end
