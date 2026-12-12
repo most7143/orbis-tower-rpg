@@ -2,8 +2,19 @@
 script AccGachaUILogic extends Logic
 
 	property string RootPath = "/ui/CharGachaUI/Root/Acc"
-	-- 빈 장착 칸: 옛 장비창(UIWindow2 Equip backgrnd3) RING·PENDANT·EAR ACC 표기 칸 2배 (2026-12-06 밤샘, SSD 수정한리소스 slot_label)
-	property string SlotLabelRUIDs = "Ring=4108caccdc3c4eb08c08add3182154eb,Pendant=bbfaa9f561594002824bd9486f491e85,Earring=1054b2e393ee4741bb709440ac58f30f"
+
+	-- 2026-12-12 개편: 왼쪽 = 누리 말풍선(상점·패키지와 같은 틀). 장착 칸·보유 목록은 캐릭터 → 장신구 탭에서만 다룬다(Info 는 꺼 둠).
+	-- 오른쪽 위 = 확률 칩 4개(등급 테두리 + %) + 천장 게이지, 가운데 = 뽑기 전 진열 3칸(레전더리 테두리) / 뽑은 뒤 결과 10칸.
+	-- 누리 소개 대사 (말풍선을 누르면 다음). {pity} = 천장 횟수
+	property string NpcLines = "반지, 펜던트, 귀고리 중 하나가 나와요!|{pity}번째 뽑기는 <color=#F5A623>유니크</color> 이상이 확정이에요.|같은 장신구라도 옵션이 달라서 다시 나와도 쓸모 있어요."
+
+	-- 2026-12-12: 결과·진열 칸 = 캐릭터 장신구 착용 칸과 같은 모양 — 밝은 칸(growth_neutral panel_light, 9분할) + 등급 색 테두리.
+	--   테두리 = 6px 흰 테두리(growth_neutral/outline_white_thick, 9분할 16)에 PlayerGear.AccGradeColor 를 입힌다(모든 등급). 카드 뒷면·등급 배경은 쓰지 않는다.
+	property string SlotBoxRUID = "951c44d6b73c4d46929c47a479cfb4aa"
+	property string SlotFrameRUID = "00000001b50033004ae2b460e6e8818e"
+
+	-- 2026-12-12: 확률 칩 등급 동그라미 (흰 원에 등급 색을 입힌다, output/ui/acc_grade_dot/circle_white_48.png)
+	property string DotRUID = "00000001b5003300c6e5c57d6558197f"
 
 	property number RevealStart = 0.3
 
@@ -25,18 +36,15 @@ script AccGachaUILogic extends Logic
 		self._T.queue = {}
 		self._T.items = {}
 		self._T.list = {}
-		for _, s in ipairs({ "Ring", "Pendant", "Earring" }) do
-			local ss = s
-			self:Bind(self:E("/Info/Slot_" .. s), function() self:SelectSlot(ss) end)
-		end
+		self._T.line = 1
 		for i = 1, 10 do
 			local index = i
-			self:Bind(self:E("/Info/Own" .. tostring(i)), function() self:ClickOwn(index) end)
 			self:Bind(self:E("/Result/Cell" .. tostring(i)), function() self:ShowResultTip(index) end)
 		end
 		self:Bind(self:E("/Result/BtnOne"), function() self:Draw(1) end)
 		self:Bind(self:E("/Result/BtnTen"), function() self:Draw(10) end)
-		self:Bind(self:E("/Info/BtnRates"), function() self:ShowRates() end)
+		self:Bind(self:E("/Result/Top/Hit"), function() self:ShowRates() end)
+		self:Bind(self:E("/Npc/Talk"), function() self:NextLine() end)
 		self:Bind(self:E("/Result/SkipHit"), function() self:Skip() end)
 		log("[VRF] AccGachaUILogic begin panel=" .. tostring(isvalid(self:E(""))))
 	end
@@ -150,6 +158,35 @@ script AccGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SlotLook(Entity cell, integer grade)
+		-- 칸을 착용 칸 모양으로: 밝은 칸 + 등급 색 굵은 테두리(grade <= 0 이면 테두리 없음 = 빈 칸). 뒷면·등급 배경·물음표·고리는 끈다.
+		if not isvalid(cell) then return end
+		local sr = cell.SpriteGUIRendererComponent
+		if sr ~= nil then
+			if sr.ImageRUID ~= DataRef(self.SlotBoxRUID) then sr.ImageRUID = DataRef(self.SlotBoxRUID) end
+			sr.Type = ImageType.Sliced
+			sr.Color = Color(0.97, 0.97, 0.98, 1)
+		end
+		for _, n in ipairs({ "Back", "GBg", "Q", "Ring" }) do
+			local ch = cell:GetChildByName(n)
+			if isvalid(ch) and ch.Enable then ch:SetEnable(false) end
+		end
+		local g = cell:GetChildByName("Grade")
+		if isvalid(g) then
+			local show = grade > 0
+			if g.Enable ~= show then g:SetEnable(show) end
+			if show then
+				local gr = g.SpriteGUIRendererComponent
+				if gr.ImageRUID ~= DataRef(self.SlotFrameRUID) then gr.ImageRUID = DataRef(self.SlotFrameRUID) end
+				gr.Type = ImageType.Sliced
+				g.UITransformComponent.RectSize = Vector2(170, 170)
+				local gear = self:Gear()
+				gr.Color = gear ~= nil and gear:AccGradeColor(grade) or Color(0.62, 0.62, 0.62, 1)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method string EffectLines(any d, any it)
 		-- 툴팁 본문: 아이템이 있으면 옵션 줄(첫 줄 = 대표 효과, 나머지 = 무작위 옵션, PlayerGear.AccOptLabel), 없으면 종류 기본값.
 		if d == nil then return "" end
@@ -163,16 +200,6 @@ script AccGachaUILogic extends Logic
 			if i == 1 then table.insert(lines, t) else table.insert(lines, "<color=#9BF07A>+ " .. t .. "</color>") end
 		end
 		return table.concat(lines, "\n")
-	end
-
-	@ExecSpace("ClientOnly")
-	method string LeaderJob()
-		-- 2026-12-06: 이 탭의 장착 3칸은 파티 1번 직업(PlayerEngrave.MainJob) 기준으로 보여 주고 낀다.
-		local player = _UserService.LocalPlayer
-		if not isvalid(player) then return "" end
-		local eng = player:GetComponent("script.PlayerEngrave")
-		if eng == nil then return "" end
-		return eng.MainJob or ""
 	end
 
 	@ExecSpace("ClientOnly")
@@ -219,14 +246,50 @@ script AccGachaUILogic extends Logic
 		end
 		local gear = self:Gear()
 		if gear ~= nil then self._T.lastSeq = gear.GearSeq end
-		if next(self._T.items) == nil then self:ClearCells() end
+		-- 복제한 누리의 그리기 순서를 맞춘다(패키지 탭과 같은 이유: 하늘이 누리를 덮지 않게)
+		local npc = self:E("/Npc")
+		if isvalid(npc) then
+			for i, n in ipairs({ "Sky", "Ground", "Char", "Name", "Talk" }) do
+				local c = npc:GetChildByName(n)
+				if isvalid(c) and _UILogic:GetSiblingIndex(c.UITransformComponent) ~= i then _UILogic:SetSiblingIndex(c.UITransformComponent, i) end
+			end
+		end
+		self._T.chips = false
+		if next(self._T.items) == nil then self:ClearCells(false) end
+		self:SayIntro()
 		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
-	method void SelectSlot(string slot)
-		self._T.slot = slot
-		self:Refresh()
+	method void Say(string s)
+		-- 누리 말풍선 글자 (줄바꿈·높이 맞춤은 상점과 같은 함수).
+		local textE = self:E("/Npc/Talk/Text")
+		if not isvalid(textE) then return end
+		local wrapped = _ShopUILogic:WrapText(textE, s)
+		textE.TextGUIRendererComponent.Text = wrapped
+		_ShopUILogic:FitBubble(self.RootPath, textE, wrapped)
+		local pageE = self:E("/Npc/Talk/Page")
+		if isvalid(pageE) and pageE.Enable then pageE:SetEnable(false) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SayIntro()
+		-- 지금 순서의 소개 대사.
+		local lines = {}
+		for part in string.gmatch(self.NpcLines, "[^|]+") do table.insert(lines, part) end
+		if #lines == 0 then return end
+		if self._T.line < 1 or self._T.line > #lines then self._T.line = 1 end
+		local pityMax = 10
+		local gear = self:Gear()
+		if gear ~= nil then pityMax = math.max(1, math.floor(gear:Cfg("AccPityMax", 10))) end
+		self:Say((string.gsub(lines[self._T.line], "{pity}", tostring(pityMax))))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void NextLine()
+		-- 말풍선 누르기 = 다음 소개 대사.
+		self._T.line = self._T.line + 1
+		self:SayIntro()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -236,62 +299,17 @@ script AccGachaUILogic extends Logic
 		local roster = self:Roster()
 		if gear == nil or roster == nil then return end
 		gear:EnsureAcc()
-		local owned = self:BestById(gear)
-		local eq = gear:ParseAccEquip(gear.AccEquip)[self:LeaderJob()] or {}
-		local byUid = {}
-		for _, it in ipairs(gear:ParseAccItems(gear.AccData)) do byUid[it.uid] = it end
-		-- 천장
+		if not self._T.chips then self:FillChips(gear) end
+		-- 천장: 게이지 + n/10
 		local pityMax = math.max(1, math.floor(gear:Cfg("AccPityMax", 10)))
 		local pity = gear.AccPity
-		local fill = self:E("/Info/Pity/Fill")
-		if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(1, 480 * math.min(1, pity / pityMax)), fill.UITransformComponent.RectSize.y) end
-		-- 장착 3칸
-		for _, s in ipairs({ "Ring", "Pendant", "Earring" }) do
-			local base = "/Info/Slot_" .. s
-			local it = byUid[eq[s] or 0]
-			local d = nil
-			if it ~= nil then d = gear:AccDef(it.id) end
-			if d ~= nil and it ~= nil then
-				local ie = self:E(base .. "/Icon")
-				if isvalid(ie) then ie.UITransformComponent.RectSize = Vector2(84, 84) end
-				self:SetIcon(ie, d, 1)
-				self:SetGrade(self:E(base .. "/Grade"), it.grade)
-			else
-				local icon = self:E(base .. "/Icon")
-				local lab = string.match(self.SlotLabelRUIDs, s .. "=(%w+)")
-				if isvalid(icon) then
-					if lab ~= nil then
-						-- 빈 칸 표기: 글자만 남긴 그림(원본 3배 96×18, 귀고리 두 줄 96×36) — 칸 속 작은 칸처럼 겹쳐 보이지 않게
-						icon.UITransformComponent.RectSize = s == "Earring" and Vector2(96, 36) or Vector2(96, 18)
-						_IconLogic:Set(icon, lab)
-						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
-						icon:SetEnable(true)
-					else icon:SetEnable(false) end
-				end
-				self:SetGrade(self:E(base .. "/Grade"), 0)
-			end
-			local sel = self:E(base .. "/Sel")
-			if isvalid(sel) then sel:SetEnable(s == self._T.slot) end
+		local bar = self:E("/Result/Top/Pity")
+		local fill = self:E("/Result/Top/Pity/Fill")
+		if isvalid(bar) and isvalid(fill) then
+			local w = bar.UITransformComponent.RectSize.x
+			fill.UITransformComponent.RectSize = Vector2(math.max(1, w * math.min(1, pity / pityMax)), fill.UITransformComponent.RectSize.y)
 		end
-		-- 선택 부위 10종
-		self._T.list = gear:AccListOf(self._T.slot)
-		for i = 1, 10 do
-			local c = self:E("/Info/Own" .. tostring(i))
-			local d = self._T.list[i]
-			if isvalid(c) then
-				c:SetEnable(d ~= nil)
-				if d ~= nil then
-					local it = owned[d.id]
-					self:SetIcon(c:GetChildByName("Icon"), d, it ~= nil and 1 or 0.3)
-					local g = 0
-					if it ~= nil then g = it.grade end
-					self:SetGrade(c:GetChildByName("Grade"), g)
-					local on = c:GetChildByName("On")
-					local cur = byUid[eq[self._T.slot] or 0]
-					if isvalid(on) then on:SetEnable(cur ~= nil and cur.id == d.id) end
-				end
-			end
-		end
+		self:SetText("/Result/Top/PityNum", tostring(pity) .. "/" .. tostring(pityMax))
 		-- 버튼
 		local c1 = math.floor(gear:Cfg("AccPull1Cost", 300))
 		local c10 = math.floor(gear:Cfg("AccPull10Cost", 2700))
@@ -303,39 +321,106 @@ script AccGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void ClickOwn(integer i)
-		-- 가진 장신구: 장착(이미 낀 것이면 툴팁만). 없는 것: 툴팁.
-		local gear = self:Gear()
-		local d = self._T.list[i]
-		if gear == nil or d == nil then return end
-		local owned = self:BestById(gear)
-		local it = owned[d.id]
-		local cell = self:E("/Info/Own" .. tostring(i))
-		if it == nil then
-			_TooltipLogic:ShowText(cell, d.name, self:EffectLines(d, nil) .. "\n<color=#9E9E9E>미보유</color>")
-			return
+	method void FillChips(Component gear)
+		-- 확률 칩 4개(등급 오름차순, 확률 0 등급은 뺀다): 등급 색 동그라미 + %. 천장 칸 = 유니크 테두리.
+		self._T.chips = true
+		local list = {}
+		local sum = 0
+		for _, g in ipairs(gear:AccGradeList()) do
+			if g.chance > 0 then
+				table.insert(list, g)
+				sum = sum + g.chance
+			end
 		end
-		local job = self:LeaderJob()
-		local eq = gear:ParseAccEquip(gear.AccEquip)[job] or {}
-		_TooltipLogic:ShowText(cell, "<color=" .. self:Hex(it.grade) .. ">" .. d.name .. "</color>", self:EffectLines(d, it))
-		if job ~= "" and eq[d.slot] ~= it.uid then
-			gear:RequestAccEquip(job, d.slot, it.uid)
-			log("[VRF] acc ui equip " .. job .. "." .. d.slot .. "=" .. tostring(it.uid))
+		for i = 1, 4 do
+			local chip = self:E("/Result/Top/G" .. tostring(i))
+			local g = list[i]
+			if isvalid(chip) then
+				chip:SetEnable(g ~= nil)
+				if g ~= nil then
+					-- 2026-12-12: 등급 색 동그라미만 (흰 동그라미 그림에 등급 색, 반지 그림·테두리 없음)
+					local fr = self:E("/Result/Top/G" .. tostring(i) .. "/Frame")
+					if isvalid(fr) then
+						_IconLogic:Set(fr, self.DotRUID)
+						fr.UITransformComponent.RectSize = Vector2(26, 26)
+						local h = g.color or "FFFFFF"
+						local function ch(k) return (tonumber(string.sub(h, k, k + 1), 16) or 255) / 255 end
+						fr.SpriteGUIRendererComponent.Color = Color(ch(1), ch(3), ch(5), 1)
+					end
+					local ic = self:E("/Result/Top/G" .. tostring(i) .. "/Frame/Icon")
+					if isvalid(ic) and ic.Enable then ic:SetEnable(false) end
+					local pct = math.floor(g.chance * 1000 / math.max(1, sum) + 0.5) / 10
+					local ps = tostring(pct)
+					if pct == math.floor(pct) then ps = tostring(math.floor(pct)) end
+					self:SetText("/Result/Top/G" .. tostring(i) .. "/Pct", "<color=#" .. g.color .. ">" .. ps .. "%</color>")
+				end
+			end
+		end
+		local pi = self:E("/Result/Top/PityIcon")
+		if isvalid(pi) then
+			local pr = pi.SpriteGUIRendererComponent
+			if pr.ImageRUID ~= DataRef(self.SlotFrameRUID) then pr.ImageRUID = DataRef(self.SlotFrameRUID) end
+			pr.Type = ImageType.Sliced
+			pr.Color = gear:AccGradeColor(4)
+		end
+		self:SetIcon(self:E("/Result/Top/PityIcon/Icon"), gear:AccListOf("Pendant")[1], 1)
+		log("[VRF] acc gacha chips n=" .. tostring(#list))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillShow()
+		-- 뽑기 전 진열 3칸: 반지·펜던트·귀고리 대표(목록 마지막) + 레전더리 배경·테두리·둘레 빛.
+		local gear = self:Gear()
+		if gear == nil then return end
+		gear:EnsureAcc()
+		for i, slot in ipairs({ "Ring", "Pendant", "Earring" }) do
+			local c = self:E("/Result/Show/S" .. tostring(i))
+			local l = gear:AccListOf(slot)
+			local d = l[#l]
+			if isvalid(c) and d ~= nil then
+				local ic = c:GetChildByName("Icon")
+				self:SetIcon(ic, d, 1)
+				_CharGachaUILogic:GxReveal(c, 5, true)
+				self:SlotLook(c, 5)
+				-- 복제한 칸은 Maker가 옛 그리기 순서를 들고 있어 배경이 그림을 덮는다 → 그림을 맨 위로
+				if isvalid(ic) then _UILogic:SetSiblingIndex(ic.UITransformComponent, math.floor(c.Children.Count) - 1) end
+				log("[VRF] acc show " .. slot .. " icon=" .. tostring(isvalid(ic) and ic.Enable))
+				_CharGachaUILogic:GxBadge(c, "", "", "")
+			end
 		end
 	end
 
 	@ExecSpace("ClientOnly")
-	method void ClearCells()
-		-- 0 대기: 결과 칸 10개를 원본 카드 뒷면으로.
+	method void ClearCells(boolean backs)
+		-- backs = true: 이번 뽑기 수(_T.drawN)만큼 결과 칸을 원본 카드 뒷면으로 켜고 진열을 끈다(뽑기 시작).
+		--   1회 = 가운데 한 칸만(2026-12-12), 10회 = 5×2 격자.
+		-- backs = false: 결과 칸을 숨기고 진열 3칸을 보인다(뽑기 전 대기).
 		self._T.items = {}
-		for i = 1, 10 do _CharGachaUILogic:GxBack(self:E("/Result/Cell" .. tostring(i))) end
+		local n = self._T.drawN or 10
+		for i = 1, 10 do
+			local c = self:E("/Result/Cell" .. tostring(i))
+			if isvalid(c) then
+				local on = backs and i <= n
+				if on then
+					_CharGachaUILogic:GxBack(c)
+					self:SlotLook(c, 0)
+					local pos = Vector2(-480 + ((i - 1) % 5) * 240, i <= 5 and 170 or -90)
+					if n == 1 then pos = Vector2(0, 40) end
+					c.UITransformComponent.anchoredPosition = pos
+				end
+				if c.Enable ~= on then c:SetEnable(on) end
+			end
+		end
+		local show = self:E("/Result/Show")
+		if isvalid(show) and show.Enable == backs then show:SetEnable(not backs) end
+		if not backs then self:FillShow() end
 	end
 
 	@ExecSpace("ClientOnly")
 	method table Cells()
 		-- 결과 칸 목록 (시작 연출용).
 		local list = {}
-		for i = 1, 10 do table.insert(list, self:E("/Result/Cell" .. tostring(i))) end
+		for i = 1, math.min(10, self._T.drawN or 10) do table.insert(list, self:E("/Result/Cell" .. tostring(i))) end
 		return list
 	end
 
@@ -344,7 +429,8 @@ script AccGachaUILogic extends Logic
 		local gear = self:Gear()
 		if gear == nil or self:Busy() then return end
 		self._T.busy = self.BusyTimeout
-		self:ClearCells()
+		self._T.drawN = n
+		self:ClearCells(true)
 		local btn = "/Result/BtnOne"
 		if n == 10 then btn = "/Result/BtnTen" end
 		self._T.btn = self:E(btn)
@@ -364,6 +450,7 @@ script AccGachaUILogic extends Logic
 			local t = "뽑을 수 없습니다"
 			if code == "err_dia" then t = "다이아 부족" elseif code == "err_lobby" then t = "로비에서만 가능" elseif code == "err_full" then t = "보유 칸 가득" end
 			_CharGachaUILogic:GxFail(self._T.btn, self:E("/Result"), t)
+			self:ClearCells(false)
 			self:Refresh()
 			return
 		end
@@ -394,6 +481,14 @@ script AccGachaUILogic extends Logic
 			if best >= 5 and k == i and i > 1 then tt = tt + 0.25 end
 			table.insert(self._T.queue, { t = tt, i = k })
 		end
+		-- 누리 반응: 레전더리 / 유니크 / 그 밖
+		if best >= 5 then
+			self:Say("와, <color=#7ED321>레전더리</color>예요! 오늘 운이 좋네요!")
+		elseif best == 4 then
+			self:Say("<color=#F5A623>유니크</color>가 나왔어요!")
+		else
+			self:Say("다음엔 더 좋은 게 나올 거예요.")
+		end
 		self._T.summary = ""
 		if refund > 0 then self._T.summary = "다이아 +" .. tostring(refund) end
 		self._T.qTime = 0
@@ -409,7 +504,18 @@ script AccGachaUILogic extends Logic
 		local c = self:E("/Result/Cell" .. tostring(i))
 		if rec == nil or not isvalid(c) then return "" end
 		self:SetIcon(c:GetChildByName("Icon"), rec.d, 1)
-		local key = _CharGachaUILogic:GxReveal(c, math.min(5, rec.grade), quiet)
+		-- 공통 공개(배경·올라오기·레전더리 둘레 빛)는 조용히 하고, 테두리·이펙트·소리는 여기서: 에픽 이상 = 카드 반짝임, 그 아래 = fx_get
+		local tier = math.min(5, rec.grade)
+		local key = _CharGachaUILogic:GxReveal(c, tier, true)
+		self:SlotLook(c, rec.grade)
+		if not quiet then
+			if tier >= 3 then
+				_MainPanelLogic:UiFx(c:GetChildByName("FxReveal"), "fx_card_shine")
+			else
+				_MainPanelLogic:UiFx(c:GetChildByName("FxGet"), "fx_get")
+			end
+			_UISoundLogic:Play(key)
+		end
 		local k = string.sub(rec.mark, 1, 1)
 		if k == "U" then
 			_CharGachaUILogic:GxBadge(c, "up", "", "")
@@ -467,7 +573,7 @@ script AccGachaUILogic extends Logic
 			if g.chance > 0 then table.insert(lines, "<color=#" .. g.color .. ">" .. g.name .. "</color>  " .. tostring(math.floor(g.chance * 1000 / math.max(1, sum) + 0.5) / 10) .. "%") end
 		end
 		table.insert(lines, "천장 " .. tostring(gear.AccPity) .. " / " .. tostring(math.floor(gear:Cfg("AccPityMax", 10))) .. " · 마지막 회 유니크 이상 확정")
-		_TooltipLogic:ShowText(self:E("/Info/BtnRates"), "장신구 뽑기 확률", table.concat(lines, "\n"))
+		_TooltipLogic:ShowText(self:E("/Result/Top/Hit"), "장신구 뽑기 확률", table.concat(lines, "\n"))
 	end
 
 	@ExecSpace("ClientOnly")

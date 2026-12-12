@@ -1225,6 +1225,7 @@ script PlayerGear extends Component
 				if it.uid >= self._T.accNext then self._T.accNext = it.uid + 1 end
 			end
 		end
+		self._T.accParse = nil -- 서버 보관 표(accItems)는 이후 고쳐지므로 파싱 캐시와 공유하지 않는다
 		self._T.accEq = {}
 		for job, slots in pairs(self:ParseAccEquip(kv["aq"] or "")) do
 			for slot, uid in pairs(slots) do
@@ -2698,20 +2699,23 @@ script PlayerGear extends Component
 
 	method table ParseAccItems(string data)
 		-- AccData "uid:Id:등급:효과~값^효과~값,..." → { {uid, id, grade, opts = {{효과, 값}, ...}}, ... } (문자열 순서 = uid 오름차순, 양쪽 공용).
+		-- 2026-12-12: 장신구가 100개를 넘자 string.find(호출 1번에 약 3ms)를 수백 번 불러 캐릭터 장신구 탭이 그려지지 않았다.
+		--   → 전체를 gmatch 한 번으로 읽고(107개 약 0.06초), 같은 문자열이면 지난 결과를 돌려준다(결과 표를 고치지 말 것).
+		data = data or ""
+		local cache = self._T.accParse
+		if cache ~= nil and cache.data == data then return cache.out end
 		local out = {}
-		for _, entry in ipairs(self:Split(data or "", ",")) do
-			local f = self:Split(entry, ":")
-			local uid = 0
-			if #f >= 3 then uid = self:ToInt(f[1]) end
-			if uid > 0 and f[2] ~= "" then
+		for su, id, sg, so in string.gmatch(data, "([^,:]*):([^,:]*):([^,:]*):?([^,]*)") do
+			local uid = math.floor(tonumber(su) or 0)
+			if uid > 0 and id ~= "" then
 				local opts = {}
-				for _, sv in ipairs(self:Split(f[4] or "", "^")) do
-					local p = self:Split(sv, "~")
-					if #p >= 2 and p[1] ~= "" then table.insert(opts, { p[1], tonumber(p[2]) or 0 }) end
+				if so ~= "" then
+					for k, v in string.gmatch(so, "([^%^~]+)~([^%^]*)") do opts[#opts + 1] = { k, tonumber(v) or 0 } end
 				end
-				table.insert(out, { uid = uid, id = f[2], grade = math.max(1, self:ToInt(f[3])), opts = opts })
+				out[#out + 1] = { uid = uid, id = id, grade = math.max(1, math.floor(tonumber(sg) or 0)), opts = opts }
 			end
 		end
+		self._T.accParse = { data = data, out = out }
 		return out
 	end
 

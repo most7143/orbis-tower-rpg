@@ -39,6 +39,7 @@ script CharacterUILogic extends Logic
 	-- 2026-12-06 탭 개편: 잠긴 칸 자물쇠·레벨 효과 체크, 장신구 빈 칸 표기, 혼돈의 주문서
 	property string LockIconRUID = "3f96e5eb162048c98f7d16d129817d60"
 	property string CheckIconRUID = "f7edc578e4b84a40acac3264a277a3c9"
+	property string AccFrameRUID = "00000001b50033004ae2b460e6e8818e"
 	property string AccSlotLabelRUIDs = "Ring=4108caccdc3c4eb08c08add3182154eb,Pendant=bbfaa9f561594002824bd9486f491e85,Earring=1054b2e393ee4741bb709440ac58f30f"
 	property string ChaosIconRUID = "b9d0929bd3ad4a0dbc8d0a47dcc5bc6b"
 	property integer AccPerPage = 21
@@ -47,6 +48,10 @@ script CharacterUILogic extends Logic
 	property number BurstFrameTime = 0.15
 	property Color TagNameColor = Color(0.14, 0.17, 0.21, 1)
 	property Color TagSubColor = Color(0.36, 0.40, 0.46, 1)
+	-- 스킬 강화 결과 이펙트 (원본 BasicEff SkillBook Success/Failure 레이어 합성, output/ui/skill_up_fx/manifest.json)
+	property string UpFxSuccess = "bda707fe601c42e48139c3b001292d48,907261bd26054821a2599ea5f701d1f2,27175ff531a24784a2af1e48b6f32c0e,6a4649a82ef94f678e3bae10a6223546,502b7ba575e94eecad56a1282fec96de,9556d57ff7114eba802f1e327abd9a03,c6250c8bf776493ab4873407075993ad,e03b08eb3cc5484eb5d544b1ac0c10c6,054e15d01e3a40cfb9b2711ab4bd5f09,7f75dc14316643828d0b3ac33dc9f91c"
+	property string UpFxFailure = "9f90fac34781425792a63c5c5750488c,c4d024c8849a4cacb3a4d7e8f4515dfb,fcf1daf5d69e49d2960a20a33b4be1a2,d709511d166d4243b0246f8d9eea1c5e,87dada55502945a4815170b7ff5c9d65,9387d794e28e4a01b3986e11dd55f645,b508a349c04c48cf8bbe0008d3eb1948,08f68aa5492f4204a1f344fe53759752,9808f5603e2e44b38238995d07767321"
+	property number UpFxFrameSec = 0.06
 
 	@HideFromInspector
 	property table clickHandlers = {}
@@ -225,6 +230,7 @@ script CharacterUILogic extends Logic
 		self:TickHints(delta)
 		self:TickBurst(delta)
 		self:TickUpFail(delta)
+		self:TickUpFx(delta)
 		if self._T.msgUntil ~= nil and self._T.clock >= self._T.msgUntil then
 			self._T.msgUntil = nil
 			self:SetText("Detail/Msg", "", nil)
@@ -268,6 +274,9 @@ script CharacterUILogic extends Logic
 			local card = self:E(n)
 			if isvalid(card) and _UILogic:GetSiblingIndex(card.UITransformComponent) ~= i - 1 then _UILogic:SetSiblingIndex(card.UITransformComponent, i - 1) end
 		end
+		-- 장신구 보유 영역 배경은 칸·글자 뒤에.
+		local accArea = self:E("Detail/PAcc/GridArea")
+		if isvalid(accArea) and _UILogic:GetSiblingIndex(accArea.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(accArea.UITransformComponent, 0) end
 		-- 정보 탭 발밑 그림자는 아바타 뒤에.
 		local infoShadow = self:E("Detail/AvatarBg/Shadow")
 		if isvalid(infoShadow) and _UILogic:GetSiblingIndex(infoShadow.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(infoShadow.UITransformComponent, 0) end
@@ -326,6 +335,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void Close()
 		-- 닫기.
+		self:FinishUpNow(false)
 		local wasOpen = self._T.open
 		self._T.open = false
 		self._T.pendingAt = nil
@@ -573,6 +583,8 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void Refresh()
 		-- 목록·편성·재화·상세를 Sync 값으로 다시 그린다.
+		-- 2026-12-10: 스킬 강화 연출 중(upHold)에는 결과를 미리 보이지 않게 다시 그리지 않는다 → 연출 끝 무렵 TickUpFx가 풀고 다시 그림
+		if self._T.upHold == true then return end
 		local roster = self:Roster()
 		if roster == nil then return end
 		self._T.sig = self:Signature(roster)
@@ -1293,6 +1305,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnPoolPick(integer k)
 		-- 보유 칸: 고르면 오른쪽 아래 상세에 그 스킬 정보 (장착은 '장착' 버튼).
+		self:FinishUpNow(true)
 		local id = (self._T.poolIds or {})[k] or ""
 		if id == "" then return end
 		-- 같은 칸을 다시 누르면 고르기 취소
@@ -1369,7 +1382,7 @@ script CharacterUILogic extends Logic
 		local lv = info.skillLv or 0
 		local canShow = deck ~= nil and info.deck == true and i ~= 1 and info.unlocked and lv > 0 and lv < deck.MaxSkillLv
 		self:SetShown("Detail/SkillInfo/BtnUp", canShow)
-		self:SetShown("Detail/SkillInfo/Rate", canShow)
+		self:SetShown("Detail/SkillInfo/Rate", false) -- 2026-12-10: 확률은 버튼 글자로
 		if canShow then
 			local job = self._T.sel or ""
 			local needMeso = deck:UpMeso(lv)
@@ -1379,8 +1392,10 @@ script CharacterUILogic extends Logic
 			local chance = deck:UpChance(job, info.id)
 			self._T.rateInfo = { base = deck:UpRate(lv), pity = pity, chance = chance, step = deck.PityStepPct }
 			self:SetText("Detail/SkillInfo/BtnUp/Cost/MText", self:Comma(needMeso), mesoOk and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
-			self:SetText("Detail/SkillInfo/Rate", tostring(chance) .. "%", pity > 0 and self.GoodColor or self.TextColor)
-			self:BtnLabel("Detail/SkillInfo/BtnUp", "강화")
+			-- 2026-12-10: 버튼 = 위 줄 기본 확률(실패 보정이 있으면 "(+n%)"), 아래 줄 메소. "강화" 글자는 쓰지 않는다
+			local rateText = tostring(deck:UpRate(lv)) .. "%"
+			if pity > 0 then rateText = rateText .. " (+" .. tostring(pity) .. "%)" end
+			self:BtnLabel("Detail/SkillInfo/BtnUp", rateText)
 			self:SetButton("Detail/SkillInfo/BtnUp", mesoOk and self._T.upPending == nil and not self._T.previewing)
 		end
 		self:SetShown("Detail/SkillInfo/BtnEquip", false)
@@ -1515,20 +1530,84 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void PlayUpFx(boolean ok)
+		-- 강화 결과 이펙트: 큰 아이콘 위에서 프레임 그림을 차례로 바꿔 재생 (성공 = 빛나는 나무·단풍잎, 실패 = 검게 타며 흩어짐).
+		local e = self:E("Detail/SkillInfo/UpFx")
+		if not isvalid(e) then return end
+		local list = {}
+		for r in string.gmatch(ok and self.UpFxSuccess or self.UpFxFailure, "[^,]+") do table.insert(list, r) end
+		-- 원본 기준점(나무 밑동)을 아이콘 아래쪽(y -23)에 맞추고 1.3배로 키운다: 성공 150x198·기준점 (76,187), 실패 152x128·기준점 (79,116)
+		if ok then
+			e.UITransformComponent.RectSize = Vector2(195, 257)
+			e.UITransformComponent.anchoredPosition = Vector2(-341, 91)
+		else
+			e.UITransformComponent.RectSize = Vector2(198, 166)
+			e.UITransformComponent.anchoredPosition = Vector2(-344, 45)
+		end
+		self._T.upFx = { list = list, t = 0, ok = ok }
+		if #list > 0 then e.SpriteGUIRendererComponent.ImageRUID = DataRef(list[1]) end
+		if not e.Enable then e:SetEnable(true) end
+		log("[VRF] charui skill up fx ok=" .. tostring(ok) .. " frames=" .. tostring(#list))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FinishUpNow(boolean redraw)
+		-- 강화 연출 중 다른 화면으로 가면(탭·캐릭터·스킬 칸·닫기) 연출을 끊고 결과를 바로 반영한다.
+		local held = self._T.upHold == true or self._T.upFx ~= nil
+		if not held then return end
+		self._T.upHold = nil
+		self._T.upFx = nil
+		self._T.failFx = nil
+		for _, rel in ipairs({ "Detail/SkillInfo/UpFx", "Detail/SkillInfo/UpFail" }) do
+			local e = self:E(rel)
+			if isvalid(e) and e.Enable then e:SetEnable(false) end
+		end
+		log("[VRF] charui skill up fx finish now redraw=" .. tostring(redraw))
+		if redraw then self:Refresh() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickUpFx(number delta)
+		-- 이펙트 진행: 성공은 프레임당 2배, 실패는 3배 시간(원본 프레임을 건너뛰어 골랐으므로). 2026-12-10 원본보다 1.5배 빠르게(UpFxFrameSec 0.06).
+		local fx = self._T.upFx
+		if fx == nil then return end
+		fx.t = fx.t + delta
+		local e = self:E("Detail/SkillInfo/UpFx")
+		local step = self.UpFxFrameSec * (fx.ok and 2 or 3)
+		local idx = math.floor(fx.t / step) + 1
+		-- 끝나기 2프레임 전에 결과(레벨·확률·메소)를 화면에 반영하고 버튼을 다시 연다
+		if not fx.applied and idx > #fx.list - 2 then
+			fx.applied = true
+			self._T.upHold = nil
+			self:Refresh()
+			log("[VRF] charui skill up fx apply idx=" .. tostring(idx) .. " t=" .. tostring(math.floor(fx.t * 100) / 100))
+		end
+		if not isvalid(e) or idx > #fx.list then
+			self._T.upFx = nil
+			if isvalid(e) and e.Enable then e:SetEnable(false) end
+			return
+		end
+		local r = fx.list[idx]
+		if e.SpriteGUIRendererComponent.ImageRUID.DataId ~= r then e.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnSkillUp()
 		-- '강화': 고른 스킬 강화 시도 요청 (메소 소모, 확률). 결과는 SkillUpSeq 로 받는다.
 		local info = self._T.breakInfo
 		local deck = self:Deck()
-		if deck == nil or info == nil or (info.id or "") == "" or self._T.upPending ~= nil then return end
+		if deck == nil or info == nil or (info.id or "") == "" or self._T.upPending ~= nil or self._T.upHold == true then return end
 		self._T.upPending = self._T.clock
+		-- 결과 연출이 끝날 무렵까지 화면 고정: 버튼만 바로 끄고, 레벨·확률·메소는 연출 끝 무렵 TickUpFx 에서 다시 그린다
+		self._T.upHold = true
+		self:SetButton("Detail/SkillInfo/BtnUp", false)
 		deck:RequestSkillUp(self._T.sel, info.id)
 		log("[VRF] charui skill up req job=" .. tostring(self._T.sel) .. " id=" .. info.id)
-		self:Refresh()
 	end
 
 	@ExecSpace("ClientOnly")
 	method void CheckSkillUpResult()
-		-- 강화 결과: 성공 = 소리 + 레벨 문구, 실패 = 이유 문구. 응답이 없으면 3초 뒤 잠금 해제.
+		-- 강화 결과: 성공 = 소리 + 성공 이펙트, 실패 = 소리 + 실패 이펙트·"실패" 글자, 그 밖 = 이유 문구. 응답이 없으면 3초 뒤 잠금 해제.
 		local deck = self:Deck()
 		if deck == nil then return end
 		if self._T.upSeq == nil then
@@ -1538,36 +1617,39 @@ script CharacterUILogic extends Logic
 		if deck.SkillUpSeq == self._T.upSeq then
 			if self._T.upPending ~= nil and self._T.clock - self._T.upPending > 3 then
 				self._T.upPending = nil
+				self._T.upHold = nil
 				self:Refresh()
 			end
 			return
 		end
 		self._T.upSeq = deck.SkillUpSeq
 		self._T.upPending = nil
+		-- 결과를 기다리는 동안 다른 화면으로 갔으면(upHold 풀림) 연출 없이 바로 반영
+		local show = self._T.upHold == true
+		log("[VRF] charui skill up got show=" .. tostring(show))
 		local r = deck.SkillUpMsg or ""
 		local id, lv = string.match(r, "^ok:([^:]+):(%d+)$")
 		local failId, failPity = string.match(r, "^fail:([^:]+):(%d+)$")
 		if id ~= nil then
 			_UISoundLogic:Play("success")
-			local sk = self._T.skills[id]
-			-- 돌파가 열리는 레벨(3·5·7)이면 그 돌파 이름
-			local n = math.floor(tonumber(lv) or 0)
-			local extra = ""
-			for _, b in ipairs(self._T.breaks[id] or {}) do
-				if (b.ul or 1) == n and n > 1 then extra = "  ·  [" .. b.name .. "] 열림" end
-			end
-			self:ShowMsg(((sk ~= nil and sk.name) or id) .. " Lv." .. lv .. extra, self.GoodColor)
+			-- 2026-12-10: 성공 글자 알림 없음 → 큰 아이콘 위 성공 이펙트 (끝 무렵 화면 반영)
+			if show then self:PlayUpFx(true) end
 			log("[VRF] charui skill up success id=" .. id .. " lv=" .. lv)
 		elseif failId ~= nil then
 			_UISoundLogic:Play("fail")
-			self:ShowUpFail()
+			if show then
+				self:ShowUpFail()
+				self:PlayUpFx(false)
+			end
 			log("[VRF] charui skill up fail id=" .. failId .. " pity=" .. failPity)
 		else
+			self._T.upHold = nil
 			local why = { meso = "메소가 부족합니다", max = "최대 레벨입니다", locked = "아직 열리지 않은 스킬입니다" }
 			_UISoundLogic:Play("fail")
 			self:ShowMsg(why[r] or "강화할 수 없습니다", self.BadColor)
 		end
 		log("[VRF] charui skill up result " .. r)
+		if self._T.upFx == nil then self._T.upHold = nil end -- 연출을 못 띄웠으면 바로 반영
 		self:Refresh()
 	end
 
@@ -1593,6 +1675,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnSkillCell(integer i)
 		-- 스킬 칸 누르기: 보유 스킬을 고른 상태이고 놓을 수 있는 칸이면 장착, 아니면 그 칸 스킬 상세.
+		self:FinishUpNow(true)
 		local job = self._T.sel or ""
 		local hints = self:SkillHintCells(job)
 		if hints[i] == true then
@@ -1984,6 +2067,7 @@ script CharacterUILogic extends Logic
 	method void SetPage(string page)
 		-- 하위 탭 전환: 배치 ↔ 정보. 진행 중이던 편성 선택은 취소한다.
 		if self._T.page == page then return end
+		self:FinishUpNow(true)
 		self._T.page = page
 		self._T.partySel = 0
 		self._T.placeJob = ""
@@ -2035,6 +2119,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnTierPick(integer t)
 		-- 1~5차 라디오: 그 차수를 미리 본다 (외형·차수 이름·스킬 칸). 레벨업·전직·저장 데이터는 바뀌지 않는다.
+		self:FinishUpNow(true)
 		self._T.viewTier = t
 		log("[VRF] charui tier preview job=" .. tostring(self._T.sel) .. " tier=" .. tostring(t))
 		self:Refresh()
@@ -2043,6 +2128,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnInfoCard(integer n)
 		-- 정보 탭 목록: 그 캐릭터의 상세(효과·스킬·레벨업·전직)를 보여 준다. 잠긴 캐릭터도 해금 버튼을 위해 고를 수 있다.
+		self:FinishUpNow(true)
 		local j = self._T.jobs[n]
 		if j == nil then return end
 		if self._T.sel ~= j.id then self._T.viewTier = 0 end
@@ -2057,6 +2143,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnPlaceCard(integer n)
 		-- 배치 탭 캐릭터 줄: 편성 밖의 해금된 직업이면 세 칸에 누르기 표시(같은 직업을 다시 누르면 취소). 편성 중·잠긴 직업은 표시 없음.
+		self:FinishUpNow(true)
 		local j = self._T.jobs[n]
 		if j == nil then return end
 		self._T.sel = j.id
@@ -2084,6 +2171,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnPartySlot(integer k)
 		-- 편성 칸: 목록에서 고른 직업이 있으면 그 칸에 넣는다. 아니면 칸 선택 → 다른 칸 누름 = 자리 교환, 같은 칸 = 취소.
+		self:FinishUpNow(true)
 		self._T.lockedSel = false
 		if self._T.placeJob ~= "" then
 			local job = self._T.placeJob
@@ -2286,13 +2374,13 @@ script CharacterUILogic extends Logic
 		for k = 1, 3 do
 			local idx = k
 			local c = self:E("Detail/PAcc/Slot" .. tostring(k))
-			_UIButtonLogic:UseTheme(c, "card")
+			-- 2026-12-10: 큰 칸에 늘린 선택 그림이 찌그러져 보임 → 키트 줄 그림으로 왼쪽 목록 카드와 같은 선택 표시
 			self:Bind(c, function() self:OnAccSlot(idx) end)
 		end
 		for k = 1, 4 do
 			local idx = k
 			local f = self:E("Detail/PAcc/F" .. tostring(k))
-			_UIButtonLogic:UseTheme(f, "tab")
+			-- 2026-12-10: 위 탭과 같은 그림이면 탭 안의 탭처럼 어색 → 키트 줄 그림 칩(화면 파일의 그림으로 역할 결정)
 			self:Bind(f, function() self._T.accFilter = idx self._T.accPage = 1 self:Refresh() end)
 		end
 		for k = 1, self.AccPerPage do
@@ -2313,6 +2401,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void OnListCard(integer n)
 		-- 왼쪽 목록(고정): 배치 탭이면 편성에 넣을 캐릭터 고르기, 다른 탭이면 그 캐릭터 보기.
+		self:FinishUpNow(true)
 		if self._T.page == "place" then self:OnPlaceCard(n) else self:OnInfoCard(n) end
 		self._T.accSel = 0
 		self._T.poolSel = ""
@@ -2568,11 +2657,16 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void SetGradeFrame(string rel, any gear, integer grade, boolean shown)
-		-- 등급 테두리 색 (GradeTable 색).
+		-- 등급 테두리 색 (GradeTable 색). 2026-12-12: 테두리 그림 = 6px 흰 테두리(growth_neutral/outline_white_thick)에 등급 색 — 옛 3px 파랑은 얇고 색이 탁했다.
 		local e = self:E(rel)
 		if not isvalid(e) then return end
 		if e.Enable ~= shown then e:SetEnable(shown) end
-		if shown and gear ~= nil then e.SpriteGUIRendererComponent.Color = gear:AccGradeColor(grade) end
+		if shown and gear ~= nil then
+			local sr = e.SpriteGUIRendererComponent
+			if sr.ImageRUID ~= DataRef(self.AccFrameRUID) then sr.ImageRUID = DataRef(self.AccFrameRUID) end
+			sr.Type = ImageType.Sliced
+			sr.Color = gear:AccGradeColor(grade)
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2597,6 +2691,9 @@ script CharacterUILogic extends Logic
 		local mine = st.eq[job] or {}
 		for k = 1, 3 do
 			local rel = "Detail/PAcc/Slot" .. tostring(k)
+			-- 실행 중 자식 순서가 파일과 달라 Icon 이 Box 밑에 깔려 흐리게 보였다(2026-12-12) → Box 를 맨 아래로.
+			local sbox = self:E(rel .. "/Box")
+			if isvalid(sbox) and _UILogic:GetSiblingIndex(sbox.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(sbox.UITransformComponent, 0) end
 			local uid = mine[slotIds[k]] or 0
 			local it = st.byUid[uid]
 			local d = it ~= nil and gear:AccDef(it.id) or nil
@@ -2653,25 +2750,19 @@ script CharacterUILogic extends Logic
 		self:SetShown("Detail/PAcc/Page", pages > 1)
 		self:SetButton("Detail/PAcc/Prev", self._T.accPage > 1)
 		self:SetButton("Detail/PAcc/Next", self._T.accPage < pages)
-		-- 상세: 고른 보유 장신구, 없으면 고른 칸의 장신구
-		local selUid = self._T.accSel or 0
-		if st.byUid[selUid] == nil then
-			selUid = 0
-			if (self._T.accSlot or 0) > 0 then selUid = mine[slotIds[self._T.accSlot]] or 0 end
-		end
-		-- 아무것도 안 골랐으면 지금 쪽의 첫 장신구를 자동 선택 (상세 칸이 비지 않게)
-		if st.byUid[selUid] == nil and list[base + 1] ~= nil then
-			selUid = list[base + 1].uid
-			self._T.accSel = selUid
-			_UIButtonLogic:SetSelected(self:E("Detail/PAcc/Grid/C1"), true)
-		end
+		-- 상세: 고른 보유 장신구 또는 고른 장착 칸의 장신구 (선택은 둘 중 한 곳만, 2026-12-10). 자동 선택 없음.
+		local selUid = self:AccSelUid(st)
 		local it = st.byUid[selUid]
 		local I = "Detail/PAcc/Info"
 		local has = it ~= nil
+		-- 아무것도 안 골랐으면 정보창을 띄우지 않는다 (보유 장신구가 하나도 없을 때만 안내 문구)
+		self:SetShown(I, has or #st.items == 0)
 		for _, r in ipairs({ "Box", "Grade", "Icon", "Name", "GradeText", "Opt1", "Opt2", "Opt3", "Opt4", "BtnChaos", "BtnEquip", "BtnUnequip" }) do self:SetShown(I .. "/" .. r, has) end
 		self:SetText(I .. "/Empty", has and "" or (#st.items == 0 and "장신구 뽑기에서 얻을 수 있습니다" or ""), self.SubColor)
 		if has then
 			local d = gear:AccDef(it.id)
+			local ibox = self:E(I .. "/Box")
+			if isvalid(ibox) and _UILogic:GetSiblingIndex(ibox.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(ibox.UITransformComponent, 0) end
 			self:AccIcon(self:E(I .. "/Icon"), d)
 			self:SetGradeFrame(I .. "/Grade", gear, it.grade, true)
 			self:SetText(I .. "/Name", d ~= nil and d.name or it.id, self.TextColor)
@@ -2730,8 +2821,22 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method integer AccSelUid(table st)
+		-- 지금 고른 장신구 uid: 보유 칸 선택이 우선, 아니면 고른 장착 칸에 낀 것. 없으면 0.
+		local uid = self._T.accSel or 0
+		if st.byUid[uid] ~= nil then return uid end
+		if (self._T.accSlot or 0) > 0 then
+			local slotIds = { "Ring", "Pendant", "Earring" }
+			uid = (st.eq[self._T.sel or ""] or {})[slotIds[self._T.accSlot]] or 0
+			if st.byUid[uid] ~= nil then return uid end
+		end
+		return 0
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnAccSlot(integer k)
 		-- 왼쪽 칸: 그 칸 선택 + 오른쪽 목록을 그 부위로 거른다 (다시 누르면 선택 해제).
+		self:FinishUpNow(true)
 		if self._T.accSlot == k then
 			self._T.accSlot = 0
 		else
@@ -2748,7 +2853,9 @@ script CharacterUILogic extends Logic
 		-- 보유 칸: 상세에 그 장신구.
 		local uid = (self._T.accCells or {})[k] or 0
 		if uid == 0 then return end
-		self._T.accSel = uid
+		-- 보유 칸을 고르면 장착 칸 선택은 푼다(부위 거르기는 유지). 같은 칸을 다시 누르면 선택 해제.
+		if self._T.accSel == uid then self._T.accSel = 0 else self._T.accSel = uid end
+		self._T.accSlot = 0
 		self:Refresh()
 	end
 
@@ -2756,7 +2863,7 @@ script CharacterUILogic extends Logic
 	method void OnAccEquip()
 		-- 장착: 고른 장신구를 지금 캐릭터의 그 부위 칸에 (다른 캐릭터가 꼈으면 옮겨 낌).
 		local st = self:AccState()
-		local it = st.byUid[self._T.accSel or 0]
+		local it = st.byUid[self:AccSelUid(st)]
 		if it == nil or st.gear == nil then return end
 		local d = st.gear:AccDef(it.id)
 		if d == nil then return end
@@ -2770,12 +2877,7 @@ script CharacterUILogic extends Logic
 	method void OnAccUnequip()
 		-- 해제: 지금 캐릭터에서 그 장신구를 뺀다.
 		local st = self:AccState()
-		local uid = self._T.accSel or 0
-		if st.byUid[uid] == nil and (self._T.accSlot or 0) > 0 then
-			local slotIds = { "Ring", "Pendant", "Earring" }
-			uid = (st.eq[self._T.sel] or {})[slotIds[self._T.accSlot]] or 0
-		end
-		local it = st.byUid[uid]
+		local it = st.byUid[self:AccSelUid(st)]
 		if it == nil or st.gear == nil then return end
 		local d = st.gear:AccDef(it.id)
 		if d == nil then return end
@@ -2789,7 +2891,7 @@ script CharacterUILogic extends Logic
 	method void OnAccMerge()
 		-- 합성: 고른 장신구 + 같은 부위·등급 2개 → 서버. 결과는 보유 목록 변화로 확인(새 uid 등급 비교).
 		local st = self:AccState()
-		local it = st.byUid[self._T.accSel or 0]
+		local it = st.byUid[self:AccSelUid(st)]
 		local mats = self:AccMergeMats(st, it)
 		if mats == nil then return end
 		local before = {}
@@ -2804,7 +2906,7 @@ script CharacterUILogic extends Logic
 	method void OnAccChaos()
 		-- 혼돈의 주문서: 고른 장신구의 옵션 수치를 다시 굴린다.
 		local st = self:AccState()
-		local it = st.byUid[self._T.accSel or 0]
+		local it = st.byUid[self:AccSelUid(st)]
 		if it == nil or st.gear == nil or (st.gear.ChaosScroll or 0) <= 0 then return end
 		self._T.accPending = { kind = "chaos", uid = it.uid, data = st.gear.AccData .. "|" .. st.gear.AccEquip }
 		st.gear:RequestAccChaos(it.uid)
