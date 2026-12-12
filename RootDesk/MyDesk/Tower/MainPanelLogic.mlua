@@ -699,8 +699,53 @@ script MainPanelLogic extends Logic
 		if self._T.pops == nil then self._T.pops = {} end
 		local base = self:UiTakeBase(box)
 		box.UITransformComponent.UIScale = Vector3(1, 1, 1)
-		self._T.pops[box.Id] = { e = box, t = 0, base = Vector2(base.x, base.y) }
+		-- 2026-12-12 준비 프레임: 켠 뒤 4프레임은 투명하게 두어 스크립트·엔진 정렬(레이아웃 그룹은 처음 켤 때 3프레임째에 자리 잡음, 계정 창 실측)이
+		-- 칸·아이콘·글자를 채우는 동안 배치가 튀는 모습이 안 보이게 한다
+		self._T.pops[box.Id] = { e = box, t = 0, hold = 4, base = Vector2(base.x, base.y) }
 		self:ApplyPop(self._T.pops[box.Id], 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void WatchOpen(Entity e, integer frames)
+		-- 검증용: e 를 frames 프레임 동안 PopProbe 로 지켜본다(연출 없는 화면의 열림 직후 배치 변화 확인용). 예: _MainPanelLogic:WatchOpen(창, 8)
+		if not isvalid(e) then return end
+		if self._T.watch == nil then self._T.watch = {} end
+		self._T.watch[e.Id] = { e = e, left = frames }
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopProbe(table rec)
+		-- 검증용(기본 꺼짐, 스크립트로 _T.popProbe = true): 열림 연출 프레임마다 창 안 배치·글자·그림이 직전 프레임과 몇 군데 바뀌었는지와 직전 알파를 남긴다.
+		-- changed > 0 인데 prevAlpha > 0 이면 보이는 상태에서 배치가 바뀐 것(튐).
+		local list = {}
+		local function walk(e)
+			for _, c in ipairs(e.Children:ToTable()) do
+				local s = c.Name .. (c.Enable and "1" or "0")
+				local t = c.UITransformComponent
+				if isvalid(t) then s = s .. string.format("%.0f,%.0f,%.0f,%.0f", t.anchoredPosition.x, t.anchoredPosition.y, t.RectSize.x, t.RectSize.y) end
+				local tx = c.TextGUIRendererComponent
+				if isvalid(tx) then s = s .. tostring(tx.Text) end
+				local sp = c.SpriteGUIRendererComponent
+				if isvalid(sp) and sp.ImageRUID ~= nil then s = s .. " " .. string.sub(tostring(sp.ImageRUID.DataId), 1, 8) end
+				list[#list + 1] = s
+				if c.Enable then walk(c) end
+			end
+		end
+		walk(rec.e)
+		local changed, first = 0, ""
+		if rec.probeList ~= nil then
+			for i = 1, math.max(#rec.probeList, #list) do
+				if rec.probeList[i] ~= list[i] then
+					changed = changed + 1
+					if changed <= 3 then first = first .. " [" .. string.sub(tostring(rec.probeList[i]), 1, 60) .. " => " .. string.sub(tostring(list[i]), 1, 60) .. "]" end
+				end
+			end
+		end
+		local cg = rec.e.CanvasGroupComponent
+		local a = isvalid(cg) and cg.GroupAlpha or -1
+		rec.probeN = (rec.probeN or 0) + 1
+		if changed > 0 or rec.probeN == 1 then log(string.format("[VRF] popprobe %s f=%d hold=%d prevAlpha=%.2f nodes=%d changed=%d %s", rec.e.Name, rec.probeN, rec.hold or 0, a, #list, changed, first)) end
+		rec.probeList = list
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1061,10 +1106,25 @@ script MainPanelLogic extends Logic
 			if not isvalid(rec.e) then
 				self._T.pops[id] = nil
 			else
-				rec.t = rec.t + delta
-				local p = math.min(1, rec.t / 0.2)
-				self:ApplyPop(rec, 1 - (1 - p) ^ 3)
-				if p >= 1 then self._T.pops[id] = nil end
+				if self._T.popProbe then self:PopProbe(rec) end
+				if (rec.hold or 0) > 0 then
+					rec.hold = rec.hold - 1
+					self:ApplyPop(rec, 0)
+				else
+					rec.t = rec.t + delta
+					local p = math.min(1, rec.t / 0.2)
+					self:ApplyPop(rec, 1 - (1 - p) ^ 3)
+					if p >= 1 then self._T.pops[id] = nil end
+				end
+			end
+		end
+		-- 검증용: WatchOpen 으로 지정한 창을 몇 프레임 동안 배치 변화 기록
+		for id, rec in pairs(self._T.watch or {}) do
+			if not isvalid(rec.e) or rec.left <= 0 then
+				self._T.watch[id] = nil
+			else
+				rec.left = rec.left - 1
+				self:PopProbe(rec)
 			end
 		end
 		for id, rec in pairs(self._T.fxPlay or {}) do
