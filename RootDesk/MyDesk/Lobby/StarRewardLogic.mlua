@@ -1,0 +1,346 @@
+@Logic
+script StarRewardLogic extends Logic
+
+	-- 누적 별 보상 창 (ui/StarRewardUI, 2026-12-13 사용자 요청). 지역 선택창 왼쪽 위 상자를 누르면 열린다.
+	-- 위 줄 = 누적 별 수 + [모두 받기](파랑). 아래 = 고정 4칸에 단계(누적 15·30·45 …)를 내용만 바꿔 넣는다(휠·끌기 스크롤).
+	-- 단계 줄: 목표 누적 별 · 보상 아이콘 5개(아이콘+숫자) · 상태(받음 = 흐림+체크 / 받기 가능 = 초록 [받기] / 아직 = 흐림+자물쇠).
+	-- 판정·지급은 서버 PlayerEngrave.RequestClaimStarStage(단계). 응답은 ClaimSeq/ClaimMsg 변화로 받는다.
+	property Entity root = "9dc6cc32-a1fc-4af6-94fc-c6343ef7ebd8"
+	property Entity frame = "704e3a71-97c6-4206-87d0-4ac75137d2a0"
+	property ButtonComponent btnClose = "cae8e299-c272-4e73-bab6-96625765e47a"
+	property ButtonComponent btnAll = "73aaba29-cdd7-495a-a573-a82b1aca741f"
+	property TextGUIRendererComponent totalText = "b839a63d-8e37-4c1c-bd7b-b91ba5dbc6db"
+	property Entity rows = "61d886dc-33ab-40ac-aacc-f23d406d5326"
+	property Entity track = "2bec387c-d726-48dc-96d9-56ff66f7dbd0"
+	property Entity thumb = "5d70b0f7-51c4-405b-b5e5-121381894df0"
+	property integer Rows = 4
+	property integer StepStars = 15
+	property string IconDia = "81462aeb825b4660991cef05651271cf"
+	property string IconFeather = "804a3c5f7abe4ad48f6e428e112da0a5"
+	property string IconBlack = "1edec01f822c422293f62729e7462a22"
+	property string IconPlatinum = "98ad6a59b9d345cbab8a60d64e3cda5c"
+	property string IconTicket = "ba3ec0068bf34bba879ef0f01f3775a0"
+	property Color TextOn = Color(0.141, 0.169, 0.212, 1)
+	property Color TextOff = Color(0.541, 0.565, 0.600, 1)
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 창을 숨기고 닫기·모두 받기·줄 [받기]·휠·끌기를 연결한다.
+		self._T.handlers = {}
+		self._T.top = 1
+		self._T.closing = false
+		self._T.waiting = false
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		self:Bind(self.btnClose, function() _UISoundLogic:PlayClick() self:Close() end)
+		self:Bind(self.btnAll, function() self:ClaimAll() end)
+		for k = 0, self.Rows - 1 do
+			local slot = k
+			local row = self:Row(k)
+			if isvalid(row) then
+				local claim = row:GetChildByName("Claim")
+				if isvalid(claim) then self:Bind(claim.ButtonComponent, function() self:ClaimStage(self._T.top + slot) end) end
+				self:On(row, UITouchDragEvent, function(evt) self:OnDrag(evt.TouchDelta.y) end)
+				self:On(row, UITouchDownEvent, function() self._T.dragAcc = 0 end)
+				local content = row:GetChildByName("Content")
+				for i = 0, 4 do
+					local idx = i
+					local r = isvalid(content) and content:GetChildByName("R" .. tostring(i)) or nil
+					if isvalid(r) then
+						local show = function() local it = self:Rewards()[idx + 1] if it ~= nil then _TooltipLogic:ShowText(r, it.name, "") end end
+						self:On(r, UITouchDownEvent, show)
+						_TooltipLogic:Register(r, show)
+					end
+				end
+			end
+		end
+		self._T.wheel = _InputService:ConnectEvent(MouseScrollEvent, function(evt) self:OnWheel(evt.ScrollDelta) end)
+		log("[VRF] StarRewardLogic begin rows=" .. tostring(self.Rows))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, r in ipairs(self._T.handlers or {}) do
+			if isvalid(r.e) then r.e:DisconnectEvent(r.evt, r.h) end
+		end
+		self._T.handlers = {}
+		if self._T.wheel ~= nil then _InputService:DisconnectEvent(MouseScrollEvent, self._T.wheel) self._T.wheel = nil end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { e = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent btn, any fn)
+		-- 버튼 클릭 (비활성이면 무시).
+		if not isvalid(btn) then return end
+		local e = btn.Entity
+		self:On(e, ButtonClickEvent, function()
+			if not e.EnabledInHierarchy or not e.ButtonComponent.Enable then return end
+			fn()
+		end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity Row(integer k)
+		if not isvalid(self.rows) then return nil end
+		return self.rows:GetChildByName("Row" .. tostring(k))
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Engrave()
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerEngrave")
+	end
+
+	@ExecSpace("ClientOnly")
+	method number Cfg(string comp, string key, number def)
+		-- 다른 컴포넌트의 설정값(Cfg) 읽기. 없으면 기본값.
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return def end
+		local c = p:GetComponent(comp)
+		if c == nil then return def end
+		return c:Cfg(key, def)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Rewards()
+		-- 단계 하나의 보상 (서버 지급과 같은 값: 다이아 CharConfig SectionLastDia · 깃털 PlayerEngrave.StarChestFeathers · 큐브 GearConfig · 뽑기권 PetConfig).
+		if self._T.rewards == nil then
+			local eng = self:Engrave()
+			self._T.rewards = {
+				{ name = "다이아", icon = self.IconDia, n = math.floor(self:Cfg("script.PlayerRoster", "SectionLastDia", 300)) },
+				{ name = "여신의 깃털", icon = self.IconFeather, n = eng ~= nil and eng.StarChestFeathers or 35 },
+				{ name = "블랙 큐브", icon = self.IconBlack, n = math.floor(self:Cfg("script.PlayerGear", "SectionBlack", 3)) },
+				{ name = "플래티넘 큐브", icon = self.IconPlatinum, n = math.floor(self:Cfg("script.PlayerGear", "SectionPlatinum", 1)) },
+				{ name = "펫 뽑기권", icon = self.IconTicket, n = math.floor(self:Cfg("script.PlayerPet", "SectionTickets", 5)) },
+			}
+		end
+		return self._T.rewards
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Total()
+		return _RegionSelectLogic:TotalStars()
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Claimed()
+		local eng = self:Engrave()
+		return eng ~= nil and eng.StarChestClaimed or 0
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer StageCount()
+		-- 단계 수 = 모든 층 별 합(층 × 3) / 15. 받은 단계보다 적어지지 않게.
+		local n = math.floor(_RegionSelectLogic:Count() * 3 / self.StepStars)
+		return math.max(1, math.max(n, self:Claimed()))
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Ready()
+		-- 지금 받을 수 있는 마지막 단계 번호 (없으면 받은 개수 그대로).
+		return math.min(self:StageCount(), math.floor(self:Total() / self.StepStars))
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		-- 창 열기: 첫 칸 = 아직 안 받은 첫 단계(가능하면 위에서 둘째 줄까지 보이게).
+		if not isvalid(self.root) then return end
+		self._T.closing = false
+		self._T.waiting = false
+		self._T.rewards = nil
+		local first = self:Claimed() + 1
+		self._T.top = self:ClampTop(first)
+		self.root:SetEnable(true)
+		_MainPanelLogic:PopupOpen(self.frame)
+		_UISoundLogic:Play("popup_open")
+		self:Refresh()
+		log("[VRF] star popup open total=" .. tostring(self:Total()) .. " claimed=" .. tostring(self:Claimed()) .. " ready=" .. tostring(self:Ready()) .. " stages=" .. tostring(self:StageCount()) .. " top=" .. tostring(self._T.top))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 공용 닫힘 연출 뒤 루트를 끈다.
+		if not self:IsOpen() or self._T.closing then return end
+		self._T.closing = true
+		_TooltipLogic:Hide()
+		_MainPanelLogic:PopupClose(self.frame, function()
+			if isvalid(self.frame) then self.frame:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer ClampTop(integer t)
+		return math.max(1, math.min(math.max(1, self:StageCount() - self.Rows + 1), t))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Scroll(integer d)
+		local t = self:ClampTop(self._T.top + d)
+		if t == self._T.top then return end
+		self._T.top = t
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnWheel(number d)
+		-- 창이 열려 있을 때만 휠로 한 칸씩 (위로 굴리면 앞 단계).
+		if not self:IsOpen() or d == 0 then return end
+		local now = _UtilLogic.ElapsedSeconds
+		if self._T.wheelAt ~= nil and now - self._T.wheelAt < 0.06 then return end
+		self._T.wheelAt = now
+		self:Scroll(d > 0 and -1 or 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnDrag(number dy)
+		-- 끌기: 한 칸 높이(102)만큼 움직일 때마다 한 칸.
+		self._T.dragAcc = (self._T.dragAcc or 0) + dy
+		while self._T.dragAcc >= 102 do self._T.dragAcc = self._T.dragAcc - 102 self:Scroll(1) end
+		while self._T.dragAcc <= -102 do self._T.dragAcc = self._T.dragAcc + 102 self:Scroll(-1) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClaimStage(integer stage)
+		-- 줄 [받기]: 그 단계까지 서버에 요청.
+		local eng = self:Engrave()
+		if eng == nil or self._T.waiting then return end
+		_UISoundLogic:PlayClick()
+		self._T.waiting = true
+		self._T.waitT = 5
+		self._T.seq = eng.ClaimSeq
+		self._T.claimFrom = self:Claimed() + 1
+		self._T.claimTo = stage
+		eng:RequestClaimStarStage(stage)
+		self:Refresh()
+		log("[VRF] star popup claim stage=" .. tostring(stage) .. " claimed=" .. tostring(self:Claimed()))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ClaimAll()
+		-- [모두 받기]: 받을 수 있는 마지막 단계까지 한 번에.
+		local r = self:Ready()
+		if r <= self:Claimed() then return end
+		self:ClaimStage(r)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 서버 응답(ClaimSeq 변화)을 기다리고, 열려 있는 동안 상태가 바뀌면 다시 그린다.
+		if self._T.waiting then
+			local eng = self:Engrave()
+			self._T.waitT = (self._T.waitT or 0) - delta
+			if eng ~= nil and eng.ClaimSeq ~= self._T.seq then
+				self._T.waiting = false
+				local ok = string.sub(eng.ClaimMsg, 1, string.len("보상 획득")) == "보상 획득"
+				_UISoundLogic:Play(ok and "reward_get" or "fail")
+				if ok then self:PlayGetFx() end
+				log("[VRF] star popup claim done ok=" .. tostring(ok) .. " claimed=" .. tostring(self:Claimed()) .. " msg=" .. eng.ClaimMsg)
+				self:Refresh()
+				_RegionSelectLogic:Refresh()
+			elseif self._T.waitT <= 0 then
+				self._T.waiting = false
+				self:Refresh()
+			end
+		end
+		if not self:IsOpen() then return end
+		local sig = tostring(self:Total()) .. "|" .. tostring(self:Claimed())
+		if self._T.sig ~= sig then self:Refresh() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayGetFx()
+		-- 방금 받은 단계 줄에 받기 빛(fx_get).
+		for k = 0, self.Rows - 1 do
+			local idx = self._T.top + k
+			if idx >= (self._T.claimFrom or 0) and idx <= (self._T.claimTo or 0) then
+				local row = self:Row(k)
+				if isvalid(row) then _MainPanelLogic:UiFx(row:GetChildByName("FxGet"), "fx_get") end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(Entity e, string text, Color color)
+		if not isvalid(e) then return end
+		local t = e.TextGUIRendererComponent
+		if t.Text ~= text then t.Text = text end
+		if color ~= nil then t.FontColor = color end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Show(Entity e, boolean on)
+		if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh()
+		-- 누적 별 · 고정 4칸 내용 · 모두 받기 · 스크롤 막대.
+		if not isvalid(self.root) then return end
+		local total = self:Total()
+		local claimed = self:Claimed()
+		local ready = self:Ready()
+		local count = self:StageCount()
+		self._T.sig = tostring(total) .. "|" .. tostring(claimed)
+		self._T.top = self:ClampTop(self._T.top or 1)
+		if isvalid(self.totalText) then self.totalText.Text = tostring(total) end
+		local rw = self:Rewards()
+		for k = 0, self.Rows - 1 do
+			local row = self:Row(k)
+			local idx = self._T.top + k
+			if isvalid(row) then
+				local show = idx <= count
+				self:Show(row, show)
+				if show then
+					local got = idx <= claimed
+					local can = not got and idx <= ready
+					local content = row:GetChildByName("Content")
+					if isvalid(content) then
+						content.CanvasGroupComponent.GroupAlpha = (got or not can) and 0.5 or 1
+						self:SetText(content:GetChildByName("Target"), tostring(idx * self.StepStars), (got or can) and self.TextOn or self.TextOff)
+						for i = 0, 4 do
+							local r = content:GetChildByName("R" .. tostring(i))
+							local it = rw[i + 1]
+							if isvalid(r) and it ~= nil then
+								local icon = r:GetChildByName("Icon")
+								if isvalid(icon) and icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= it.icon then _IconLogic:Set(icon, it.icon) end
+								self:SetText(r:GetChildByName("Count"), tostring(it.n), nil)
+							end
+						end
+					end
+					local claim = row:GetChildByName("Claim")
+					self:Show(claim, can)
+					if can and isvalid(claim) then _UIButtonLogic:SetDisabled(claim, self._T.waiting == true) end
+					self:Show(row:GetChildByName("Got"), got)
+					self:Show(row:GetChildByName("Lock"), not got and not can)
+				end
+			end
+		end
+		local canAll = ready > claimed and not self._T.waiting
+		if isvalid(self.btnAll) then _UIButtonLogic:SetDisabled(self.btnAll.Entity, not canAll) end
+		-- 스크롤 막대: 단계가 4개보다 많을 때만
+		local over = count > self.Rows
+		self:Show(self.track, over)
+		if over and isvalid(self.thumb) then
+			local trackH = self.track.UITransformComponent.RectSize.y
+			local h = math.max(40, trackH * self.Rows / count)
+			local t = (self._T.top - 1) / math.max(1, count - self.Rows)
+			self.thumb.UITransformComponent.RectSize = Vector2(self.thumb.UITransformComponent.RectSize.x, h)
+			self.thumb.UITransformComponent.anchoredPosition = Vector2(0, (trackH - h) / 2 - t * (trackH - h))
+		end
+	end
+end

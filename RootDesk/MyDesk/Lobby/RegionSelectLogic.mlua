@@ -90,7 +90,8 @@ script RegionSelectLogic extends Logic
 		self:OnClick("MulSel/Text/Lock", function() self:ShowMulLockTip() end)
 		local lockE = self:E("MulSel/Text/Lock")
 		if isvalid(lockE) then _TooltipLogic:Register(lockE, function() self:ShowMulLockTip() end) end
-		self:OnClick("sectionChestButton0", function() self:Claim() end)
+		-- 2026-12-13: 상자를 누르면 바로 받지 않고 누적 별 보상 창(StarRewardLogic)을 연다
+		self:OnClick("sectionChestButton0", function() _TooltipLogic:Hide() _StarRewardLogic:Open() end)
 		self:ConnectTooltips()
 		-- 탑 층 칸 5개: 누르면 그 층 선택(입장·에너지 소모 없음), 칸 그림은 선택 × 입력 상태로 직접 칠한다
 		for k = 0, self.Slots - 1 do
@@ -153,14 +154,7 @@ script RegionSelectLogic extends Logic
 				_TooltipLogic:Register(e, show)
 			end
 		end
-		local chest = self:E("sectionChestButton0")
-		if isvalid(chest) then
-			self:On(chest, UITouchDownEvent, function()
-				if chest.ButtonComponent.Enable then return end
-				self:ShowChestTip(chest)
-			end)
-			_TooltipLogic:Register(chest, function() self:ShowChestTip(chest) end)
-		end
+		-- 누적 별 상자: 툴팁 대신 누르면 보상 창 (OnBeginPlay 의 OnClick)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -736,18 +730,23 @@ script RegionSelectLogic extends Logic
 		local total = self:TotalStars()
 		local claimedN = self:ChestGot()
 		local need = self:ChestNeed()
-		-- 표시 = 이번 상자 단계 진행 "모은 별 / 15" (예전 "누적 50 / 기준 15"는 받지 않은 상자가 쌓이면 뜻이 거꾸로 보였다, 2026-12-08). 누적·받을 상자 수는 툴팁
-		local stepStars = math.max(0, math.min(self.StarChestStars, total - claimedN * self.StarChestStars))
-		self:SetText("sectionCountPill/sectionCount", tostring(stepStars) .. " / " .. tostring(self.StarChestStars), nil)
+		-- 2026-12-13 사용자 요청: 표시 = 누적 별 / 아직 닿지 않은 다음 단계의 누적 목표 (예: 37 / 45). 게이지 = 그 단계(15개) 안 진행도.
+		-- 모든 단계에 닿았으면 누적 / 마지막 목표 + 꽉 찬 게이지. 받을 수 있는 상자는 빨간 점 + 알림, 누르면 보상 창.
+		local step = self.StarChestStars
+		local maxTarget = math.max(step, math.floor(self:Count() * 3 / step) * step)
+		local target = math.min(maxTarget, (math.floor(total / step) + 1) * step)
+		local frac = 1
+		if total < maxTarget then frac = (total - (target - step)) / step end
+		self:SetText("sectionCountPill/sectionCount", tostring(total) .. " / " .. tostring(target), nil)
 		if (self._T.hintTime or 0) <= 0 then
 			self:SetText("sectionHint", "", nil)
 		end
 		local fill = self:E("sectionGauge/sectionGaugeFill")
-		if isvalid(fill) then fill.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, (total - claimedN * self.StarChestStars) / self.StarChestStars)) end
+		if isvalid(fill) then fill.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, frac)) end
 		local chestReady = total >= need
 		local btn = self:E("sectionChestButton0")
 		if isvalid(btn) then
-			btn.ButtonComponent.Enable = chestReady and not self._T.claiming
+			btn.ButtonComponent.Enable = true
 			btn.SpriteGUIRendererComponent.ImageRUID = DataRef(chestReady and self.CompactNormal or self.CompactDisabled)
 			local fx = btn:GetChildByName("FxNotify")
 			if isvalid(fx) and fx.Enable ~= chestReady then _MainPanelLogic:UiNotify(fx, chestReady) end

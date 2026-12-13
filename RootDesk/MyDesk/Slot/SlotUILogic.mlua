@@ -78,7 +78,9 @@ script SlotUILogic extends Logic
 		for _, slot in ipairs(self._T.slots) do
 			local id = slot
 			self:Bind(self:Get("/Slot_" .. id), function()
+				-- 선택은 화면 전체에서 하나 (2026-12-13 사용자 확정): 장착 칸을 누르면 보유 장비 선택은 풀린다
 				self._T.slot = id
+				self._T.selId = 0
 				self:Refresh()
 			end)
 		end
@@ -398,6 +400,11 @@ script SlotUILogic extends Logic
 		local lv = cell.lv
 		local bonus = cell.bonus
 		local name = self._T.slotName[slot] or ""
+		-- 고른 보유 장비 (없거나 다른 부위면 해제). 고른 것이 있으면 장착 칸 선택 표시는 끈다 — 선택은 하나만
+		local inv = gear:ParseInv(gear.InvData)
+		if self._T.selId > 0 and (inv[self._T.selId] == nil or inv[self._T.selId].part ~= slot) then self._T.selId = 0 end
+		local selItem = nil
+		if self._T.selId > 0 then selItem = inv[self._T.selId] end
 		-- 칸 버튼·모드 버튼 (요청 중에는 칸·모드 전환을 막는다)
 		for no = 1, self.PartySlots do
 			local btn = self:Get("/Party" .. tostring(no))
@@ -458,16 +465,21 @@ script SlotUILogic extends Logic
 			end
 			-- 선택 부위 강조: 키트 fx_select_loop 맥동
 			local sel = self:Get("/Slot_" .. id .. "/Selected")
-			if isvalid(sel) then _MainPanelLogic:UiPulse(sel, id == slot) end
+			if isvalid(sel) then _MainPanelLogic:UiPulse(sel, id == slot and selItem == nil) end
 			-- 2026-12-12 사용자 요청: 테두리가 이중으로 보여 안쪽 굵은 테두리(SelRing)는 끈다. 바깥 Selected 만 쓴다
 			local ring = self:Get("/Slot_" .. id .. "/SelRing")
 			if isvalid(ring) and ring.Enable then ring:SetEnable(false) end
 		end
 		local icon = self:Get("/Preview/Icon")
-		local eqItem = gear:EquippedItem(slotNo, slot)
-		_EquipUILogic:SetCell(self:Get("/Preview"), eqItem)
+		-- 오른쪽 위 큰 칸: 지금 선택된 장비 (보유 장비를 골랐으면 그것, 아니면 고른 장착 칸의 장비)
+		local shown = selItem
+		if shown == nil then shown = gear:EquippedItem(slotNo, slot) end
+		_EquipUILogic:SetCell(self:Get("/Preview"), shown)
+		local shownId = 0
+		if shown ~= nil then shownId = shown.id end
+		log("[VRF] slot select one focus=" .. (selItem ~= nil and "inv" or "slot") .. " part=" .. slot .. " selId=" .. tostring(self._T.selId) .. " shownId=" .. tostring(shownId))
 		if isvalid(icon) then
-			icon:SetEnable(eqItem == nil)
+			icon:SetEnable(shown == nil)
 			_IconLogic:Set(icon, self._T.slotIcon[slot])
 			icon.SpriteGUIRendererComponent.Color = self.SlotSilhouetteColor
 		end
@@ -600,8 +612,9 @@ script SlotUILogic extends Logic
 		if self._T.selId > 0 then sel = inv[self._T.selId] end
 		local eqId = 0
 		if eqItem ~= nil then eqId = eqItem.id end
-		-- 장착 장비 카드 (이름 · 단계·등급 칩 · 능력치 큰 숫자). 고른 보유 장비와의 비교는 보여 주지 않는다(자동 장착 사용, 2026-12-08 사용자 확정)
-		self:PaintEqCard(gear, slot, eqItem)
+		-- 오른쪽 위 카드 (이름 · 단계·등급 칩 · 능력치 큰 숫자) = 지금 선택된 장비 하나 (2026-12-13 사용자 확정)
+		-- 보유 장비를 골랐으면 그 장비, 아니면 고른 장착 칸의 장비. 비교 표시는 하지 않는다(2026-12-08)
+		if sel ~= nil then self:PaintEqCard(gear, slot, sel) else self:PaintEqCard(gear, slot, eqItem) end
 		-- 보유 격자
 		local list = self:PartItems(gear, slot, job)
 		local sig = slot .. "|" .. tostring(slotNo) .. "|" .. job .. "|" .. gear.InvData .. "|" .. gear.EquipData .. "|" .. tostring(self._T.selId)
@@ -805,7 +818,7 @@ script SlotUILogic extends Logic
 		if id == 0 and eqItem == nil then return end
 		self._T.busy = self.BusyTimeout
 		self._T.msg = ""
-		_MainPanelLogic:UiFx(self:Get("/Preview/FxExec"), "fx_execute")
+		-- 장착·해제에는 이펙트를 쓰지 않는다 (2026-12-13 사용자 확정)
 		gear:RequestEquip(slotNo, slot, id)
 		self:Refresh()
 		log("[VRF] slot ui equip s" .. tostring(slotNo) .. " " .. slot .. " id=" .. tostring(id))
@@ -825,7 +838,7 @@ script SlotUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void HandleEquipResult(Component gear, string code, string result)
-		-- 장착·자동 장착 결과 → 메시지와 연출.
+		-- 장착·해제·자동 장착 결과 → 메시지만 (이펙트 없음, 2026-12-13 사용자 확정).
 		local f = gear:Split(result, ":")
 		if code == "ok" then
 			if f[1] == "eequip" then
@@ -834,7 +847,6 @@ script SlotUILogic extends Logic
 					self._T.msg = "해제했습니다"
 				else
 					self._T.msg = "<color=#347F24>장착했습니다</color>"
-					self:PlayFx(true)
 				end
 			elseif f[1] == "eautoeq" then
 				self._T.selId = 0
@@ -842,14 +854,13 @@ script SlotUILogic extends Logic
 					self._T.msg = "이미 가장 좋은 장비입니다"
 				else
 					self._T.msg = "<color=#347F24>" .. tostring(f[2]) .. "칸 바꿨습니다</color>"
-					self:PlayFx(true)
 				end
 			end
 		else
 			local errs = { err_lobby = "로비에서만 바꿀 수 있습니다", err_job = "<color=#D94545>직업이 맞지 않습니다</color>", err_arg = "잘못된 요청입니다" }
 			self._T.msg = errs[code] or ("요청 실패 (" .. tostring(code) .. ")")
 		end
-		log("[VRF] slot ui equip result " .. tostring(code) .. " " .. result)
+		log("[VRF] slot ui equip result " .. tostring(code) .. " " .. result .. " fx=none")
 	end
 
 	@ExecSpace("ClientOnly")

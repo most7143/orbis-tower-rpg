@@ -2637,14 +2637,19 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method table AccFiltered(table st)
+	method table AccFiltered(table st, string job)
 		-- 거르기(전체·반지·펜던트·귀고리): 63종 표 순서 그대로(부위마다 일반 3 · 레어 3 · 에픽 3 · 유니크 5 · 레전더리 7). 보유 안 한 것도 흐리게 보인다.
+		-- 2026-12-13 사용자 확정: 어느 캐릭터든 장착 중인 장신구는 목록에서 뺀다(앞으로 당김). 그 캐릭터에서 해제하면 다시 나타난다.
 		local slots = { "", "Ring", "Pendant", "Earring" }
 		local want = slots[self._T.accFilter or 1] or ""
 		local list = {}
 		if st.gear == nil then return list end
+		local worn = {}
+		for _, parts in pairs(st.eq or {}) do
+			for _, id in pairs(parts) do worn[id] = true end
+		end
 		for _, d in ipairs(st.gear:AccAllList()) do
-			if want == "" or d.slot == want then table.insert(list, d) end
+			if (want == "" or d.slot == want) and not worn[d.id] then table.insert(list, d) end
 		end
 		return list
 	end
@@ -2811,6 +2816,16 @@ script CharacterUILogic extends Logic
 		if gear == nil then return end
 		local slotIds = { "Ring", "Pendant", "Earring" }
 		local mine = st.eq[job] or {}
+		-- 고른 보유 칸 장신구를 이 캐릭터가 끼게 되면 목록에서 빠지므로, 선택을 그 장착 칸으로 옮긴다 (선택은 하나)
+		if (self._T.accSel or "") ~= "" then
+			for k, sid in ipairs(slotIds) do
+				if mine[sid] == self._T.accSel then
+					self._T.accSel = ""
+					self._T.accSlot = k
+					break
+				end
+			end
+		end
 		self._T.accStarN = 0
 		for k = 1, 3 do
 			local rel = "Detail/PAcc/Slot" .. tostring(k)
@@ -2842,7 +2857,7 @@ script CharacterUILogic extends Logic
 		end
 		self:RefreshSetBox(job, st)
 		for k = 1, 4 do _UIButtonLogic:SetSelected(self:E("Detail/PAcc/F" .. tostring(k)), k == (self._T.accFilter or 1)) end
-		local list = self:AccFiltered(st)
+		local list = self:AccFiltered(st, job)
 		local per = self.AccPerPage
 		local pages = math.max(1, math.ceil(#list / per))
 		self._T.accPage = math.max(1, math.min(pages, self._T.accPage or 1))
@@ -2864,18 +2879,9 @@ script CharacterUILogic extends Logic
 					if o == nil then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0.35) end
 				end
 				self:SetGradeFrame(rel .. "/Grade", gear, d.grade, true)
-				local owner = gear:AccOwnerOf(st.eq, d.id)
 				self:SetStarTag(rel, o ~= nil and o.star or 0)
-				self:SetShown(rel .. "/OwnerBg", owner ~= "")
-				if owner ~= "" then
-					local roster = self:Roster()
-					local nm = owner
-					if roster ~= nil then
-						local oc = (roster:ParseCharData(roster.CharData) or {})[owner]
-						nm = self:PlainName(roster:TierName(owner, oc ~= nil and oc.tier or 1))
-					end
-					self:SetText(rel .. "/OwnerBg/Text", nm, nil)
-				end
+				-- 장착 중인 장신구는 목록에 없으므로 칸 아래 캐릭터 이름 띠는 늘 끈다
+				self:SetShown(rel .. "/OwnerBg", false)
 				_UIButtonLogic:SetSelected(self:E(rel), d.id == self._T.accSel)
 			end
 		end
@@ -2939,8 +2945,18 @@ script CharacterUILogic extends Logic
 		local key = job .. ":" .. tostring(ownedN) .. ":" .. tostring(selId) .. ":" .. tostring(gear.AccEquip) .. ":" .. tostring(gear.AccData)
 		if self._T.accLogKey ~= key then
 			self._T.accLogKey = key
-			log("[VRF] charui acc job=" .. job .. " owned=" .. tostring(ownedN) .. " page=" .. tostring(self._T.accPage) .. "/" .. tostring(pages) .. " sel=" .. tostring(selId) .. " auto=" .. tostring(canAny) .. " starTags=" .. tostring(self._T.accStarN or 0))
+			log("[VRF] charui acc job=" .. job .. " owned=" .. tostring(ownedN) .. " page=" .. tostring(self._T.accPage) .. "/" .. tostring(pages) .. " sel=" .. tostring(selId) .. " auto=" .. tostring(canAny) .. " starTags=" .. tostring(self._T.accStarN or 0) .. " listN=" .. tostring(#list) .. " wornAll=" .. tostring(self:AccWornCount(st)) .. " accSlot=" .. tostring(self._T.accSlot or 0))
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer AccWornCount(table st)
+		-- 모든 캐릭터가 장착 중인 장신구 수 (검증 로그용).
+		local n = 0
+		for _, parts in pairs(st.eq or {}) do
+			for _, _ in pairs(parts) do n = n + 1 end
+		end
+		return n
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2992,7 +3008,7 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnAccEquip()
-		-- 장착: 고른 장신구를 지금 캐릭터의 그 부위 칸에 (다른 캐릭터가 꼈으면 옮겨 낌).
+		-- 장착: 고른 장신구를 지금 캐릭터의 그 부위 칸에 (목록에는 아무도 안 낀 장신구만 나온다).
 		local st = self:AccState()
 		local id = self:AccSelId(st)
 		if st.gear == nil or st.own[id] == nil then return end

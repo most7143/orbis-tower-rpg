@@ -2165,29 +2165,45 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("Server")
 	method void RequestClaimStarChest()
-		-- 누적 별 상자 수령: 전체 별이 (받은 개수 + 1) × StarChestStars 이상이면 1개 지급하고 바로 저장 (중복 수령 차단).
+		-- 누적 별 상자 다음 단계 1개 수령 (결과 화면 등 옛 호출용). 판정은 ClaimStarUpTo.
 		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		local claimed = (self._T.claims or {})[self.StarChestKey] or 0
+		self:ClaimStarUpTo(claimed + 1)
+	end
+
+	@ExecSpace("Server")
+	method void RequestClaimStarStage(integer stage)
+		-- 2026-12-13 별 보상 창: 단계 번호(1 = 누적 15, 2 = 30 …)를 받아 그 단계까지 받는다. 받은 단계·미달 단계는 거절.
+		-- 앞 단계가 아직 안 받은 채 남아 있으면 함께 받는다(받은 개수 하나로 저장하는 형식 그대로 — 옛 저장 호환).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:ClaimStarUpTo(stage)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClaimStarUpTo(integer stage)
+		-- 누적 별 상자 수령: 받은 개수 claimed < stage 이고 전체 별이 stage × StarChestStars 이상이면 claimed+1 ~ stage 를 지급하고 바로 저장.
+		-- 한 단계 = 깃털 StarChestFeathers + SectionData 보너스 표식(StarChestSectionBase+n:4 → PlayerRoster 다이아·PlayerGear 큐브·PlayerPet 뽑기권이 한 번씩 지급).
 		local function reply(msg)
 			self.ClaimMsg = msg
 			self.ClaimSeq = self.ClaimSeq + 1
 			log("[VRF] star chest claim: " .. msg)
 		end
 		if not self.StarLoaded or not self.SkillLoaded or not self.GraceLoaded then reply("보상 정보를 불러오는 중입니다") return end
-		-- 2026-12-06: 깃털은 축복 해금(층수) 뒤부터. 그 전에는 받지 않고 남겨 둔다.
-		if not _UnlockRules:IsOpen(self.Entity, "Grace") then reply(_UnlockRules:LockText("Grace")) return end
+		-- 2026-12-13: 축복(15층) 해금 전에도 받는다(사용자 확정). 깃털은 쌓아 두었다가 축복이 열리면 쓴다.
 		local claimed = self._T.claims[self.StarChestKey] or 0
-		local need = (claimed + 1) * self.StarChestStars
+		if stage <= claimed then reply("이미 받은 보상입니다") return end
+		local need = stage * self.StarChestStars
 		local total = self:TotalStars()
 		if total < need then reply("별이 부족합니다") return end
-		local n = claimed + 1
-		self._T.claims[self.StarChestKey] = n
-		self._T.claims[self.StarChestSectionBase + n] = 4
-		if self.StarChestFeathers > 0 then self:AddFeathers(self.StarChestFeathers) end
+		local cnt = stage - claimed
+		for n = claimed + 1, stage do self._T.claims[self.StarChestSectionBase + n] = 4 end
+		self._T.claims[self.StarChestKey] = stage
+		if self.StarChestFeathers > 0 then self:AddFeathers(self.StarChestFeathers * cnt) end
 		self:SyncStars()
 		self:SaveStars()
 		self:FlushGrace()
-		log("[VRF] star chest n=" .. tostring(n) .. " total=" .. tostring(total) .. " need=" .. tostring(need))
-		reply("보상 획득! 여신의 깃털 +" .. tostring(self.StarChestFeathers))
+		log("[VRF] star chest stage=" .. tostring(stage) .. " from=" .. tostring(claimed + 1) .. " cnt=" .. tostring(cnt) .. " total=" .. tostring(total) .. " feathers=" .. tostring(self.Feathers) .. " graceOpen=" .. tostring(_UnlockRules:IsOpen(self.Entity, "Grace")))
+		reply("보상 획득! 여신의 깃털 +" .. tostring(self.StarChestFeathers * cnt))
 	end
 
 
