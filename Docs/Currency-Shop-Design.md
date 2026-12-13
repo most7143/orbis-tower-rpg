@@ -162,7 +162,7 @@
 | 레드 다이아 | 다이아·패키지를 살 때 씁니다 |
 | 입장 에너지 | 탑에 들어갈 때 씁니다 |
 
-- 설명이 붙는 화면: 일일 상점·메소/다이아 구매 카드(`ShopUILogic.ShowTip`), 판 보상 상자 칸(`BattleHUDLogic`), 보스 선택 보상(`BossSelectLogic.ShowRewardTip`), 방치 보상 칸(`OfflineUILogic.ShowCellTip`), 캐릭터 정보 비약 게이지(`CharacterUILogic.ShowBookTip`), 임무·퀘스트·출석 보상 칸, 심연 상점 비약·큐브·코인, 지역 선택 깃털.
+- 설명이 붙는 화면: 일일 상점·메소/다이아 구매 카드(`ShopUILogic.ShowTip`), 판 보상 상자 칸(`BattleHUDLogic`), 보스 선택 보상(`BossSelectLogic.ShowRewardTip`), 방치 보상 칸(`OfflineUILogic.ShowCellTip`), 캐릭터 정보 비약 게이지(`CharacterUILogic.ShowBookTip`), 임무·퀘스트·출석 보상 칸, 심연 상점 비약·큐브·코인, 지역 선택 깃털, **로비 위쪽 재화 줄**(메소·다이아·레드 다이아 칸 전체, 번개 칸은 아이콘만 — 칸 나머지는 에너지 상점, `LobbyUILogic.BindWalletTips`, 키 meso·dia·red·energy, 눌림은 `.builder-work/lobby_wallet_tip/build.cjs`로 ButtonComponent 추가, 2026-12-13).
 
 ## 7. 패키지 탭 (사용자 확정 2026-12-08)
 

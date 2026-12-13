@@ -2397,14 +2397,6 @@ script CharacterUILogic extends Logic
 		self:Bind(self:E("Detail/PAcc/Info/BtnChaos"), function() self:OnAccChaos() end)
 		self:Bind(self:E("Detail/PAcc/Info/BtnEquip"), function() self:OnAccEquip() end)
 		self:Bind(self:E("Detail/PAcc/Info/BtnUnequip"), function() self:OnAccUnequip() end)
-		-- 적용 중인 세트 효과 판 (2026-12-13): 누르면 단계별 세트 툴팁
-		local setBox = self:E("Detail/PAcc/SetBox")
-		if isvalid(setBox) then
-			self:Bind(setBox, function() self:ShowSetTip("Detail/PAcc/SetBox") end)
-			_TooltipLogic:Register(setBox, function() self:ShowSetTip("Detail/PAcc/SetBox") end)
-			self._T.tipTargets = self._T.tipTargets or {}
-			table.insert(self._T.tipTargets, setBox)
-		end
 		self:ApplyPage()
 	end
 
@@ -2725,86 +2717,62 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshSetBox(string job, table st)
-		-- 적용 중인 세트 효과 판 (2026-12-13 사용자 피드백): 장착 칸 아래 SetBox 하나.
-		-- 이 캐릭터가 2개 이상 낀 세트 = 아이콘 + "세트 이름 n/3" + 켜진 단계 효과(초록, 낀 조각 최저 별 반영). 없으면 회색 한 줄. 누르면 단계별 전체 툴팁.
+		-- 적용 중인 세트 효과 판 (2026-12-13 사용자 요청): 장착 칸 아래 SetBox 하나, 누르지 않아도 바로 보인다(툴팁·버튼 없음).
+		-- 이 캐릭터가 2개 이상 낀 세트 = 아이콘 + "세트 이름 n/3" + 2세트 줄 + 3세트 줄.
+		-- 효과 하나당 한 줄. 켜진 단계는 초록 굵게, 안 켜진 단계는 회색 #8C929C(밝은 판 위라 툴팁의 #B4BAC4 보다 진하게). 값은 낀 조각 최저 별 배율(AccSetStarMul) 반영, SetCdReset 은 배율 없음.
+		-- 켜진 세트가 없으면 회색 "활성화된 세트효과 없음" 한 줄.
 		local rel = "Detail/PAcc/SetBox"
 		local box = self:E(rel)
 		local gear = st.gear
 		if not isvalid(box) or gear == nil then return end
-		self._T.accChipSet = self._T.accChipSet or {}
 		local mine = st.eq[job] or {}
 		local best = nil
 		for setId, v in pairs(gear:AccSetState(mine, st.own)) do
 			if v.n >= 2 and (best == nil or v.n > best.n) then best = { id = setId, n = v.n, minStar = v.minStar } end
 		end
-		local on = best ~= nil and gear:AccSet(best.id) ~= nil
-		self._T.accChipSet[rel] = on and best.id or ""
-		self:SetShown(rel .. "/Icon", on)
-		self:SetShown(rel .. "/Name", on)
-		self:SetShown(rel .. "/Eff", on)
+		local s = nil
+		if best ~= nil then s = gear:AccSet(best.id) end
+		local on = s ~= nil
+		for _, n in ipairs({ "Icon", "Name", "T2Tag", "T2Eff", "T3Tag", "T3Eff" }) do self:SetShown(rel .. "/" .. n, on) end
+		self:SetShown(rel .. "/Eff", false)
 		self:SetShown(rel .. "/Empty", not on)
-		if isvalid(box.ButtonComponent) then box.ButtonComponent.Enable = on end
 		if not on then
-			self:SetText(rel .. "/Empty", "적용 중인 세트 효과 없음", nil)
+			self:SetText(rel .. "/Empty", "활성화된 세트효과 없음", nil)
 			if self._T.accSetLog ~= "none" then
 				self._T.accSetLog = "none"
 				log("[VRF] charui acc setbox job=" .. job .. " set=none")
 			end
 			return
 		end
-		local s = gear:AccSet(best.id)
 		local icon = ""
 		local pd = gear:AccDef(s.pieces["Pendant"] or s.iconItem or "")
 		if pd ~= nil then icon = pd.icon or "" end
 		_IconLogic:Set(self:E(rel .. "/Icon"), icon)
 		self:SetText(rel .. "/Name", s.name .. " 세트  " .. tostring(best.n) .. "/3", nil)
-		local parts = {}
-		for _, e in ipairs(gear:AccSetEffects(best.id, best.n, best.minStar)) do table.insert(parts, gear:AccOptLabel(e[1], e[2])) end
-		self:SetText(rel .. "/Eff", table.concat(parts, " · "), nil)
-		local key = job .. ":" .. best.id .. ":" .. tostring(best.n) .. ":" .. tostring(best.minStar)
-		if self._T.accSetLog ~= key then
-			self._T.accSetLog = key
-			log("[VRF] charui acc setbox job=" .. job .. " set=" .. best.id .. " n=" .. tostring(best.n) .. " min=" .. tostring(best.minStar) .. " effs=" .. tostring(#parts))
-		end
-	end
-
-	@ExecSpace("ClientOnly")
-	method void ShowSetTip(string rel)
-		-- 세트 칩 툴팁: 세트 이름 · 지금 캐릭터 낀 수와 최저 별 · 2세트/3세트 효과(켜진 단계 초록 굵게, 꺼진 단계 밝은 회색 #B4BAC4).
-		local setId = (self._T.accChipSet or {})[rel] or ""
-		local st = self:AccState()
-		local gear = st.gear
-		if gear == nil then return end
-		local s = gear:AccSet(setId)
-		if s == nil then return end
-		local mine = st.eq[self._T.sel or ""] or {}
-		local state = gear:AccSetState(mine, st.own)[setId] or { n = 0, minStar = 0 }
-		local mul = gear:AccSetStarMul(state.minStar)
-		local function join(list)
+		local mul = gear:AccSetStarMul(best.minStar)
+		local onColor = Color(0.20, 0.50, 0.14, 1)
+		local offColor = Color(0.549, 0.573, 0.612, 1)
+		for k = 2, 3 do
+			local list = s.pc2
+			if k == 3 then list = s.pc3 end
 			local parts = {}
-			for _, e in ipairs(list) do
+			for _, e in ipairs(list or {}) do
 				local v = e[2]
 				if e[1] ~= "SetCdReset" then v = math.floor(v * mul * 100 + 0.5) / 100 end
 				table.insert(parts, gear:AccOptLabel(e[1], v))
 			end
-			return table.concat(parts, "\n")
+			local lit = best.n >= k
+			local tag = tostring(k) .. "세트"
+			local eff = table.concat(parts, "\n")
+			if lit then eff = "<b>" .. eff .. "</b>" end
+			self:SetText(rel .. "/T" .. tostring(k) .. "Tag", tag, lit and onColor or offColor)
+			self:SetText(rel .. "/T" .. tostring(k) .. "Eff", eff, lit and onColor or offColor)
 		end
-		local function tier(k, list)
-			local on = state.n >= k
-			local head = tostring(k) .. "세트"
-			if on then
-				return "<b><color=#8BE36B>" .. head .. "</color></b>\n<color=#8BE36B>" .. join(list) .. "</color>"
-			end
-			return "<color=#B4BAC4>" .. head .. "\n" .. join(list) .. "</color>"
+		local key = job .. ":" .. best.id .. ":" .. tostring(best.n) .. ":" .. tostring(best.minStar)
+		if self._T.accSetLog ~= key then
+			self._T.accSetLog = key
+			log("[VRF] charui acc setbox job=" .. job .. " set=" .. best.id .. " n=" .. tostring(best.n) .. " min=" .. tostring(best.minStar) .. " mul=" .. tostring(mul))
 		end
-		local top = "착용 " .. tostring(state.n) .. "/3"
-		if state.n > 0 then top = top .. "  ·  최저 ★" .. tostring(state.minStar) end
-		local body = top .. "\n\n" .. tier(2, s.pc2) .. "\n\n" .. tier(3, s.pc3)
-		-- 툴팁 기준은 칩이 아니라 칩이 든 칸 전체(장착 칸·정보창): 칸 위/아래에 떠서 칸 내용을 가리지 않게 (2026-12-13, 칩 다시 누르면 닫힘)
-		local anchorE = self:E(rel)
-		if not isvalid(anchorE) then return end
-		_TooltipLogic:ShowText(anchorE, s.name .. " 세트", body)
-		log("[VRF] charui acc set tip rel=" .. rel .. " set=" .. setId .. " n=" .. tostring(state.n) .. " min=" .. tostring(state.minStar))
 	end
 
 	@ExecSpace("ClientOnly")
