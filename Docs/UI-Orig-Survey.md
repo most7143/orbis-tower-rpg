@@ -4,7 +4,7 @@
 
 - 목적: 인게임 UI 전반 개편에 쓸 원본 그림 후보 정리. 읽기 전용 조사이며 게임 파일·Maker는 건드리지 않았다.
 - 기준: [UI-Design-System.md](UI-Design-System.md) — 차콜 외곽 + 밝은 내부, 파랑 = 탭·선택, 초록 = 성장 실행, 글자 최소.
-- 원본 위치: `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/UI/_Canvas/` (아래 경로는 이 폴더 기준). 23·24번만 `_Resources/Effect/_Canvas/`.
+- 원본 위치: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/UI/_Canvas/` (아래 경로는 이 폴더 기준). 23·24번만 `_Resources/Effect/_Canvas/`.
 - 대조표: [output/preview/ui_survey/ui_orig_candidates.png](../output/preview/ui_survey/ui_orig_candidates.png) — 번호는 아래 표의 번호와 같다.
 - 원본은 대부분 작은 픽셀 그림이다. 지금까지처럼 nearest 2배(또는 3배) 확대, Point 필터로 올리는 것을 전제로 한다.
 - 적합도: **맞음** = 그대로 써도 기준과 어울림 / **색 바꾸면** = 형태는 좋고 색만 기준색으로 바꾸면 됨 / **안 맞음** = 참고만.

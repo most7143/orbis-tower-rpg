@@ -1,10 +1,10 @@
 # 빌드 돌파 원본 이펙트 업로드 준비 (2026-12-09).
 #   python3 prepare.py  → sprites.json (메이커 upload_sprites 입력), plan.json (클립 구성·코드 속성 대응)
-# 원본: orig_nodes.json (최신메이플데이터_XML Skill/_root.xml 에서 뽑은 대상 스킬 노드), 그림: 최신메이플데이터/_Resources
+# 원본: orig_nodes.json (2026_KMS_v1.2.421 Skill/_root.xml 에서 뽑은 대상 스킬 노드), 그림: 2026_KMS_v1.2.421/_Resources
 # 피벗 = (origin.x / 폭, 1 - origin.y / 높이). delay 0 은 100ms. 같은 그림·같은 피벗은 한 번만 올린다.
 import json, os, struct
 H = os.path.dirname(os.path.abspath(__file__))
-RES = '/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+RES = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 D = json.load(open(H + '/orig_nodes.json', encoding='utf-8'))
 
 # (클립 이름, 원본 ID, 노드, 프레임 범위(None=전부), 코드 속성, 설명)

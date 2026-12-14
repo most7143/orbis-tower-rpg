@@ -7,7 +7,7 @@
 이 문서는 기획 보강안으로 시작했고 대부분 구현됐다(진행 표 참고). 근거는 현재 코드(`RootDesk/MyDesk/Tower/TowerRunManager.mlua` 등), 표(`RootDesk/MyDesk/Data/*.csv`), 기존 문서(`Docs/Run-Shop-Redesign.md`, `Archive/Docs-20261208/Character-Skill-Deck-Redesign.md`, `Archive/Docs-20261208/Game-Design-Review-2026-12-03.md`)와 비슷한 장르 조사(맨 아래 출처)다.
 
 지켜야 할 프로젝트 규칙:
-- **원본 리소스만 쓴다.** 아이콘·이펙트·배경·효과음은 `/Volumes/P7/MapleStoryWorld/최신메이플데이터`(`Skill/`, `UI/`, `Mob/`, `_Resources/...`)에서 고르고 MSW RUID는 msw-search로 찾는다. 고친 그림은 `수정한리소스/`에 같은 경로로 저장하고 README에 남긴다. 고르면 `output/preview/`에 원본·MSW 썸네일 비교 그림을 만든다.
+- **원본 리소스만 쓴다.** 아이콘·이펙트·배경·효과음은 `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421`(`Skill/`, `UI/`, `Mob/`, `_Resources/...`)에서 고르고 MSW RUID는 msw-search로 찾는다. 고친 그림은 `수정한리소스/`에 같은 경로로 저장하고 README에 남긴다. 고르면 `output/preview/`에 원본·MSW 썸네일 비교 그림을 만든다.
 - **UI 글자는 최소로 둔다.** 새 카드·배너·표식은 아이콘·테두리·색으로 구분한다. 설명은 길게 누르면 뜨는 툴팁(`_TooltipLogic`)으로 뺀다. 화면에 문장을 늘어놓지 않는다.
 - 실행 버튼은 공용 버튼(초록 = 일반, 파랑 = 특수, 회색 = 보조)을 쓰고, 4상태와 비활성 입력 차단을 지킨다.
 - 오른쪽 위 시스템 버튼 영역(x≥740, y≥410)에는 누르는 UI를 두지 않는다.

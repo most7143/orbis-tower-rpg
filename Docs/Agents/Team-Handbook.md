@@ -35,7 +35,7 @@
 - 스크롤 목록은 **고정 칸 + 내용 교체**(기준: `Lobby/RegionSelectLogic.mlua`). Clone·ScrollLayoutGroup 자식 늘리기 금지.
 
 ### 리소스
-- 원본 데이터 기준: 외장 SSD `/Volumes/P7/MapleStoryWorld/최신메이플데이터`(스킬·몬스터 수치는 `최신메이플데이터_XML/Packs/`). 없으면 예전 폴더로 대신하지 말고 보고.
+- 원본 데이터 기준: 외장 SSD `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421`(스킬·몬스터 수치는 `2026_KMS_v1.2.421/Packs/`). 없으면 예전 폴더로 대신하지 말고 보고.
 - MSW RUID는 `msw-search` 스킬로 찾는다. 고른 리소스는 원본·MSW 그림 나란히 `output/preview/`에 미리보기.
 - 원본을 고쳐 쓰면 `/Volumes/P7/MapleStoryWorld/수정한리소스/`에 같은 경로로 저장 + `README.txt` 기록. 직접 업로드: `asset_create_account_resource_storage_item` → presigned URL에 `curl -X PUT` → 같은 도구에 `fileUrl`(쿼리 없는 경로로 됨). **소리는 mp3면 2단계가 실패하니 ogg로 바꿔 올린다**(방법: `Docs/UI/UI-Kit-Guide.md` "UI 소리 기준").
 - 리소스가 없으면 멈추지 말고 임시로 넣고 "빠진 리소스 표"를 보고.

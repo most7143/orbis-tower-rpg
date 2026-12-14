@@ -1,6 +1,6 @@
 import json
 from PIL import Image, ImageDraw, ImageFont, ImageSequence
-RES='/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+RES='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 F=ImageFont.truetype('/System/Library/Fonts/AppleSDGothicNeo.ttc',15)
 d=json.load(open('orig.json'))
 def node(sid,path):

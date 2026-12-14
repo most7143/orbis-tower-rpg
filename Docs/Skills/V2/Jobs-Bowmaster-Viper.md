@@ -5,10 +5,10 @@
 - 작성일: 2026-11-24 · 상태: **설계 초안 (게임 코드·데이터 미수정)**
 - 같은 형식 문서: `Jobs-Hero-Bishop-NightLord.md`(담당 A), 연출 기술: `Skill-FX-Tech.md`(기술 담당)
 - 근거 데이터
-  - 스킬 XML: `/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Skill/Skill/_root.xml` (300·310·311·312·314 / 500·510·511·512·514 / 40003·40005)
-  - 캐릭터 동작 길이: `/Volumes/P7/MapleStoryWorld/최신메이플데이터/Character/Character/_root.xml` 의 `00002000.img` (동작별 프레임 delay)
-  - 그림: `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/Skill/_Canvas/<직업>.img/skill/<id>/...`
-  - 툴팁 원문: `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Strings/Skill.xml` (desc·h)
+  - 스킬 XML: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Skill/Skill/_root.xml` (300·310·311·312·314 / 500·510·511·512·514 / 40003·40005)
+  - 캐릭터 동작 길이: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Character/Character/_root.xml` 의 `00002000.img` (동작별 프레임 delay)
+  - 그림: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/Skill/_Canvas/<직업>.img/skill/<id>/...`
+  - 툴팁 원문: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Strings/Skill.xml` (desc·h)
 - 미리보기: `output/preview/v2_bowmaster_fx.png`, `output/preview/v2_viper_fx.png`
 
 ## 0. 공통 규칙 (이 문서의 읽는 법)

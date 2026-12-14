@@ -4,7 +4,7 @@ import json, os, re, sys
 from PIL import Image, ImageDraw, ImageFont
 
 W = sys.argv[1]
-ROOT = "/Volumes/P7/MapleStoryWorld/최신메이플데이터"
+ROOT = "/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421"
 MAPX = ROOT + "/Map/Map/Map/Map%s.xml"
 BACK = ROOT + "/_Resources/Map/Back/_Canvas/%s.img/back/%s.png"
 MOB = ROOT + "/_Resources/Mob/_Canvas/%s.img"

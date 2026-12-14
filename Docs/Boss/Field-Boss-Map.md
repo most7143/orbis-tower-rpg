@@ -8,7 +8,7 @@
 
 ## 1. 근거 자료와 판정 방법
 
-모두 외장 SSD `/Volumes/P7/MapleStoryWorld/최신메이플데이터` 기준이다.
+모두 외장 SSD `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421` 기준이다.
 
 | 항목 | 근거 파일 | 비고 |
 |---|---|---|

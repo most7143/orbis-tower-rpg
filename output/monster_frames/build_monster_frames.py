@@ -1,8 +1,8 @@
 import re,csv,pickle,struct,os,json
 import xml.etree.ElementTree as ET
 P='/Users/seogeon-u/orbis-tower-rpg/RootDesk/MyDesk/Data/'
-ROOT='/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Mob/Mob/_root.xml'
-RES='/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+ROOT='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Mob/Mob/_root.xml'
+RES='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 s=open(ROOT,encoding='utf-8').read()
 idx=pickle.load(open('idx.pkl','rb'))
 _cache={}
@@ -64,7 +64,7 @@ def actions(mid,depth=0):
     return acts,mid
 # names
 names={}
-for m in re.finditer(r'<entry id="(\d+)" path="[^"]*" name="([^"]*)"',open('/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Strings/Mob.xml',encoding='utf-8').read()):
+for m in re.finditer(r'<entry id="(\d+)" path="[^"]*" name="([^"]*)"',open('/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Strings/Mob.xml',encoding='utf-8').read()):
     names.setdefault(m.group(2).strip(),[]).append(m.group(1).zfill(7))
 mons=list(csv.DictReader(open(P+'MonsterTable.csv',encoding='utf-8-sig')))
 boss=list(csv.DictReader(open(P+'BossTable.csv',encoding='utf-8-sig')))

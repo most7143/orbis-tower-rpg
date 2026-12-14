@@ -6,8 +6,8 @@ import sys, os, json, re, collections
 import xml.etree.ElementTree as ET
 from PIL import Image, ImageOps
 from render_back import map_node, vals, footholds
-XMLD = '/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Map/Map/'
-RES = '/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+XMLD = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Map/Map/'
+RES = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 _src = {}
 _imgs = {}
 

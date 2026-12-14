@@ -1,7 +1,7 @@
 # 심연 전투 화면 위쪽 스테이지 표시 시안: 현재 vs 심연 A(권장)·B·C + 구역 이름 띠·보스 스테이지 경고
 import os
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
-R = "/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/UI/_Canvas/"
+R = "/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/UI/_Canvas/"
 SHOT = "/Users/seogeon-u/orbis-tower-rpg/output/preview/ui_review/80_top_after.png"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "abyss_stagebar_options.png")
 F = lambda s: ImageFont.truetype("/System/Library/Fonts/AppleSDGothicNeo.ttc", s)

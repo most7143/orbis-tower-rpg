@@ -1,5 +1,5 @@
 import re,pickle
-s=open('/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Mob/Mob/_root.xml',encoding='utf-8').read()
+s=open('/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Mob/Mob/_root.xml',encoding='utf-8').read()
 idx={}
 for m in re.finditer(r'\n  <img name="(\d+)\.img"',s):
     idx[m.group(1)]=m.start()+1

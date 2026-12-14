@@ -227,7 +227,7 @@
 (개발자 겸 테스트 에이전트, 2026-12-10 03:57~04:15. Maker 플레이 1회, 디버그 판 `DebugStartFloor(1)` · 저장 호출 없음 · stop으로 값 원복. 커밋 안 함.)
 
 ### 1. 붉은 길 포탈 검은 조각 — 수정본 업로드·적용 (업로드 성공)
-- 원본 `최신메이플데이터/_Resources/Map/_Canvas/MapHelper.img/portal/game/pv/9/0~13.png`(14프레임)에서 검은 픽셀(밝기 최댓값 < 24, 알파 ≥ 128) 중 **굵기 3px 이상 덩어리(3×3 열림 연산)와 그 1px 가장자리, 주변에 색 픽셀이 없는 고립 점만** 투명하게 했다. 얼굴 윤곽선·눈 같은 1~2px 검은 선, 색·크기·위치·프레임 수는 그대로(실루엣 유지). 프레임당 2,512~3,546픽셀.
+- 원본 `2026_KMS_v1.2.421/_Resources/Map/_Canvas/MapHelper.img/portal/game/pv/9/0~13.png`(14프레임)에서 검은 픽셀(밝기 최댓값 < 24, 알파 ≥ 128) 중 **굵기 3px 이상 덩어리(3×3 열림 연산)와 그 1px 가장자리, 주변에 색 픽셀이 없는 고립 점만** 투명하게 했다. 얼굴 윤곽선·눈 같은 1~2px 검은 선, 색·크기·위치·프레임 수는 그대로(실루엣 유지). 프레임당 2,512~3,546픽셀.
 - 저장: `/Volumes/P7/MapleStoryWorld/수정한리소스/_Resources/Map/_Canvas/MapHelper.img/portal/game/pv/9/0~13.png`(원본 경로), 정렬 캔버스본 `수정한리소스/route_portals/trial/000~013.png` + 스크립트 `fix_black_blocks.py`, `README.txt` 기록. 프로젝트 사본 `output/animations/route_portals/trial/`.
 - 업로드: `asset_create_account_resource_storage_item`(sprite/portal) → presigned PUT(200) → `fileUrl` 2단계로 14장 모두 성공(`red_route_portal_000~013`), 보스 포탈과 같은 속성(pivot 0.4725·0, Point, Clamp)을 `asset_update_resource_storage_info`로 넣음. 2단계 `fileUrl`은 쿼리 없는 경로만으로도 된다.
 - 적용(붉은 길만): `TowerPortal.TrialFrameRUIDs`(새 property, 14개) + `PrepareVisual`에서 `trial`은 이 목록 사용(붉은 틴트·배율 그대로), `TowerRunManager.PortalRUIDs`의 `trial:` 첫 프레임 `b10dd23e…`, 붉은 길 배너 아이콘 `BattleHUDLogic.TrialIconRUID`도 같은 그림.

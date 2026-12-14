@@ -1,8 +1,8 @@
 # 원본 몬스터 동작별 프레임(기준점·delay·그림 경로)과 info 추출
 import re, sys, json, os
 import xml.etree.ElementTree as ET
-ROOT='/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Mob/Mob/_root.xml'
-RES='/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+ROOT='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Mob/Mob/_root.xml'
+RES='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 _s=None
 def block(mid):
     global _s

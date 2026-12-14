@@ -4,9 +4,9 @@
 
 - 작성일: 2026-11-24 · 상태: **설계 초안(코드·데이터 미반영)**. 수치는 모두 제안값이며 사용자 플레이 후 조정한다.
 - 근거 데이터(외장 SSD):
-  - 스킬: `최신메이플데이터_XML/Packs/Skill/Skill/_root.xml` (직업 img 100·110·111·112·114 / 200·230·231·232·234 / 400·410·411·412·414, 5차 `40001.img`·`40002.img`·`40004.img`)
-  - 몸 동작: `최신메이플데이터/Character/Character/_root.xml` 의 `00002000.img/<action>` (프레임별 delay)
-  - 그림: `최신메이플데이터/_Resources/Skill/_Canvas/<img>/skill/<id>/...` · 이름표 `_Strings/Skill.xml`(desc·h)
+  - 스킬: `2026_KMS_v1.2.421/Packs/Skill/Skill/_root.xml` (직업 img 100·110·111·112·114 / 200·230·231·232·234 / 400·410·411·412·414, 5차 `40001.img`·`40002.img`·`40004.img`)
+  - 몸 동작: `2026_KMS_v1.2.421/Character/Character/_root.xml` 의 `00002000.img/<action>` (프레임별 delay)
+  - 그림: `2026_KMS_v1.2.421/_Resources/Skill/_Canvas/<img>/skill/<id>/...` · 이름표 `_Strings/Skill.xml`(desc·h)
 - 같이 볼 문서: `Docs/Skills/V2/Skill-FX-Tech.md`(기술 담당, 이펙트 등록·재생), 보우마스터·바이퍼 문서(담당 B), `Archive/Docs-20261208/Skills/Skill-Overhaul-Progress.md`(현 9칸 구조), `Archive/Docs-20261208/Combat/Stat-Redesign-Progress.md`(물리/마법·속성 7종).
 - 미리보기: `output/preview/v2_hero_fx.png`, `output/preview/v2_bishop_fx.png`, `output/preview/v2_nightlord_fx.png`
 

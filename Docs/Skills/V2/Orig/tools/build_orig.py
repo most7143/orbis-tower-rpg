@@ -4,8 +4,8 @@
 import sys, os, re, csv, json, math, pickle, struct
 
 ROOT = '/Users/seogeon-u/orbis-tower-rpg'
-RES = '/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
-STR = '/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Strings/Skill.xml'
+RES = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
+STR = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Strings/Skill.xml'
 OUT_JSON = ROOT + '/Docs/Skills/V2/Orig/skill_orig.json'
 OUT_CSV = ROOT + '/RootDesk/MyDesk/Data/SkillOrigTable.csv'
 JOBS = ('Hero', 'Bishop', 'NightLord', 'Bowmaster', 'Viper')

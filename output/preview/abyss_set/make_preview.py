@@ -1,6 +1,6 @@
 import re
 from PIL import Image, ImageDraw, ImageFont
-B="/Volumes/P7/MapleStoryWorld/최신메이플데이터"
+B="/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421"
 MOD="/Volumes/P7/MapleStoryWorld/수정한리소스/ui_kit_common/mark"
 OUT="/Users/seogeon-u/orbis-tower-rpg/output/preview/abyss_set"
 F=lambda s: ImageFont.truetype("/System/Library/Fonts/AppleSDGothicNeo.ttc",s)

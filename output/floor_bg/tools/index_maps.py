@@ -1,5 +1,5 @@
 import xml.etree.ElementTree as ET, json, sys, glob, os
-base='/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Map/Map/Map/'
+base='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Map/Map/Map/'
 out={}
 for fn in sorted(glob.glob(base+'Map*.xml')):
     ctx=ET.iterparse(fn,events=('start','end'))

@@ -3,7 +3,7 @@
 # 스킬 개편 V2 — 스킬 이펙트 기술 조사 (Skill-FX-Tech)
 
 작성 2026-11-24 · 구상(기술 조사) 단계 · 게임 코드는 아직 바꾸지 않았다.
-원본: `/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Skill/Skill/_root.xml`(수치·노드), `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/Skill/_Canvas/<img>/skill/<id>/...png`(그림), `/Volumes/P7/MapleStoryWorld/최신메이플데이터/Character/Character/_root.xml`(캐릭터 동작 프레임).
+원본: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Skill/Skill/_root.xml`(수치·노드), `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/Skill/_Canvas/<img>/skill/<id>/...png`(그림), `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Character/Character/_root.xml`(캐릭터 동작 프레임).
 
 ---
 

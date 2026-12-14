@@ -201,6 +201,6 @@ Status: KEEP = 기존 효과 그대로 · CHANGED = 기존 코드 조금 수정 
 
 ## 6. 리소스
 - 기존 RUID 재사용: 성배·샘·보호막·부활·빛 구체 등 `BishopCombat` 속성(`WaterTileRUID`·`ShellAllyRUID`·`ResurrectRUID`·`ResurrectAffRUID`·`OrbHitRUID`·`HealAffectedRUID`).
-- 새로 필요한 원본(구현 때 msw-search로 RUID 확보, 없으면 원본 PNG 업로드): 디바인 프로텍션 `231.img/skill/2311012/effect·repeat`(가호 표시), 디스펠 `231.img/skill/2311001/affected`(신성 낙인), 벤전스 오브 엔젤 `232.img/skill/2321054/effect`(벤전스 켜짐). 모두 `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/Skill/_Canvas/` 아래.
+- 새로 필요한 원본(구현 때 msw-search로 RUID 확보, 없으면 원본 PNG 업로드): 디바인 프로텍션 `231.img/skill/2311012/effect·repeat`(가호 표시), 디스펠 `231.img/skill/2311001/affected`(신성 낙인), 벤전스 오브 엔젤 `232.img/skill/2321054/effect`(벤전스 켜짐). 모두 `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/Skill/_Canvas/` 아래.
 - 원본 그림 미리보기: `output/preview/bishop_build_new_fx.png`(아이콘 + 대표 프레임).
 - 빌드 아이콘은 모두 비숍 스킬 아이콘(`JobSkillTable.IconRUID`): B31·B11·B15·B06·B32.

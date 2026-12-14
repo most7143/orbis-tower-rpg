@@ -2,7 +2,7 @@
 
 # 원본 스킬 데이터 필드 뜻 (A단계 분석)
 
-작성 2026-11-26 · 데이터 에이전트. 원본: `최신메이플데이터_XML/Packs/Skill/Skill/_root.xml`(약 10,900 스킬), 설명: `_Strings/Skill.xml`.
+작성 2026-11-26 · 데이터 에이전트. 원본: `2026_KMS_v1.2.421/Packs/Skill/Skill/_root.xml`(약 10,900 스킬), 설명: `_Strings/Skill.xml`.
 "근거"는 같은 필드를 가진 스킬을 비교한 결과다. 숫자 옆 (n)은 전체 원본에서 그 필드가 나온 횟수. **추정**이라고 쓴 것은 데이터 비교로 정한 것이고 클라이언트 코드로 확인한 것은 아니다.
 대상 스킬 전체 값은 `skill_orig.json`(기계용)과 `RootDesk/MyDesk/Data/SkillOrigTable.csv`(표)에 있다. 맨 아래 부록 A(스킬별 x·y… 뜻), 부록 B(사거리 요약)는 `tools/gen_meaning.py`가 자동으로 만든다.
 

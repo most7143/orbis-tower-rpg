@@ -231,7 +231,7 @@ Dark,어둠,5B4A8C,,
 
 **MonsterPrefixTable.csv (행 추가)** — `마력 결계,DefM,60,마법 방어 +60`
 
-**CharJobTable.csv (열 추가)** — `AtkType`(P/M), `Element`(기본 속성 Id)
+**CharJobTable.csv (열 추가)** — `AtkType`(P/M), `Element`(기본 속성 Id), `DmgMul`(직업 간 격차 보정 피해 배율, 2026-12-13 추가 — [Job-Balance.md](Job-Balance.md))
 
 **JobSkillTable.csv (열 추가·변경)** — `DmgType`(P/M/빈칸=직업). `Element` 값을 한글 → Id로 변환(불→Fire, 얼음→Ice, 신성→Holy, 출혈→빈칸)
 

@@ -31,7 +31,7 @@
 
 ## 원본 몬스터 매칭
 
-원본: `/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Mob/Mob/_root.xml` (`<img name="<id>.img">` 아래 동작 노드 → canvas마다 origin/lt/rb/head/delay). 그림 크기는 `_outlink` 경로의 `_Resources/...png` 헤더에서 읽었다(XML의 width/height는 모두 1이라 쓸 수 없음).
+원본: `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Mob/Mob/_root.xml` (`<img name="<id>.img">` 아래 동작 노드 → canvas마다 origin/lt/rb/head/delay). 그림 크기는 `_outlink` 경로의 `_Resources/...png` 헤더에서 읽었다(XML의 width/height는 모두 1이라 쓸 수 없음).
 
 우선순위:
 1. BossTable 보스 → `MobId` (마뇽은 PackId가 2600022지만 info/link=8180000이라 같은 그림).

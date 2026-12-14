@@ -11,7 +11,7 @@
 - **직업 5개**: 히어로(양손검), 보우마스터(활), 나이트로드(아대), 비숍(스태프), 바이퍼(너클).
   - 무기·모자·상의·장갑은 직업 전용이다.
   - 망토는 **모든 직업 공용**(직업 = Any) 한 줄이다.
-- **그림·이름**: 원본 메이플 장비 아이콘(`최신메이플데이터/_Resources/Character/<부위>/_Canvas/<id>.img/info/icon`).
+- **그림·이름**: 원본 메이플 장비 아이콘(`2026_KMS_v1.2.421/_Resources/Character/<부위>/_Canvas/<id>.img/info/icon`).
   - 직업·부위·단계별 고른 목록: `output/preview/equip_pick/equip_ladder_final.json`.
   - 같은 기준으로 고른 결과다: 변형·장식 제외, 색만 바꾼 모양 겹침 제거, Lv120 이상은 이름이 같은 세트끼리 같은 단계, 5직업 모두 22단계로 맞춤.
   - 부위별 미리보기: `output/preview/equip_pick/equip_ladder_final_<부위>.png`.

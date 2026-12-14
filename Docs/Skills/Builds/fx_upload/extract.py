@@ -1,5 +1,5 @@
 import sys, json, xml.etree.ElementTree as ET
-SRC='/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Packs/Skill/Skill/_root.xml'
+SRC='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Packs/Skill/Skill/_root.xml'
 IDS=set(sys.argv[2:]); out={}
 def conv(el):
     o={}

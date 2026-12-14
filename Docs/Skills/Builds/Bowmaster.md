@@ -318,7 +318,7 @@ A06_B2 집중 사격(피해 +60%), A12_B1 무거운 화살(+50%), A12_B4 날렵�
 
 ## 6. 원본 그림 근거 (새 소환수·설치물·환영)
 
-| 쓰는 곳 | 원본 스킬 | 원본 경로 (`/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/Skill/_Canvas/`) | MSW RUID |
+| 쓰는 곳 | 원본 스킬 | 원본 경로 (`/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/Skill/_Canvas/`) | MSW RUID |
 |---|---|---|---|
 | A12_B4 피닉스 | 피닉스 `3111005` (보우마스터 3차) | `311.img/skill/3111005/summon/{summoned,move,attack1,die}`, `hit/0`, `mob` | 확보 (위 명세) |
 | A11_B1 프리져 | 프리져 `3211005` (신궁 3차) | `321.img/skill/3211005/summon/{summoned,move,attack1,die}`, `hit` | **미확보** |

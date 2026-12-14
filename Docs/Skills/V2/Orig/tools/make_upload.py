@@ -45,7 +45,7 @@ if mode == 'sprites':
         fr = []
         for f in a['frames']:
             if f.get('png_exists'):
-                p = '/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/' + f['link'] + '.png'
+                p = '/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/' + f['link'] + '.png'
                 pv = {'x': round(f['ox'] / f['w'], 5) if f['w'] else 0.5, 'y': round(1 - f['oy'] / f['h'], 5) if f['h'] else 0.5}
             else:
                 p = blank()

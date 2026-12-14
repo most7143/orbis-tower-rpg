@@ -4,8 +4,8 @@ import sys, json, os
 import xml.etree.ElementTree as ET
 from PIL import Image
 from render_back import map_node, vals
-XML='/Volumes/P7/MapleStoryWorld/최신메이플데이터_XML/Map/Map/Back.xml'
-RES='/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/'
+XML='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/Map/Map/Back.xml'
+RES='/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/'
 _s=None; _cache={}
 def spine_nodes(bs):
     global _s

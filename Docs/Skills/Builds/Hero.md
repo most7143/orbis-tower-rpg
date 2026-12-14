@@ -177,7 +177,7 @@ NEW 돌파는 모두 **이미 게임에 들어 있는 원본 RUID**를 다시 �
 | 넘치는 자상 x11~x15 | `BleedMarkRUIDs` 11~15번째 (20개 있음) | `Skill/_Canvas/6311.img/skill/63110011/mob/10~14` |
 | 검의 메아리 | `SwordAttackRUID` `559c09b3b2ed40f4a4a6c82d927e88f7`, `SwordHitRUID` | `40001.img/skill/400011001/summon/attack1` |
 
-(원본 경로는 외장 SSD `/Volumes/P7/MapleStoryWorld/최신메이플데이터/_Resources/Skill/_Canvas/`에서 노드가 있는 것을 확인했다.)
+(원본 경로는 외장 SSD `/Volumes/P7/MapleStoryWorld/메이플데이터/2026_KMS_v1.2.421/_Resources/Skill/_Canvas/`에서 노드가 있는 것을 확인했다.)
 
 ## 6. NEW / CHANGED 구현 명세
 파일은 전부 `RootDesk/MyDesk/Tower/HeroCombat.mlua` (줄 번호는 2026-12-09 `37674f6` 기준). `Has(id, n)` = 이번 판 돌파 보유.
