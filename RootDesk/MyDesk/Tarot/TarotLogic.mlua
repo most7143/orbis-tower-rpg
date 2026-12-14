@@ -11,6 +11,17 @@ script TarotLogic extends Logic
 	property ButtonComponent card1 = "ea9a3b4f-dcc6-48c8-a724-697d94190910"
 	property ButtonComponent card2 = "c8fa7ddc-bda1-44af-8e21-a1ed67e1227e"
 	property ButtonComponent card3 = "f7b353c6-daf6-4d67-ab87-1e1a0c5bc2d8"
+	-- 특성 3차(2026-12-15): 축복 4장(넓은 축복)·돌파 4장(쁘띠 초롱·유물 Book3)용 4번째 카드 (빌드 .builder-work/talent_build3/build_tarot.cjs)
+	property ButtonComponent card4 = "a8f11e42-c8d2-4614-aaab-06d12d1fce5c"
+	-- 카드 자리 수(ChoiceIds "1"~"4"). 4장일 때 카드 간격 (3장 이하는 CardGap 그대로)
+	property integer MaxCards = 4
+	property number CardGap4 = 365
+	-- 4장일 때 전체를 오른쪽으로 미는 양(px): 왼쪽 파티 정보 칸과 겹치지 않게. 크기(UIScale)는 바꾸지 않는다(줄이면 카드 위 작은 버튼의 누름 판정이 어긋남)
+	-- 2026-12-15 통합 테스트: 간격 380→365·밀기 115→95(왼쪽 끝은 그대로, 오른쪽 여백↑), 아래 '다시 뽑기' 버튼도 카드 묶음 가운데(같은 양)로 옮긴다
+	property number CardShift4 = 95
+	-- 카드별 '이 카드만 다시 뽑기'(특성 한 장 바꾸기) 버튼 그림: 기본|호버|눌림|비활성 (공통 slot_* 4상태), 비활성 아이콘 알파
+	property string SwapRUIDs = "e90525dfa21048ab85f6ce106568cafe|44dfb2104e824c85bd9d0e4eba6827e5|02b8859c01824a5c9295b43abd035d4c|cc28857170484a48b02d81289e52ca30"
+	property number SwapDisabledAlpha = 0.35
 	property TextGUIRendererComponent choiceSub = "8f2ad806-ef41-401d-a9d9-cb9bb5f8e21a"
 	property TextGUIRendererComponent choiceJob = "75cb595d-a176-4c5d-8029-5a35e51d37f8"
 	property TextGUIRendererComponent choiceRemain = "e834e9a3-a3fc-4014-8346-c4313d3bf1b1"
@@ -25,6 +36,10 @@ script TarotLogic extends Logic
 	property string TreasureIcons = "meso=02a489cccff24a139a6c3582a5871f58,bless=6e10a6189151478191ef345f7ac7fb28,gear=d4c5db3c28af4aa0aeb7b9e973a120d0,heal=1355cb37d0b94d859bc5682aade7e7fe,feather=804a3c5f7abe4ad48f6e428e112da0a5"
 	property string TreasureNames = "meso=메소,bless=축복,gear=장비,heal=회복의 샘,feather=여신의 깃털"
 	property number ChestIconSize = 220
+	-- 2026-12-15 통합 테스트: 닫힌 상자 그림(192 캔버스)은 뚜껑 열림 자리 때문에 그림이 캔버스 가운데보다 40px 아래·3px 왼쪽(bbox 60~126, 104~168)
+	-- → 상자 카드일 때만 아이콘을 220 기준 위로 46·오른쪽으로 3 옮겨 칸 가운데에 맞춘다(열림 프레임은 같은 캔버스라 함께 움직임)
+	property number ChestIconLift = 46
+	property number ChestIconShiftX = 3
 	-- 스킬 선택 카드: 종류별 카드 틀|선택(같은 그림)|NEW 배지|NEW 배지 x위치. 카드 틀(2026-12-12) = 원본 ChipmunkSweepersUI.img/levelUpLayout/card/bg(226×347, 아래 별 지움)를 색만 바꿔 1.5배 339×520. 수정본 SSD 수정한리소스/UI/_Canvas/ChipmunkSweepersUI.img/levelUpLayout/card/
 	-- 종류 → 색: passive 패시브 = 파랑 / active 액티브 = 보라 / hyper 하이퍼 = 금 / fifth 5차 = 초록 (빨강은 특별 카드 예비, CardFrameRed)
 	property string CardActive = "00000001b500330043a1e51a4e5cc179|00000001b500330043a1e51a4e5cc179|a1f2bbe9aec44b7eae0e297dab1ccd27|118"
@@ -120,14 +135,15 @@ script TarotLogic extends Logic
 		if isvalid(bookBack) then self:Bind(bookBack.ButtonComponent, function() self:OnBookBack() end) end
 		local bookReroll = _EntityService:GetEntityByPath(self.BookPath .. "/Reroll")
 		if isvalid(bookReroll) then self:Bind(bookReroll.ButtonComponent, function() self:OnBookReroll() end) end
-		local cards = { self.card1, self.card2, self.card3 }
+		local cards = { self.card1, self.card2, self.card3, self.card4 }
+		self:InitSwapButtons()
 		self._T.cardVariant = {}
 		self._T.cardMode = {}
 		for i, c in ipairs(cards) do
 			local slot = i
 			-- 카드 고름은 고름 효과음만 (공통 클릭음과 겹치면 소리가 탁해진다)
 			if isvalid(c) then
-				local h = c.Entity:ConnectEvent(ButtonClickEvent, function() self:OnPick(slot) end)
+				local h = c.Entity:ConnectEvent(ButtonClickEvent, function() self:OnCardClick(slot) end)
 				table.insert(self.clickHandlers, { entity = c.Entity, eventHandler = h })
 			end
 			-- 마우스를 올리면 선택 상태 카드로 교체
@@ -680,7 +696,7 @@ script TarotLogic extends Logic
 			self:UpdatePickAnim(delta)
 			return
 		end
-		for i = 1, 3 do
+		for i = 1, self.MaxCards do
 			local e = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(i))
 			if isvalid(e) and e.Enable and not _MainPanelLogic:UiRiseActive(e) then
 				local rt = e.UITransformComponent
@@ -836,7 +852,7 @@ script TarotLogic extends Logic
 		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
 		-- 보물 상자 카드는 아이콘을 키워 쓰므로, 다른 카드는 원래 크기로 되돌린다
 		local iconEnt = sub("Icon")
-		if mode == "chest" or mode == "bless" then self:SetJobChip(slot, "") end
+		if mode == "chest" or mode == "chestopen" or mode == "bless" then self:SetJobChip(slot, "") end
 		-- 비행 연출 대상: 축복 = 파티 전원, 상자는 날리지 않음
 		self._T.cardJob = self._T.cardJob or {}
 		if mode == "bless" then self._T.cardJob[slot] = "all" elseif mode == "chest" then self._T.cardJob[slot] = nil end
@@ -844,7 +860,16 @@ script TarotLogic extends Logic
 			self:FillChestCard(slot)
 			return
 		end
+		-- 특성 3차: 욕심쟁이 두 번째 고르기 = 남은 상자가 열린 채(보상 아이콘·이름 보임)
+		if mode == "chestopen" then
+			self._T.cardJob[slot] = nil
+			self:FillChestCard(slot)
+			self:ShowTreasureFace(slot, id)
+			self._T.cardMode[slot] = "chestopen"
+			return
+		end
 		if isvalid(iconEnt) and iconEnt.UITransformComponent.RectSize.x ~= self.CardIconSize then iconEnt.UITransformComponent.RectSize = Vector2(self.CardIconSize, self.CardIconSize) end
+		self:SetIconOffset(slot, 0, 0)
 		if mode == "bless" then
 			self:FillBlessCard(slot, id)
 			return
@@ -943,7 +968,7 @@ script TarotLogic extends Logic
 		end
 		self._T.cardShineT = fire and 0.0001 or t
 		if not fire then return end
-		for slot = 1, 3 do
+		for slot = 1, self.MaxCards do
 			local shine = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot) .. "/Shine")
 			if isvalid(shine) then
 				if self._T.cardShine[slot] then
@@ -995,6 +1020,22 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetIconOffset(integer slot, number dx, number dy)
+		-- 카드 아이콘을 처음 위치(빌드 값) 기준으로 dx·dy 만큼 옮긴다(0,0 = 원래 자리). 보물 상자 그림 가운데 맞춤용.
+		local icon = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot) .. "/Icon")
+		if not isvalid(icon) then return end
+		local rt = icon.UITransformComponent
+		if self._T.iconBase == nil then self._T.iconBase = {} end
+		local base = self._T.iconBase[slot]
+		if base == nil then
+			base = Vector2(rt.anchoredPosition.x, rt.anchoredPosition.y)
+			self._T.iconBase[slot] = base
+		end
+		local want = Vector2(base.x + dx, base.y + dy)
+		if rt.anchoredPosition.x ~= want.x or rt.anchoredPosition.y ~= want.y then rt.anchoredPosition = want end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void FillChestCard(integer slot)
 		-- 보물 상자 카드: 닫힌 상자 그림만 (글자 없음). 내용은 열어야 보인다.
 		local path = self.ChoiceCardPath .. tostring(slot)
@@ -1014,9 +1055,10 @@ script TarotLogic extends Logic
 		local icon = sub("Icon")
 		if isvalid(icon) then
 			icon:SetEnable(true)
-			icon.SpriteGUIRendererComponent.ImageRUID = DataRef(self._T.chestFrames[1] or "")
+			_IconLogic:Set(icon, self._T.chestFrames[1] or "")
 			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 			icon.UITransformComponent.RectSize = Vector2(self.ChestIconSize, self.ChestIconSize)
+			self:SetIconOffset(slot, self.ChestIconShiftX, self.ChestIconLift)
 		end
 		local name = sub("Name")
 		if isvalid(name) then
@@ -1049,6 +1091,7 @@ script TarotLogic extends Logic
 			if r ~= "" then _IconLogic:Set(icon, r) end
 			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a)
 			icon.UITransformComponent.RectSize = Vector2(self.CardIconSize, self.CardIconSize)
+			self:SetIconOffset(slot, 0, 0)
 		end
 		local name = sub("Name")
 		if isvalid(name) then
@@ -1059,6 +1102,23 @@ script TarotLogic extends Logic
 		local root = _EntityService:GetEntityByPath(path)
 		if isvalid(root) and not picked then root.SpriteGUIRendererComponent.Color = Color(0.6, 0.6, 0.6, 1) end
 		if isvalid(root) and picked then _MainPanelLogic:UiFx(root:GetChildByName("FxGet"), "fx_get") end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTreasureFace(integer slot, string kind)
+		-- 열린 상자 카드(욕심쟁이 두 번째): 상자 대신 보상 아이콘·이름을 또렷하게 보여 준다(공개 반짝임 없음).
+		local path = self.ChoiceCardPath .. tostring(slot)
+		local icon = _EntityService:GetEntityByPath(path .. "/Icon")
+		if isvalid(icon) then
+			local r = self:MapGet(self.TreasureIcons, kind)
+			if r ~= "" then _IconLogic:Set(icon, r) end
+			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			icon.UITransformComponent.RectSize = Vector2(self.CardIconSize, self.CardIconSize)
+			self:SetIconOffset(slot, 0, 0)
+		end
+		local name = _EntityService:GetEntityByPath(path .. "/Name")
+		if isvalid(name) then name.TextGUIRendererComponent.Text = self:MapGet(self.TreasureNames, kind) end
+		log("[VRF] treasure face open slot=" .. tostring(slot) .. " kind=" .. kind)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1073,6 +1133,8 @@ script TarotLogic extends Logic
 		end
 		local tr = self._T.tr
 		if tr == nil or tr.done then return end
+		-- 욕심쟁이 두 번째(이미 열린 상자)는 상자 여는 프레임 없이 바로 공개
+		if (self._T.cardMode or {})[tr.slot] == "chestopen" and tr.t == 0 then tr.t = 99 end
 		tr.t = tr.t + delta
 		local frames = self._T.chestFrames or {}
 		local acc = 0
@@ -1088,12 +1150,63 @@ script TarotLogic extends Logic
 		end
 		if tr.t >= acc + 0.15 then
 			tr.done = true
-			for i = 1, 3 do
+			for i = 1, self.MaxCards do
 				local kind = mgr.ChoiceIds[tostring(i)] or ""
 				if kind ~= "" then self:ShowTreasureReward(i, kind, i == tr.slot) end
 			end
 			log("[VRF] treasure reveal slot=" .. tostring(tr.slot))
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string BlessPowerDesc(string text, any t, integer row)
+		-- 특성 '축복 강화'(BlessPower): 설명 안의 Val1·Val2 숫자(첫 등장 각 한 번)를 PickBless 와 같은 값(v × (1 + p/100))으로 바꿔 초록으로 (RerollCut 제외)
+		local mgr = self:GetManager()
+		if mgr == nil then return text end
+		local p = mgr.BlessPowerNow or 0
+		if p <= 0 then return text end
+		local mul = 1 + p / 100
+		local out = text
+		local done = {}
+		for _, k in ipairs({ "1", "2" }) do
+			local e = t:GetCell(row, "Eff" .. k) or ""
+			local raw = t:GetCell(row, "Val" .. k) or ""
+			local v = tonumber(raw) or 0
+			if e ~= "" and e ~= "RerollCut" and v ~= 0 then
+				local nv = v * mul
+				-- 정수 효과 키(TowerRunManager.BlessIntKeys)는 PickBless 와 같이 반올림
+				local intKeys = mgr.BlessIntKeys or ""
+				if string.find(intKeys, "," .. e .. ",", 1, true) ~= nil then nv = math.floor(nv + 0.5) end
+				local shown = nil
+				if math.abs(nv - math.floor(nv + 0.5)) < 0.05 then
+					shown = tostring(math.floor(nv + 0.5))
+				else
+					shown = string.format("%.1f", nv)
+				end
+				local pat = "%f[%d%.]" .. string.gsub(raw, "%.", "%%.") .. "%f[^%d%.]"
+				-- 같은 숫자가 Val1·Val2 모두에 있으면 두 번째는 다음 등장 자리로: 이미 바꾼 자리(태그 안)는 건너뛴다
+				local startAt = done[raw] or 1
+				local a, b = string.find(out, pat, startAt)
+				if a == nil then
+					-- "장비 드롭 확률 2배"(Val 100)처럼 배수로 쓴 설명: 1 + v/100 배 → 1 + nv/100 배
+					local x = 1 + v / 100
+					local xs = (math.abs(x - math.floor(x)) < 0.001) and tostring(math.floor(x)) or string.format("%.1f", x)
+					local a2, b2 = string.find(out, "%f[%d%.]" .. string.gsub(xs, "%.", "%%.") .. "배", 1)
+					if a2 ~= nil then
+						local y = 1 + nv / 100
+						shown = (math.abs(y - math.floor(y + 0.5)) < 0.05) and tostring(math.floor(y + 0.5)) or string.format("%.1f", y)
+						a, b = a2, b2 - string.len("배")
+					end
+				end
+				if a ~= nil then
+					local rep = "<color=#9BF07A>" .. shown .. "</color>"
+					out = string.sub(out, 1, a - 1) .. rep .. string.sub(out, b + 1)
+					done[raw] = a + string.len(rep)
+				end
+			end
+		end
+		log("[VRF] bless card power p=" .. tostring(p) .. " text=" .. string.gsub(out, "\n", " "))
+		return out
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1121,7 +1234,7 @@ script TarotLogic extends Logic
 		local name = sub("Name")
 		if isvalid(name) then name.TextGUIRendererComponent.Text = t:GetCell(row, "Name") or id end
 		local d = sub("Desc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = self:WrapDesc(desc) end
+		if isvalid(d) then d.TextGUIRendererComponent.Text = self:BlessPowerDesc(self:WrapDesc(desc), t, row) end
 		local icon = sub("Icon")
 		local ruid = t:GetCell(row, "IconRUID") or ""
 		if isvalid(icon) then
@@ -1153,7 +1266,7 @@ script TarotLogic extends Logic
 		-- 스킬 카드 3장 (빈 칸은 숨김) + 제목·안내 문구.
 		local shown = {}
 		self._T.cardMode = {}
-		for i = 1, 3 do
+		for i = 1, self.MaxCards do
 			local key = tostring(i)
 			local id = mgr.ChoiceIds[key] or ""
 			local path = self.ChoiceCardPath .. key
@@ -1166,10 +1279,27 @@ script TarotLogic extends Logic
 		end
 		-- 보이는 카드만 가운데 기준으로 고르게 (마법의 서 돌파처럼 2장일 때도 가운데 정렬). 카드 간격 CardGap(419+44)
 		self._T.cardHover = {}
+		-- 3장 이하는 기존 간격(CardGap), 4장이면 화면 안에 들어가게 좁힌 간격(CardGap4)으로 고르게
+		local gap = self.CardGap
+		local shift = 0
+		if #shown >= 4 then
+			gap = self.CardGap4
+			shift = self.CardShift4
+		end
 		for k, root in ipairs(shown) do
-			local x = (k - (#shown + 1) / 2) * self.CardGap
+			local x = (k - (#shown + 1) / 2) * gap + shift
 			root.UITransformComponent.anchoredPosition = Vector2(x, self.CardY)
 		end
+		-- '다시 뽑기' 버튼 가로 위치 = 카드 묶음 가운데(3장 이하는 원래 자리)
+		if isvalid(self.rerollBtn) then
+			local rt = self.rerollBtn.Entity.UITransformComponent
+			if self._T.rerollBaseX == nil then self._T.rerollBaseX = rt.anchoredPosition.x end
+			local rx = self._T.rerollBaseX + shift
+			if rt.anchoredPosition.x ~= rx then rt.anchoredPosition = Vector2(rx, rt.anchoredPosition.y) end
+			log("[VRF] tarot layout cards=" .. tostring(#shown) .. " gap=" .. tostring(gap) .. " shift=" .. tostring(shift) .. " rerollX=" .. tostring(rx))
+		end
+		self._T.swapSeen = mgr.RerollOneSig
+		self._T.swapAnim = nil
 		local subText = "Lv." .. tostring(mgr.Level) .. " — 스킬 강화"
 		if self:IsBook(mgr) then
 			subText = self:BookJobName(mgr.BookJob)
@@ -1201,7 +1331,7 @@ script TarotLogic extends Logic
 			table.insert(self._T.sfxQueue, { t = d, ruid = self.SfxCard, vol = self.SfxCardVol, tag = "card" .. tostring(k) })
 		end
 		-- 카드 공개 연출 (등급별)
-		for i = 1, 3 do
+		for i = 1, self.MaxCards do
 			if (mgr.ChoiceIds[tostring(i)] or "") ~= "" then self:RevealCard(i) end
 		end
 		-- 오토 모드: 카드가 다 올라온 시점(마지막 카드 등장 끝) 기록 → 그 뒤 AutoPickDelay 초에 무작위 1장
@@ -1237,7 +1367,7 @@ script TarotLogic extends Logic
 	method void StartPickAnim(integer slot, integer seq)
 		-- 집어 들기 연출 시작: 보이는 카드의 제자리 위치를 기억한다.
 		local cards = {}
-		for i = 1, 3 do
+		for i = 1, self.MaxCards do
 			local e = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(i))
 			if isvalid(e) and e.Enable then
 				table.insert(cards, { i = i, e = e, base = e.UITransformComponent.anchoredPosition })
@@ -1297,7 +1427,7 @@ script TarotLogic extends Logic
 		end
 		if self._T.choiceT < self._T.autoAt then return end
 		local slots = {}
-		for i = 1, 3 do
+		for i = 1, self.MaxCards do
 			if (mgr.ChoiceIds[tostring(i)] or "") ~= "" then table.insert(slots, i) end
 		end
 		if #slots == 0 then return end
@@ -1307,11 +1437,137 @@ script TarotLogic extends Logic
 		self:OnPick(slot)
 	end
 
+	-- ───────────── 특성 3차(2026-12-15): 카드 한 장만 다시 뽑기(RerollOne) ─────────────
+
+	@ExecSpace("ClientOnly")
+	method Entity GetSwap(integer slot)
+		-- 카드 slot 의 '이 카드만 다시 뽑기' 버튼 엔티티.
+		return _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot) .. "/Swap")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void InitSwapButtons()
+		-- 카드별 작은 리롤 버튼: 클릭 → OnSwap, 호버·눌림 상태 그림 교체(4상태, 비활성은 입력 차단).
+		self._T.swapState = {}
+		for i = 1, self.MaxCards do
+			local slot = i
+			local e = self:GetSwap(slot)
+			if isvalid(e) then
+				self._T.swapState[slot] = { hover = false, pressed = false, disabled = false }
+				local st = self._T.swapState[slot]
+				local h = e:ConnectEvent(ButtonClickEvent, function() self:OnSwap(slot) end)
+				table.insert(self.clickHandlers, { entity = e, eventHandler = h })
+				local function on(evt, fn)
+					local hh = e:ConnectEvent(evt, fn)
+					table.insert(self._T.hoverHandlers, { entity = e, evt = evt, h = hh })
+				end
+				on(UITouchEnterEvent, function() st.hover = true self:PaintSwap(slot) end)
+				on(UITouchExitEvent, function() st.hover = false st.pressed = false self:PaintSwap(slot) end)
+				on(UITouchDownEvent, function() st.pressed = true self:PaintSwap(slot) end)
+				on(UITouchUpEvent, function() st.pressed = false self:PaintSwap(slot) end)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintSwap(integer slot)
+		-- 상태별 그림: 비활성 > 눌림 > 호버 > 기본. 비활성이면 아이콘 흐리게 + 버튼 입력 끔.
+		local e = self:GetSwap(slot)
+		local st = (self._T.swapState or {})[slot]
+		if not isvalid(e) or st == nil then return end
+		local list = {}
+		for r in string.gmatch(self.SwapRUIDs, "[^|]+") do table.insert(list, r) end
+		local k = 1
+		if st.disabled then k = 4 elseif st.pressed then k = 3 elseif st.hover then k = 2 end
+		if list[k] ~= nil then e.SpriteGUIRendererComponent.ImageRUID = DataRef(list[k]) end
+		e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		local ic = e:GetChildByName("Ic")
+		if isvalid(ic) then ic.SpriteGUIRendererComponent.Color = Color(1, 1, 1, st.disabled and self.SwapDisabledAlpha or 1) end
+		e.ButtonComponent.Enable = not st.disabled
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnCardClick(integer slot)
+		-- 카드 클릭은 한 프레임 미뤄 처리한다: 같은 순간 카드 위 작은 리롤 버튼이 눌렸으면 카드 고르기로 보지 않는다.
+		self._T.pendingPick = { slot = slot, at = _UtilLogic.ElapsedSeconds }
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlushPendingPick()
+		-- 미뤄 둔 카드 클릭 처리 (작은 리롤 버튼과 0.15초 안에 겹쳤으면 버림).
+		local p = self._T.pendingPick
+		if p == nil then return end
+		self._T.pendingPick = nil
+		local sw = self._T.swapClickAt
+		if sw ~= nil and math.abs(p.at - sw) < 0.15 then
+			log("[VRF] tarot card click ignored (swap) slot=" .. tostring(p.slot))
+			return
+		end
+		self:OnPick(p.slot)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnSwap(integer slot)
+		-- 이 카드만 다시 뽑기: 다시 뽑기 횟수 1을 써서 서버가 그 칸만 새 축복으로 바꾼다.
+		self._T.swapClickAt = _UtilLogic.ElapsedSeconds
+		self._T.pendingPick = nil
+		local mgr = self:GetManager()
+		if mgr == nil or mgr.RunState ~= "BLESS" or not mgr.RerollOneOn or mgr.Rerolls <= 0 then return end
+		if self._T.pickAnim ~= nil or self._T.swapAnim ~= nil then return end
+		mgr:RequestRerollOne(slot)
+		log("[VRF] tarot swap clicked slot=" .. tostring(slot) .. " rerolls=" .. tostring(mgr.Rerolls))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateSwap(Component mgr)
+		-- 작은 리롤 버튼 표시(축복 카드 + 특성 보유일 때만)와 비활성(횟수 0), 서버가 한 장을 바꿨으면(RerollOneSig) 그 카드만 위로 사라졌다 다시 올라온다.
+		local on = mgr.RunState == "BLESS" and mgr.RerollOneOn and self._T.pickAnim == nil
+		for i = 1, self.MaxCards do
+			local e = self:GetSwap(i)
+			if isvalid(e) then
+				local card = e.Parent
+				local show = on and isvalid(card) and card.Enable and (self._T.cardMode or {})[i] == "bless"
+				if e.Enable ~= show then e:SetEnable(show) end
+				local st = (self._T.swapState or {})[i]
+				if show and st ~= nil then
+					local dis = mgr.Rerolls <= 0 or self._T.swapAnim ~= nil
+					if st.disabled ~= dis or self._T.swapPainted ~= true then
+						st.disabled = dis
+						self:PaintSwap(i)
+					end
+				end
+			end
+		end
+		self._T.swapPainted = true
+		local sig = mgr.RerollOneSig or ""
+		if sig == "" or sig == self._T.swapSeen then return end
+		self._T.swapSeen = sig
+		local seqS, slotS, id = string.match(sig, "^(%d+)|(%d+)|(.*)$")
+		local slot = tonumber(slotS or "") or 0
+		if slot <= 0 or id == nil or id == "" then return end
+		local root = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot))
+		if not isvalid(root) then return end
+		self._T.swapAnim = slot
+		_UISoundLogic:PlayBest({ "reroll" })
+		-- 사라짐(위로 16px + 페이드 0.15초) → 새 카드 채우고 → 등장(아래에서 올라오며 페이드)
+		_MainPanelLogic:UiRiseOut(root, 0, 16, 0.15, false, function()
+			local m = self:GetManager()
+			if m ~= nil and m.RunState == "BLESS" then
+				self:FillCard(slot, id, m, "bless")
+				if self._T.cardHover ~= nil then self._T.cardHover[slot] = false end
+				_MainPanelLogic:UiRiseIn(root, 0, self.RiseDist, self.RiseDur)
+			end
+			self._T.swapAnim = nil
+			log("[VRF] tarot swap card refilled slot=" .. tostring(slot) .. " id=" .. id)
+		end)
+		log("[VRF] tarot swap sig seq=" .. tostring(seqS) .. " slot=" .. tostring(slot) .. " id=" .. id)
+	end
+
 	@ExecSpace("ClientOnly")
 	method void OnReroll()
-		-- 각인 재추첨: 지금 스킬 카드 3장을 다시 뽑는다.
+		-- 각인 재추첨: 지금 스킬 카드(또는 축복 카드, 특성 2026-12-15) 3장을 다시 뽑는다.
 		local mgr = self:GetManager()
-		if mgr ~= nil and (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK") and mgr.Rerolls > 0 then mgr:RequestReroll() end
+		if mgr ~= nil and (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS") and mgr.Rerolls > 0 and self._T.pickAnim == nil then mgr:RequestReroll() end
 		log("[VRF] tarot reroll clicked")
 	end
 
@@ -1320,7 +1576,7 @@ script TarotLogic extends Logic
 		-- 재추첨 버튼: 스킬 카드에서 남은 횟수가 있을 때만 보이고 횟수를 표시한다.
 		if not isvalid(self.rerollBtn) then return end
 		local e = self.rerollBtn.Entity
-		local show = (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK") and mgr.Rerolls > 0 and not self:IsBook(mgr)
+		local show = (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS") and mgr.Rerolls > 0 and not self:IsBook(mgr)
 		if e.Enable ~= show then e:SetEnable(show) end
 		if show then
 			local s = "다시 뽑기 (" .. tostring(mgr.Rerolls) .. ")"
@@ -1404,8 +1660,10 @@ script TarotLogic extends Logic
 				self:FillChoice(mgr)
 			end
 			self:Show("CHOICE")
+			self:FlushPendingPick()
 			self:UpdateTreasure(mgr, delta)
 			self:UpdateReroll(mgr)
+			self:UpdateSwap(mgr)
 			self:UpdateBook(mgr)
 			self:UpdateChoiceAnim(delta)
 			self:UpdateCardShine(delta)

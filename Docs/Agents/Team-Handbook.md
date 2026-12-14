@@ -77,15 +77,17 @@
 | 판 설정 값 | `Data/RunConfig.csv` (키=값, TowerRunManager가 읽음. `Gold*`·`Piggy*`·`Greed*`·`Gamble*`·`ShopLevel*`·`ShopMesoPctRate`·`ShopFreeRerollCap`. 속성 기본값과 같게) |
 | 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugOpenMystery` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
 | 여신의 제안 | `Tower/DealUILogic` |
-| 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`·`TalentRouteTable.csv`(`Character/PlayerTalent`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
+| 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`(`Rule` 열 = 규칙 칸 금색 테두리, 설명 `{c:RunConfig키=기본값}` 자리표)·`TalentRouteTable.csv`(`Character/PlayerTalent`, 화면 `Engrave/EngraveUILogic`, 빌드 `.builder-work/talent_polish/build.cjs`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
 | **공통 등급 사다리**(일반·레어·에픽·유니크·레전더리 이름·색, 스킬 제외, 초월 없음) | `Docs/UI-Design-System.md` 3-1절 · 기록 `Docs/Plans/20261212-Grade-Unify.md` |
 | **효과 키 기준표**(같은 뜻은 한 키: EliteDmg·MesoPct·ClearHeal·CdReduce·Crit·Acc, 남긴 비슷한 키와 이유) | `Docs/Plans/20261212-Effect-Key-Unify.md` |
+| **층 장비**(판 안 장비 카드 `gear` → 파티 공용 3칸 무기·방패·부적, 합치기·교체, 판이 끝나면 비움) | 서버 `TowerRunManager.FloorGear*`(`FloorGearLoad`·`FloorGearCard`·`FloorGearBuy`·`FloorGearRecalc`·`FloorGearClear`·`FloorGearStageClear`·`ShopInterestPerNow`, 디버그 `DebugFloorGear(id, 등급)`·`ShopDebugPut(칸, "gear", 등급)`) · 표 `Data/FloorGearTable.csv` · 설정 `RunConfig` `FloorGear*` · HUD `Tower/FloorGearHUDLogic.mlua`(표 정의·툴팁도 상점 카드와 같이 씀) · 칸 `ui/BattleHUD/GearSlots` 빌드 `.builder-work/floor_gear/build.cjs --write`(멱등) · 아이콘 `output/ui/floor_gear_icons/manifest.json` · 기록 `Docs/Plans/20261215-Floor-Gear.md` |
 | 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`) |
 | 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
 | 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |
 | 전투 직업 | `Tower/HeroCombat` · `BishopCombat` · `JobCombat` |
 | 카드 팝업(축복 등) | `Tarot/TarotLogic.mlua` (상점 판의 돌파는 하단 상점의 돌파 상점) |
 | 툴팁·아이콘·소리 | `Tooltip/TooltipLogic` · `UI/IconLogic` · `Game/UISoundLogic`(소리 키 표 = `Docs/UI/UI-Kit-Guide.md` "UI 소리 기준") |
+| 닉네임(첫 입장 이름·랭킹 이름 읽기) | `Account/PlayerNickname.mlua`(`Nick`, 디버그 `DebugClearNick`) · `Account/NicknameLogic.mlua`(규칙·`GetNameAndWait`) · `Account/NicknameUILogic.mlua` · 기록 `Docs/Plans/20261215-Nickname.md` |
 | 디버그 판·값 주입 | `DebugStartFloor(1)`·`PickBless(1)`·`DebugGod(true)`·`ShopDebugPut`. `DebugSetBonus`는 **다음 틱**에 들어가니 다음 스크립트에서 확인하거나 `_T.debugBonus`에 직접. 각 Plans 문서 "디버그 방법" 절 |
 | 결과 보고 스크린샷 | `output/verification/<주제>/` |
 | 미리보기 | `output/preview/` |

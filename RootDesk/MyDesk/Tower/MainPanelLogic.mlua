@@ -86,6 +86,12 @@ script MainPanelLogic extends Logic
 	property table clickHandlers = {}
 	@HideFromInspector
 	property integer LastEnhanceSeq = 0
+	-- 팝업 그룹 순서(2026-12-15): Maker 실행 중 UIGroup 순서는 .ui 의 GroupOrder 와 달리 다시 매겨진다(랭킹 36·출석 37·하단 탭 38 실측).
+	-- 실제 그리기 순서 = /ui 아래 형제 순서라서, 창을 열 때(PopupOpen) 그 창의 그룹을 맨 앞으로 옮기고(PopupFront) 항상 위 그룹을 다시 맨 앞에 둔다.
+	-- PopupStayGroups: 화면 바탕·탭 페이지·전투 HUD — 옮기지 않는다(탭 페이지를 올리면 하단 탭을 덮는다).
+	property string PopupStayGroups = "MainPanel,LobbyUI,DefaultGroup,BattleHUD,SkillTestUI,RunShopUI,GoddessStatusUI,CharacterUI,GrowthUI,CharGachaUI,PetUI,AutoHUD,MainNavUI"
+	-- PopupTopGroups: 열린 팝업보다도 항상 위(앞 이름부터, 마지막이 최상단 = 닉네임 창)
+	property string PopupTopGroups = "FlyFxUI,ToastGroup,ScreenFade,LevelUpUI,TooltipUI,NicknameUI"
 	@HideFromInspector
 	property number MsgTimer = 0
 
@@ -126,6 +132,8 @@ script MainPanelLogic extends Logic
 			self.panelRoot:SetEnable(false)
 		end
 		self._T.slideT = 1
+		-- 항상 위 그룹(툴팁·닉네임 창 등)을 처음부터 맨 앞에 둔다(Maker 실행 중 순서가 .ui 값과 다르게 매겨짐)
+		self:PopupPinTop()
 		log("[VRF] MainPanelLogic begin handlers=" .. tostring(#self.clickHandlers))
 	end
 
@@ -696,6 +704,8 @@ script MainPanelLogic extends Logic
 		-- 일반 팝업 열림: 0.2초 동안 아래 24px에서 올라오며 CanvasGroup 알파 0→1. 크기 변화는 쓰지 않는다(사용자 확정 2026-12-06: 커졌다 작아졌다 금지).
 		-- 닫히는 중(PopupClose)이면 닫힘 기록을 지우고 열림이 이긴다(제자리 base 이어받음).
 		if not isvalid(box) then return end
+		-- 2026-12-15: 연 창의 UI 그룹을 맨 앞으로(하단 탭·먼저 연 창 위, 닉네임·툴팁 아래)
+		self:PopupFront(box)
 		if self._T.pops == nil then self._T.pops = {} end
 		local base = self:UiTakeBase(box)
 		box.UITransformComponent.UIScale = Vector3(1, 1, 1)
@@ -703,6 +713,109 @@ script MainPanelLogic extends Logic
 		-- 칸·아이콘·글자를 채우는 동안 배치가 튀는 모습이 안 보이게 한다
 		self._T.pops[box.Id] = { e = box, t = 0, hold = 4, base = Vector2(base.x, base.y) }
 		self:ApplyPop(self._T.pops[box.Id], 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity PopupGroupOf(Entity e)
+		-- e 가 속한 UI 그룹(UIGroupComponent 가 붙은 /ui 바로 아래 엔티티). 못 찾으면 nil.
+		local g = e
+		while isvalid(g) do
+			if g.UIGroupComponent ~= nil then return g end
+			g = g.Parent
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean NameIn(string name, string list)
+		-- 쉼표 목록에 이름이 있는지
+		return string.find("," .. list .. ",", "," .. name .. ",", 1, true) ~= nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupPinTop()
+		-- 항상 위 그룹(PopupTopGroups)을 적힌 순서대로 맨 앞에 다시 놓는다. 마지막(닉네임 창)이 최상단.
+		for name in string.gmatch(self.PopupTopGroups, "[^,]+") do
+			local g = _EntityService:GetEntityByPath("/ui/" .. name)
+			if isvalid(g) and isvalid(g.UITransformComponent) then _UILogic:SetSiblingIndex(g.UITransformComponent, 9999) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupFront(Entity e)
+		-- 팝업 순서 공용 함수: e(창 또는 그 안의 엔티티)가 속한 UI 그룹을 맨 앞으로 옮긴다 → 하단 탭·먼저 연 창 위.
+		-- 바탕·탭 페이지·HUD(PopupStayGroups)는 옮기지 않고, 항상 위 그룹(PopupTopGroups)은 그 뒤에 다시 맨 앞으로.
+		-- PopupOpen 이 자동으로 부르므로 PopupOpen 을 쓰지 않는 창만 직접 부른다.
+		local g = self:PopupGroupOf(e)
+		if not isvalid(g) or not isvalid(g.UITransformComponent) then return end
+		local name = g.Name
+		local moved = false
+		if not self:NameIn(name, self.PopupStayGroups) and not self:NameIn(name, self.PopupTopGroups) then
+			_UILogic:SetSiblingIndex(g.UITransformComponent, 9999)
+			moved = true
+		end
+		if self._T.frontBox == nil then self._T.frontBox = {} end
+		self._T.frontBox[name] = e
+		-- 연 순서 기록(PopupResort 가 같은 순서로 다시 올린다)
+		if self._T.frontOrder == nil then self._T.frontOrder = {} end
+		for i = #self._T.frontOrder, 1, -1 do
+			if self._T.frontOrder[i] == name then table.remove(self._T.frontOrder, i) end
+		end
+		if moved then table.insert(self._T.frontOrder, name) end
+		self:PopupPinTop()
+		log("[VRF] popup front g=" .. name .. " moved=" .. tostring(moved) .. " idx=" .. tostring(_UILogic:GetSiblingIndex(g.UITransformComponent)))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupResort()
+		-- 2026-12-15 통합 테스트 F2: 팝업이 열린 뒤 아래 그룹(하단 탭 등) 안의 엔티티가 새로 켜지면(SetEnable true) 실행 중 그리기에서 그 엔티티가 팝업 위로 올라온다
+		-- (형제 순서는 그대로라 같은 자리로 SetSiblingIndex 해도 안 고쳐짐, 실측). 열린 팝업 그룹을 한 번 맨 뒤(0)로 뺐다가 맨 앞으로 다시 올리면 전체 그리기 순서가 다시 매겨진다.
+		-- 열린 팝업이 없으면 아무것도 하지 않는다.
+		local order = self._T.frontOrder or {}
+		local nick = _EntityService:GetEntityByPath("/ui/NicknameUI/Root")
+		local nickOpen = isvalid(nick) and nick.EnabledInHierarchy
+		if #order == 0 and not nickOpen then return end
+		local any = nickOpen
+		for _, name in ipairs(order) do
+			local box = self._T.frontBox and self._T.frontBox[name]
+			if isvalid(box) and box.EnabledInHierarchy then
+				local g = _EntityService:GetEntityByPath("/ui/" .. name)
+				if isvalid(g) and isvalid(g.UITransformComponent) then
+					_UILogic:SetSiblingIndex(g.UITransformComponent, 0)
+					_UILogic:SetSiblingIndex(g.UITransformComponent, 9999)
+					any = true
+				end
+			end
+		end
+		if not any then return end
+		-- 항상 위 그룹도 같은 방법으로 다시 올린다(닉네임 창 최상단 유지)
+		for name in string.gmatch(self.PopupTopGroups, "[^,]+") do
+			local g = _EntityService:GetEntityByPath("/ui/" .. name)
+			if isvalid(g) and isvalid(g.UITransformComponent) then
+				_UILogic:SetSiblingIndex(g.UITransformComponent, 0)
+				_UILogic:SetSiblingIndex(g.UITransformComponent, 9999)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PopupResortTick(number delta)
+		-- 안전장치: 팝업이 열려 있는 동안 0.5초마다 PopupResort (하단 탭 칸 켜짐처럼 다른 화면이 몰래 켜는 경우 대비). 하단 탭은 바뀐 즉시 직접 부른다.
+		self._T.resortT = (self._T.resortT or 0) - delta
+		if self._T.resortT > 0 then return end
+		self._T.resortT = 0.5
+		self:PopupResort()
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PopupOpenName(string except)
+		-- 지금 열려 있는 팝업(PopupFront 로 앞에 온 창이 아직 켜져 있음)의 그룹 이름. except 그룹·닫힌 창은 뺀다. 없으면 "".
+		-- 자동 팝업(출석 등)이 다른 창 위로 끼어들지 않게 기다릴 때 쓴다.
+		if self._T.frontBox == nil then return "" end
+		for name, box in pairs(self._T.frontBox) do
+			if name ~= except and isvalid(box) and box.EnabledInHierarchy and not self:NameIn(name, self.PopupStayGroups) then return name end
+		end
+		return ""
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1318,6 +1431,7 @@ script MainPanelLogic extends Logic
 	method void OnUpdate(number delta)
 		-- 탑 맵에서만 패널을 보이고, 열린 탭 내용을 판 상태(@Sync)로 갱신한다.
 		self:UiFxUpdate(delta)
+		self:PopupResortTick(delta)
 		local mgr = self:GetManager()
 		local inTower = mgr ~= nil
 		-- 2026-12-01: 전투 화면 왼쪽 세로 탭(정보·직업·스킬) 없앰 → 항상 끔

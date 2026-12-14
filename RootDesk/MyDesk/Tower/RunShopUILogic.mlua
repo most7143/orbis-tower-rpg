@@ -59,7 +59,7 @@ script RunShopUILogic extends Logic
 	property string FrameColors = "0.580,0.580,0.580;0.305,0.464,0.655;0.462,0.337,0.629;0.774,0.617,0.186;0.490,0.761,0.199;1.000,0.840,0.300"
 	property string GradColors = "0.660,0.660,0.660;0.399,0.545,0.721;0.544,0.431,0.695;0.830,0.685,0.290;0.569,0.818,0.302;1.000,0.930,0.620"
 	-- 2026-12-12 사용자 확정(A안): 아래 이름 띠 색 = 카드 종류 (스킬·돌파 보라 / 아이템 주황 / 능력치 초록). 테두리·바탕은 그대로 등급 색. 그 밖의 종류(저금통 등)는 BandColors(등급)
-	property string KindBandColors = "skill=0.380,0.250,0.600;break=0.380,0.250,0.600;item=0.640,0.370,0.120;stat=0.180,0.480,0.270"
+	property string KindBandColors = "skill=0.380,0.250,0.600;break=0.380,0.250,0.600;item=0.640,0.370,0.120;stat=0.180,0.480,0.270;gear=0.150,0.470,0.470"
 	property string BandColors = "0.186,0.186,0.186;0.120,0.151,0.187;0.151,0.127,0.183;0.210,0.180,0.097;0.156,0.208,0.100;0.360,0.260,0.040"
 	-- 소리는 _UISoundLogic:Play(키)로 낸다(2026-12-06, UI-Kit-Guide "UI 소리 기준"): 구매 buy / 돌파 고름 success / 리롤 reroll /
 	-- 레벨업 shop_levelup / 잠금 lock·unlock / 메소 부족 fail. RUID 는 UISoundLogic 표 한 곳에서만 바꾼다.
@@ -333,7 +333,7 @@ script RunShopUILogic extends Logic
 		if c == nil or not isvalid(card) or c.kind == "break" or self._T.lockMode then return end
 		if self._T.buyAnim[i] ~= nil or self._T.swap[i] then return end
 		local m = self:Mgr()
-		if m == nil or m.Meso >= c.cost or card.ButtonComponent.Enable then return end
+		if m == nil or m.Meso >= self:TalentCardCost(m, c) or card.ButtonComponent.Enable then return end
 		self:Fail(card:GetChildByName("Cost"))
 	end
 
@@ -377,6 +377,33 @@ script RunShopUILogic extends Logic
 		if rec ~= nil then
 			rec.col = want
 		else
+			t.FontColor = Color(want.r, want.g, want.b, t.FontColor.a)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer TalentCardCost(Component m, table c)
+		-- 특성 '개업 할인'(서버 TalentSaleCost와 같은 식): 남은 장 수가 있으면 가격 −OpenSaleCut (최소 0). 돌파·설치된 저금통·0원은 그대로.
+		if c == nil then return 0 end
+		local cost = math.floor(c.cost or 0)
+		if m == nil or m.ShopSaleLeft <= 0 or cost <= 0 or c.kind == "break" or (c.kind == "piggy" and c.target == 1) then return cost end
+		return math.max(0, cost - m.OpenSaleCut)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TalentCostColor(Entity e, boolean green)
+		-- 카드 가격 글자: 할인 중이면 초록(레벨업 할인 색과 같음), 아니면 처음 색. 실패 빨강 중이면 되돌릴 색만 바꾼다.
+		if not isvalid(e) then return end
+		local t = e.TextGUIRendererComponent
+		if not isvalid(t) then return end
+		if self._T.costCol == nil then self._T.costCol = {} end
+		if self._T.costCol[e.Id] == nil then self._T.costCol[e.Id] = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, 1) end
+		local want = self._T.costCol[e.Id]
+		if green then want = Color(0.608, 0.941, 0.478, 1) end
+		local rec = self._T.red[e.Id]
+		if rec ~= nil then
+			rec.col = want
+		elseif t.FontColor.r ~= want.r or t.FontColor.g ~= want.g or t.FontColor.b ~= want.b then
 			t.FontColor = Color(want.r, want.g, want.b, t.FontColor.a)
 		end
 	end
@@ -557,7 +584,7 @@ script RunShopUILogic extends Logic
 			self:OnPiggyBreak(m)
 		end
 		local goldFx = self:GoldFxOn()
-		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopPiggy) .. ":" .. tostring(m.ShopPiggySlot) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable)
+		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopPiggy) .. ":" .. tostring(m.ShopPiggySlot) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable) .. ":" .. tostring(m.ShopFreeLeft) .. ":" .. tostring(m.ShopSaleLeft)
 		-- 죽은 효과 정리 B6: 깨달음(두 장 모두 얻기) 신호 → 대박 소리
 		if self._T.lastBothFx == nil then
 			self._T.lastBothFx = m.BreakBothFx
@@ -825,14 +852,16 @@ script RunShopUILogic extends Logic
 		-- 단순함 점검 F5: 돌파 상점 중에는 가격 대신 남은 다시 굴리기 횟수 "×n", 동전 숨김
 		-- F2: 무료 리롤 당첨 직후 0.5초는 초록 "0"
 		local freeFlash = not breakShop and _UtilLogic.ElapsedSeconds < (self._T.freeFlashUntil or -100)
+		-- 특성 '덤'(ShopFreeLeft): 무료 리롤이 남아 있으면 초록 "0"
+		local freeLeft = not breakShop and m.ShopFreeLeft > 0 and m.ShopRerollCost > 0
 		local costText = tostring(m.ShopRerollCost)
-		if breakShop then costText = "×" .. tostring(m.Rerolls) elseif freeFlash then costText = "0" end
+		if breakShop then costText = "×" .. tostring(m.Rerolls) elseif freeFlash or freeLeft then costText = "0" end
 		self:SetText(self.rerollCost, costText)
 		if isvalid(self.btnReroll) then self:Show(self.btnReroll.Entity:GetChildByName("CIc"), not breakShop) end
 		-- 황금 진열 연출 중(GoldFxSec)에는 리롤·레벨업·잠금·카드 입력 차단
 		local goldFx = self:GoldFxOn()
 		-- 2차: 초록은 다시 굴리기가 실제로 가능할 때만(또는 무료 리롤 반짝임). 비활성이면 처음 색 + SetBtn 비활성 알파(0.35)
-		local rerollGreen = (breakReroll and not goldFx) or freeFlash
+		local rerollGreen = (breakReroll and not goldFx) or freeFlash or freeLeft
 		self:DrawRerollCostColor(rerollGreen)
 		if breakShop and self._T.rerollGreenLog ~= rerollGreen then
 			self._T.rerollGreenLog = rerollGreen
@@ -842,7 +871,7 @@ script RunShopUILogic extends Logic
 		if breakShop then
 			self:SetBtn(self.btnReroll, breakReroll and not goldFx)
 		else
-			self:SetBtn(self.btnReroll, not (goldFx or m.Meso < m.ShopRerollCost))
+			self:SetBtn(self.btnReroll, not (goldFx or (m.Meso < m.ShopRerollCost and not freeLeft)))
 		end
 		self:DrawInterest(m)
 		self:DrawLuck(m)
@@ -1022,7 +1051,7 @@ script RunShopUILogic extends Logic
 		local gold = c.kind ~= "break" and string.sub(m.ShopGoldMask or "", i, i) == "1"
 		self._T.goldCard[i] = gold
 		if gold then tier = 6 end
-		local can = c.kind == "break" or m.Meso >= c.cost
+		local can = c.kind == "break" or m.Meso >= self:TalentCardCost(m, c)
 		local dim = can and 1 or 0.45
 		local function mul(col, k) return Color(col.r * k, col.g * k, col.b * k, 1) end
 		local fc = self._T.frame[tier] or Color(1, 1, 1, 1)
@@ -1037,6 +1066,8 @@ script RunShopUILogic extends Logic
 		local art = child("Art")
 		local idx = self._T.atlas[c.art]
 		if idx == nil and c.kind == "break" then idx = nil end
+		-- 층 장비는 아틀라스를 안 쓰고 아이콘 확대만 (Id 'A01' 등이 다른 아틀라스 키와 겹침)
+		if c.kind == "gear" then idx = nil end
 		local atlas = art:GetChildByName("Atlas")
 		local big = art:GetChildByName("Big")
 		self:Show(atlas, idx ~= nil)
@@ -1060,7 +1091,8 @@ script RunShopUILogic extends Logic
 		-- 2026-12-12 사용자 요청: 스킬 카드 모서리 = 그 스킬의 아이콘 (공용 스킬 아이콘 하나로 통일돼 구분이 안 되던 문제)
 		if c.kind == "skill" then
 			if kindIc == "" then kindIc = self.KindSkillIcon end
-		elseif c.kind == "break" then kindIc = self.KindSkillIcon elseif c.kind == "stat" then kindIc = self.KindStatIcon end
+		elseif c.kind == "break" then kindIc = self.KindSkillIcon elseif c.kind == "stat" then kindIc = self.KindStatIcon
+		elseif c.kind == "gear" then kindIc = _FloorGearHUDLogic:SlotIcon(c.target) end
 		-- 2026-12-09 빌드: 돌파 카드 모서리 = 그 돌파가 속한 빌드의 대표 스킬 아이콘 + 빌드 색 바탕 (글자 없이 구분)
 		local bsr = badge.SpriteGUIRendererComponent
 		if self._T.badgeColor == nil and bsr ~= nil then self._T.badgeColor = bsr.Color end
@@ -1076,11 +1108,16 @@ script RunShopUILogic extends Logic
 		self:FitTags(tagT, c)
 		self:SetLabel(tagT, self:WrapTag(tagT, c.tags ~= "" and c.tags or c.desc))
 		self:SetLabel(child("Name"), c.name)
+		-- 층 장비(2026-12-15): 띠 글자 = 사기 전 결과 한 단어 (빈 칸 = 칸 이름 / 같은 장비 = 초록 "등급↑" / 다른 장비 = 주황 "교체")
+		self:DrawGearBand(m, child("Name"), c)
 		-- 설치된 저금통(7번째 칸 1): 가격 칸 숨김, 테두리 빛 점 순회, 누르면 깨기
 		local piggyIn = c.kind == "piggy" and c.target == 1
 		local free = c.kind == "break" or piggyIn
 		self:Show(child("CIc"), not free)
-		self:SetLabel(child("Cost"), free and "" or tostring(c.cost))
+		-- 특성 '개업 할인'(OpenSale): 할인 가격을 초록으로
+		local saleCost = self:TalentCardCost(m, c)
+		self:SetLabel(child("Cost"), free and "" or tostring(saleCost))
+		self:TalentCostColor(child("Cost"), (not free) and saleCost < c.cost)
 		if piggyIn then
 			self._T.glowCard[i] = true
 			self:Show(child("New"), true)
@@ -1101,6 +1138,17 @@ script RunShopUILogic extends Logic
 		elseif c.kind == "break" then
 			self._T.glowCard[i] = true
 			self:Show(child("New"), true)
+		elseif c.kind == "gear" and c.tier >= 5 then
+			-- 레전더리 장비 카드: 외곽 빛 점 순회 + 처음 보일 때 gold_star5 (크기 변화·원형 번짐 없음)
+			self._T.glowCard[i] = true
+			self:Show(child("New"), true)
+			local raw = m.ShopCards[tostring(i)] or ""
+			if self._T.legendSeen == nil then self._T.legendSeen = {} end
+			if self._T.legendSeen[i] ~= raw then
+				self._T.legendSeen[i] = raw
+				_UISoundLogic:Play("gold_star5")
+				log("[VRF] shop gear legend card slot=" .. tostring(i) .. " " .. c.ref)
+			end
 		end
 		-- 금테 카드: 테두리 빛 점 순회를 금색으로 (신규 맥동은 끄고 빛 점만)
 		if gold then
@@ -1109,6 +1157,30 @@ script RunShopUILogic extends Logic
 			self:Show(child("New"), true)
 		end
 		self:Show(child("Rim"), can and self._T.hover[i] == true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawGearBand(Component m, Entity nameE, table c)
+		-- 장비 카드(gear) 띠 글자·색: 서버 FloorGear 동기화 값으로 이 카드를 사면 어떻게 될지 미리 보인다. 다른 카드면 글자색을 원래대로.
+		if not isvalid(nameE) then return end
+		local t = nameE.TextGUIRendererComponent
+		if self._T.nameCol == nil then self._T.nameCol = t.FontColor end
+		if c.kind ~= "gear" then
+			t.FontColor = self._T.nameCol
+			return
+		end
+		local cur = _FloorGearHUDLogic:Parse(m.FloorGear)[c.target]
+		local word = _FloorGearHUDLogic:SlotName(c.target)
+		local col = self._T.nameCol
+		if cur ~= nil and cur.id == c.ref and c.tier < 5 then
+			word = "등급↑"
+			col = Color.FromHexCode("#9BF07A")
+		elseif cur ~= nil then
+			word = "교체"
+			col = Color.FromHexCode("#FFA64D")
+		end
+		self:SetLabel(nameE, word)
+		t.FontColor = col
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1324,9 +1396,16 @@ script RunShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method integer InterestPer(Component m)
+		-- 이자 단위: 층 장비 황금돼지 허리띠면 절반(FloorGearInterestPer), 아니면 ShopInterestPer (서버 ShopInterestPerNow 와 같음).
+		if m.FloorGearInterestPer > 0 then return m.FloorGearInterestPer end
+		return math.max(1, m.ShopInterestPer)
+	end
+
+	@ExecSpace("ClientOnly")
 	method integer NextInterest(Component m)
 		-- 다음 스테이지 클리어 때 받을 이자 (서버 ShopStageClear 와 같은 식).
-		local per = math.max(1, m.ShopInterestPer)
+		local per = self:InterestPer(m)
 		local cap = m.ShopInterestCap
 		return math.max(0, math.min(cap, math.floor(math.min(m.Meso, per * cap) / per)))
 	end
@@ -1334,7 +1413,7 @@ script RunShopUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void DrawInterest(Component m)
 		-- 메소 칩: 다음 이자 +n(초록), 이자 점 PipCount개(채움 = 보유 메소 / 단위, 기본 상한까지). 새로 채워진 점만 페이드 인.
-		local per = math.max(1, m.ShopInterestPer)
+		local per = self:InterestPer(m)
 		local nextI = self:NextInterest(m)
 		self:SetText(self.interestGain, "+" .. tostring(nextI))
 		if not isvalid(self.interestPips) then return end
@@ -1383,7 +1462,7 @@ script RunShopUILogic extends Logic
 		local m = self:Mgr()
 		if m == nil then return end
 		if kind == "interest" and isvalid(self.mesoChip) then
-			local per = math.max(1, m.ShopInterestPer)
+			local per = self:InterestPer(m)
 			local body = "보유 " .. tostring(per) .. "메소마다 클리어 때 <color=#9BF07A>+1</color> (최대 " .. tostring(m.ShopInterestCap) .. ")\n다음 클리어 <color=#9BF07A>+" .. tostring(self:NextInterest(m)) .. "</color>"
 			-- 단순함 점검 F6: 상한 미만이면 다음 +1까지 남은 메소
 			if math.floor(math.max(0, m.Meso) / per) < m.ShopInterestCap then
@@ -1444,8 +1523,17 @@ script RunShopUILogic extends Logic
 		end
 		-- 저금통: 서버가 만든 설명(진열/설치 상태별)만
 		if c.kind == "piggy" then body = c.desc end
+		-- 층 장비: HUD 칸과 같은 툴팁 (등급 색 이름 / 효과 / 돕는 직업 / 회색 "이번 층 전용")
+		local title = c.name
+		if c.kind == "gear" then
+			local d = _FloorGearHUDLogic:Def(c.ref)
+			if d ~= nil then
+				title = _FloorGearHUDLogic:TipTitle(d, c.tier)
+				body = _FloorGearHUDLogic:TipBody(d, c.tier)
+			end
+		end
 		if self._T.goldCard[i] == true then body = body .. "\n<color=#FFD54A>황금 카드</color>" end
-		_TooltipLogic:ShowText(card, c.name, body)
+		_TooltipLogic:ShowText(card, title, body)
 	end
 
 end

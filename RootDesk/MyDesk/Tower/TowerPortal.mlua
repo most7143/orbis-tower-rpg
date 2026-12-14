@@ -10,6 +10,9 @@ script TowerPortal extends Component
 	property number LabelY = 1.9
 	@Sync
 	property number LabelSize = 1.5
+	-- 특성 3차(2026-12-15): 갈림길 포탈이 자리보다 많을 때(보물 포탈 추가) 그림·터치 폭을 함께 줄이는 배율 (Setup 전에 매니저가 넣음)
+	@Sync
+	property number Crowd = 1
 	property string ClickHintRUID = "3930c5d2e85b4bff8467aada64fda7f5"
 	property string BossFrameRUIDs = "81d5dd4353604d938fb0a8ae85e8fb4a,9a823fd9d01744d88bf03722f603cd90,e7cd6768bdc64781869f9efdc1d5b00c,27fb150f7b2b459693a3ab35947ac42a,10a0ea32402142e1b3795776725e360a,eaab41bc5c6d478f9929bd4ebf3b585b,ab78b815fd9043ab8e4b3100985fe1c0,98d6bc465d9241769e9865c3de281da3,34c81eb4e2984a6b8da8c898d54820f6,bd4ceda5bc224ea7a0029ed9f83d1086,b7cd3e844a5f48adb795a7a5c1006ec5,45bf2c6a63f049878ae80e907a90b10b,f1b72a2b78e84f069946769507fe9d77,ec40193ed2cc4b838939c257c79831d3"
 	-- 붉은 길: 보스 포탈 원본(pv/9)에서 검은 조각만 투명하게 고친 14프레임 (수정한리소스/_Resources/Map/_Canvas/MapHelper.img/portal/game/pv/9)
@@ -24,11 +27,13 @@ script TowerPortal extends Component
 	property any hintTouchHandler = nil
 
 	method number VisualScale()
-		if self.Kind == "boss" or self.Kind == "trial" then return 0.8168316831683168 end
-		if self.Kind == "elite" then return 0.9322033898305084 end
-		if self.Kind == "mystery" then return 0.8823529411764706 end
-		if self.Kind == "shop" then return 1.0509554140127388 end
-		return 1
+		-- 종류별 원본 크기 맞춤 배율 × 붐빔 배율(Crowd).
+		local c = math.max(0.5, math.min(1, self.Crowd))
+		if self.Kind == "boss" or self.Kind == "trial" then return 0.8168316831683168 * c end
+		if self.Kind == "elite" then return 0.9322033898305084 * c end
+		if self.Kind == "mystery" or self.Kind == "chest" then return 0.8823529411764706 * c end
+		if self.Kind == "shop" then return 1.0509554140127388 * c end
+		return c
 	end
 
 	@ExecSpace("ServerOnly")
@@ -77,7 +82,8 @@ script TowerPortal extends Component
 			touch.RelayEventToBehind = false
 			local sc = math.max(0.1, self.Entity.TransformComponent.Scale.y)
 			-- 실제 월드 크기 1.35×2.2: 포탈 중심과 위쪽 손가락 모두 누를 수 있고 옆 선택지와 겹치지 않는다.
-			touch.TouchArea = Vector2(1.35 / sc, 2.2 / sc)
+			local c = math.max(0.5, math.min(1, self.Crowd))
+			touch.TouchArea = Vector2(1.35 * c / sc, 2.2 / sc)
 			touch.Offset = Vector2(0, 1.1 / sc)
 		else
 			touch.TouchArea = Vector2(1.5, 2.0)
@@ -98,13 +104,15 @@ script TowerPortal extends Component
 			if self.Kind == "boss" then list = self.BossFrameRUIDs
 			elseif self.Kind == "trial" then list = self.TrialFrameRUIDs
 			elseif self.Kind == "elite" then list = self.EliteFrameRUIDs self._T.frameTime = 0.12
-			elseif self.Kind == "mystery" then list = self.MysteryFrameRUIDs
+			elseif self.Kind == "mystery" or self.Kind == "chest" then list = self.MysteryFrameRUIDs
 			elseif self.Kind == "shop" then list = self.ShopFrameRUIDs self._T.frameTime = 0.09 end
 		end
 		for id in string.gmatch(list, "[^,]+") do table.insert(self._T.frames, id) end
 		-- 붉은 길(위험한 갈림길): 보스 포탈 그림을 붉게 물들인다
 		local tint = Color(1, 1, 1, 1)
 		if self.Kind == "trial" then tint = Color(1, 0.35, 0.3, 1) end
+		-- 특성 2차 보물 포탈: 물음표 포탈 그림을 금빛으로
+		if self.Kind == "chest" then tint = Color(1, 0.85, 0.3, 1) end
 		self.Entity.SpriteRendererComponent.Color = tint
 		self._T.framesReady = #self._T.frames == 0
 		if #self._T.frames > 0 then

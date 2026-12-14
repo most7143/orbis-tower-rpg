@@ -1,0 +1,130 @@
+@Logic
+script RankingLogic extends Logic
+
+	-- 일일 도달 랭킹 상위 목록 캐시 (서버, 월드 인스턴스마다 1개). Docs/Plans/20261215-Ranking.md 4-5절.
+	-- 누군가 창을 열어 요청했고 캐시가 RankCacheSec 보다 오래됐거나 날짜가 바뀌었을 때만 정렬 저장소를 읽는다.
+	-- 읽는 중에 들어온 요청은 기다렸다가 같은 결과를 받는다(읽기 1번).
+
+	property integer RankTopN = 100
+	property number RankCacheSec = 60
+	-- 테스트용 가짜 기록 함수(PlayerRanking.Debug*) 허용. ★ 출시 전 반드시 false (메이커 플레이 검사와 이중 차단)
+	property boolean RankDebugAllowed = true
+	property string RankKeyPrefix = "OrbisRankDayV1_"
+	property string FallbackNick = "모험가"
+	property integer RankMaxV = 999999999999999
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 캐시 비우기.
+		self._T.cache = nil
+		self._T.refreshing = false
+		self._T.waiters = {}
+		self._T.clock = 0
+		log("[VRF] RankingLogic begin (server) topN=" .. tostring(self.RankTopN) .. " debug=" .. tostring(self.RankDebugAllowed))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 캐시 나이 계산용 시계.
+		self._T.clock = (self._T.clock or 0) + delta
+	end
+
+	@ExecSpace("ServerOnly")
+	method any StorageFor(integer day)
+		-- 그날 정렬 저장소.
+		return _DataStorageService:GetSortableDataStorage(self.RankKeyPrefix .. tostring(day))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClearCache()
+		-- 테스트: 다음 요청에서 다시 읽게 한다.
+		self._T.cache = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method table ParseTag(string tag)
+		-- "v1|닉네임|직업" → { nick, job }.
+		local m = { string.match(tag or "", "^v1|([^|]*)|([^|]*)$") }
+		local nick, job = m[1], m[2]
+		if nick == nil or nick == "" then nick = self.FallbackNick end
+		return { nick = nick, job = job or "" }
+	end
+
+	@ExecSpace("ServerOnly")
+	method table RefreshTop(integer day)
+		-- 내림차순으로 위 RankTopN 개 {key, v, nick, job}. 실패면 nil.
+		log("[VRF] rank top refresh day=" .. tostring(day))
+		local ds = self:StorageFor(day)
+		local err, pages = ds:GetSortedAndWait(SortDirection.Descending, 1, self.RankMaxV)
+		if err ~= 0 or pages == nil then
+			log("[VRF] rank top read fail code=" .. tostring(err))
+			return nil
+		end
+		local list = {}
+		while true do
+			local datas = pages:GetCurrentPageDatas()
+			if datas == nil then break end
+			for i = 1, #datas do
+				local it = datas[i]
+				local t = self:ParseTag(it.KeyInfo.Tag)
+				table.insert(list, { key = it.KeyInfo.Key, v = it.Value, nick = t.nick, job = t.job })
+				if #list >= self.RankTopN then break end
+			end
+			if #list >= self.RankTopN or pages.IsLastPage then break end
+			local e2 = pages:LoadNextPageAndWait()
+			if e2 ~= 0 then
+				log("[VRF] rank top next page fail code=" .. tostring(e2))
+				break
+			end
+			pages:MoveToNextPageAndWait()
+		end
+		log("[VRF] rank top refresh done n=" .. tostring(#list))
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method void GetTop(integer day, any cb)
+		-- 캐시가 오늘 것이고 RankCacheSec 안이면 그대로, 아니면 한 번만 읽고 기다리던 요청 모두에 답한다.
+		local now = self._T.clock or 0
+		local c = self._T.cache
+		if c ~= nil and c.day == day and now - c.at < self.RankCacheSec then
+			log("[VRF] rank top cache hit age=" .. string.format("%.1f", now - c.at))
+			cb(c.list)
+			return
+		end
+		self._T.waiters = self._T.waiters or {}
+		table.insert(self._T.waiters, cb)
+		if self._T.refreshing then return end
+		self._T.refreshing = true
+		local list = self:RefreshTop(day)
+		if list ~= nil then
+			self._T.cache = { day = day, at = self._T.clock or 0, list = list }
+		elseif c ~= nil and c.day == day then
+			list = c.list
+		else
+			list = {}
+		end
+		self._T.refreshing = false
+		local ws = self._T.waiters
+		self._T.waiters = {}
+		for _, w in ipairs(ws) do w(list) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method table MergeMine(table list, string key, integer v, string nick, string job)
+		-- 목록에서 내 옛 줄을 빼고 최신 값(v>0)으로 넣어 다시 정렬. 반환 { list = 목록, rank = 내 순위 (100위 밖·기록 없음 = 0) }.
+		local out = {}
+		for _, e in ipairs(list) do
+			if e.key ~= key then table.insert(out, e) end
+		end
+		if v > 0 then table.insert(out, { key = key, v = v, nick = nick, job = job }) end
+		table.sort(out, function(a, b) return a.v > b.v end)
+		while #out > self.RankTopN do table.remove(out) end
+		local rank = 0
+		for i, e in ipairs(out) do
+			if e.key == key then rank = i end
+		end
+		return { list = out, rank = rank }
+	end
+
+end

@@ -1,0 +1,483 @@
+@Logic
+script RankingUILogic extends Logic
+
+	-- 일일 도달 랭킹 창 (ui/RankingUI, 2026-12-15) + 로비 왼쪽 트로피 칸 (ui/LobbyUI Root/BtnRank).
+	-- 창을 열면 PlayerRanking:RequestBoard 1번 → RankSeq 변화로 RankBoard·RankMine 을 읽어 그린다.
+	-- 목록은 고정 칸 7개 + 내용 교체(지역 선택 층 목록 방식). 휠 한 칸 = 1줄, 드래그 DragStep px = 1줄.
+
+	property Entity root = "491ae356-319e-4033-85ad-c7c1bb39df43"
+	property Entity frame = "b1cbafd7-79cd-4088-ac90-c98711d47274"
+	property TextGUIRendererComponent dateText = "19bd1df7-6ec1-4de0-ba76-96b78a1eaa7d"
+	property Entity headIcon = "d8c998d4-2299-4b9d-a8ed-d559e13a4f6d"
+	property ButtonComponent btnClose = "6f8c48dc-84c1-4dcb-b413-fe92a165736f"
+	property Entity list = "783d4327-345e-40ff-981a-57e6100dd83f"
+	property Entity hit = "3db69108-fdf8-4784-a36d-3f1e55968efa"
+	property Entity emptyIcon = "4d1d4025-f1cb-4682-86d8-481207974df4"
+	property Entity bar = "77b84f89-1530-45bb-834a-25cdae05fb56"
+	property Entity thumb = "067b2568-35a2-442e-b3f8-ccc0bc0fc6f1"
+	property Entity mine = "1faf01df-4b60-4e69-9523-d4698a8922d9"
+	-- LobbyUI
+	property ButtonComponent btnRank = "c70346fb-9225-4629-a9cb-03408b390928"
+	property TextGUIRendererComponent rankBadge = "21f36f8c-df80-4ff9-8458-a5e995f3f011"
+
+	property integer Slots = 7
+	property number RowStep = 84
+	property number DragStep = 60
+	property number WheelGap = 0.06
+	property number BarHeight = 584
+	property number ThumbMin = 48
+	property number DimAlpha = 0.5
+	property string LobbyMapName = "Lobby"
+	property string IconCheck = "f7edc578e4b84a40acac3264a277a3c9"
+	property string ColorGold = "#E9AE2C"
+	property string ColorSilver = "#9DA9B6"
+	property string ColorBronze = "#D08A4E"
+	property string ColorBlue = "#3A9CDD"
+	property string ColorText = "#242B36"
+	property string ColorSub = "#5C6675"
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼·휠·드래그 연결, 창은 꺼 둔다.
+		self._T.handlers = {}
+		self._T.rows = {}
+		self._T.top = 0
+		self._T.lastSeq = -1
+		self._T.closing = false
+		self._T.jobIcon = {}
+		local jt = _DataService:GetTable("CharJobTable")
+		if jt ~= nil then
+			for i = 1, jt:GetRowCount() do self._T.jobIcon[jt:GetCell(i, "JobId")] = jt:GetCell(i, "IconRUID") end
+		end
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		self:Bind(self.btnClose, function() self:Close() end)
+		self:Bind(self.btnRank, function() self:Open() end)
+		if isvalid(self.headIcon) then
+			local tip = function() _TooltipLogic:ShowText(self.headIcon, "랭킹", "오늘 가장 깊이 도달한 층·스테이지 순서\n같으면 먼저 도달한 사람이 위 · 매일 0시 초기화") end
+			self:On(self.headIcon, UITouchDownEvent, tip)
+			_TooltipLogic:Register(self.headIcon, tip)
+		end
+		if isvalid(self.hit) then
+			self:On(self.hit, UITouchEnterEvent, function() self._T.hover = true end)
+			self:On(self.hit, UITouchExitEvent, function() self._T.hover = false end)
+			self:On(self.hit, UITouchDownEvent, function() self._T.dragAcc = 0 end)
+			self:On(self.hit, UITouchDragEvent, function(evt) self:OnDrag(evt.TouchDelta.y) end)
+		end
+		self._T.wheel = _InputService:ConnectEvent(MouseScrollEvent, function(evt) self:OnWheel(evt.ScrollDelta) end)
+		if isvalid(self.rankBadge) then self.rankBadge.Entity:SetEnable(false) end
+		log("[VRF] RankingUILogic begin (client) rows=" .. tostring(self:RowCount()))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 이벤트 해제.
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+		if self._T.wheel ~= nil then _InputService:DisconnectEvent(MouseScrollEvent, self._T.wheel) end
+		self._T.wheel = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		-- 이벤트 연결 + 해제용 기록.
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		-- 버튼 클릭 (클릭음 포함).
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	-- ───────────────────────── 조회 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Component Comp()
+		-- 내 PlayerRanking.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerRanking")
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer RowCount()
+		-- 보이는 고정 칸 수 (엔티티 수 확인용).
+		if not isvalid(self.list) then return 0 end
+		local n = 0
+		for k = 1, self.Slots do
+			if isvalid(self.list:GetChildByName("Row" .. tostring(k))) then n = n + 1 end
+		end
+		return n
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean InLobby()
+		-- 내 캐릭터가 로비 맵에 있는지.
+		local player = _UserService.LocalPlayer
+		return isvalid(player) and isvalid(player.CurrentMap) and player.CurrentMap.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		-- 창이 켜져 있는지.
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method table ParseBoard(string str)
+		-- "V\t닉\t직업\t내줄" 줄 목록 → { {v, nick, job, mine}, ... }.
+		local out = {}
+		for line in string.gmatch(str or "", "[^\n]+") do
+			local f = {}
+			for part in string.gmatch(line .. "\t", "([^\t]*)\t") do table.insert(f, part) end
+			local v = math.tointeger(tonumber(f[1]) or 0) or 0
+			if v > 0 then table.insert(out, { v = v, nick = f[2] or "", job = f[3] or "", mine = f[4] == "1" }) end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Decode(integer v)
+		-- 정렬 값 → { floor, stage, clear, ms }.
+		local p = v // 100000000
+		local ms = 99999999 - v % 100000000
+		local s = p % 100
+		return { floor = p // 100, stage = s, clear = s >= 31, ms = ms }
+	end
+
+	@ExecSpace("ClientOnly")
+	method string FormatTime(integer ms)
+		-- 하루 안 시각 → HH:MM.
+		local m = ms // 60000
+		return string.format("%02d:%02d", m // 60, m % 60)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string KstDate()
+		-- 오늘 한국 날짜 "12.15".
+		local dt = DateTime.UtcNow
+		local sec = math.floor(dt.Elapsed / 1000) + 9 * 3600
+		local days = sec // 86400
+		-- 1970-01-01 부터 지난 날 → 월·일 (그레고리력)
+		local z = days + 719468
+		local era = z // 146097
+		local doe = z - era * 146097
+		local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+		local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+		local mp = (5 * doy + 2) // 153
+		local d = doy - (153 * mp + 2) // 5 + 1
+		local mo = mp + 3
+		if mo > 12 then mo = mo - 12 end
+		return tostring(mo) .. "." .. tostring(d)
+	end
+
+	-- ───────────────────────── 창 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		-- 창 열기: 이전 값으로 먼저 그리고(처음이면 줄 숨김) 서버에 목록 요청 1번.
+		local comp = self:Comp()
+		if comp == nil or not isvalid(self.root) then return end
+		self._T.closing = false
+		self.root:SetEnable(true)
+		-- 딤 진하기(DimAlpha)를 열 때마다 맞춘다 (그림은 키트 fill_white, 빌드 스크립트 참고)
+		local dim = self.root:GetChildByName("Dim")
+		if isvalid(dim) and dim.SpriteGUIRendererComponent ~= nil then dim.SpriteGUIRendererComponent.Color = Color(0, 0, 0, self.DimAlpha) end
+		_MainPanelLogic:PopupOpen(self.frame)
+		_UISoundLogic:Play("popup_open")
+		if isvalid(self.dateText) then self.dateText.Text = self:KstDate() end
+		self._T.top = 0
+		self._T.scrollToMine = true
+		self:Paint(comp)
+		comp:RequestBoard()
+		log("[VRF] rank popup open seq=" .. tostring(comp.RankSeq))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 위로 16px + 페이드(PopupClose) 뒤 끈다. 닫히는 중에 다시 열면 열림이 이긴다.
+		if not self:IsOpen() or self._T.closing then return end
+		self._T.closing = true
+		_TooltipLogic:Hide()
+		_MainPanelLogic:PopupClose(self.frame, function()
+			if isvalid(self.frame) then self.frame:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end)
+		log("[VRF] rank popup close")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 답(RankSeq 변화) 처리, 로비 칸 보이기.
+		local comp = self:Comp()
+		if isvalid(self.btnRank) then
+			local show = comp ~= nil
+			local be = self.btnRank.Entity
+			if be.Enable ~= show then be:SetEnable(show) end
+		end
+		if comp == nil then return end
+		-- 로비를 떠나면(판 입장) 창을 바로 끈다
+		if self:IsOpen() and not self:InLobby() then
+			self._T.closing = false
+			self.root:SetEnable(false)
+		end
+		if comp.RankSeq ~= self._T.lastSeq then
+			self._T.lastSeq = comp.RankSeq
+			self._T.board = self:ParseBoard(comp.RankBoard)
+			self:SetLobbyBadge(comp)
+			if self:IsOpen() then
+				if self._T.scrollToMine then self:ScrollToMine() end
+				self:Paint(comp)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetLobbyBadge(Component comp)
+		-- 로비 트로피 칸 배지: 받은 내 순위가 1~100 이면 숫자, 아니면 숨김.
+		if not isvalid(self.rankBadge) then return end
+		local r = math.tointeger(tonumber(string.match(comp.RankMine or "", "^(%-?%d+)")) or 0) or 0
+		local on = r >= 1 and r <= 100
+		-- 2026-12-15: 오프라인 칸 시간처럼 아이콘 아래 검정 바탕 띠에 "3위" (rank_badge.cjs)
+		if on then self.rankBadge.Text = tostring(r) .. "위" end
+		if self.rankBadge.Entity.Enable ~= on then self.rankBadge.Entity:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ScrollToMine()
+		-- 처음 받은 답: 내 줄이 목록 안이면 보이도록 맨 위 줄을 맞춘다.
+		self._T.scrollToMine = false
+		for i, e in ipairs(self._T.board or {}) do
+			if e.mine then
+				if i > self.Slots then self._T.top = math.min(i - 1, self:MaxTop()) - (self.Slots - 1) end
+				self._T.top = math.max(0, math.min(self:MaxTop(), self._T.top))
+				return
+			end
+		end
+	end
+
+	-- ───────────────────────── 스크롤 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method integer MaxTop()
+		-- 맨 위 줄 번호(0부터)의 최댓값.
+		return math.max(0, #(self._T.board or {}) - self.Slots)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Scroll(integer dir)
+		-- 한 줄 넘김(+1 = 아래 순위 쪽). 칸은 그대로, 내용만 바뀐다.
+		local top = math.max(0, math.min(self:MaxTop(), (self._T.top or 0) + dir))
+		if top == self._T.top then return end
+		self._T.top = top
+		local comp = self:Comp()
+		if comp ~= nil then self:Paint(comp) end
+		log("[VRF] rank scroll top=" .. tostring(top) .. " rows=" .. tostring(self:RowCount()))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnWheel(number d)
+		-- 마우스 휠: 창이 열려 있고 목록 위에 있을 때만. 위로 굴리면 위 순위.
+		if not self:IsOpen() or d == 0 or self._T.hover ~= true then return end
+		local now = _UtilLogic.ElapsedSeconds
+		local dir = d > 0 and -1 or 1
+		local last = self._T.wheelAt
+		local idle = last == nil or now - last > 0.2 or self._T.wheelDir ~= dir
+		if not idle and now - last < self.WheelGap then return end
+		local n = math.max(1, math.min(3, math.floor(math.abs(d))))
+		self._T.wheelAt = now
+		self._T.wheelDir = dir
+		self:Scroll(dir * n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnDrag(number dy)
+		-- 드래그: 위로 끌면 아래 순위가 올라온다. DragStep px 마다 한 줄.
+		self._T.dragAcc = (self._T.dragAcc or 0) + dy
+		while math.abs(self._T.dragAcc) >= self.DragStep do
+			if self._T.dragAcc > 0 then
+				self._T.dragAcc = self._T.dragAcc - self.DragStep
+				self:Scroll(1)
+			else
+				self._T.dragAcc = self._T.dragAcc + self.DragStep
+				self:Scroll(-1)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer SlotIndex(integer slot)
+		-- 칸(1~7) → 목록 번호(1부터).
+		return (self._T.top or 0) + slot
+	end
+
+	-- ───────────────────────── 그리기 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void Paint(Component comp)
+		-- 7칸 + 스크롤 막대 + 빈 목록 아이콘 + 내 줄.
+		local board = self._T.board or {}
+		local n = #board
+		self._T.top = math.max(0, math.min(self:MaxTop(), self._T.top or 0))
+		for k = 1, self.Slots do
+			local row = isvalid(self.list) and self.list:GetChildByName("Row" .. tostring(k)) or nil
+			if isvalid(row) then
+				local idx = self:SlotIndex(k)
+				local e = board[idx]
+				if e ~= nil then
+					if not row.Enable then row:SetEnable(true) end
+					self:PaintRow(row, idx, e.v, e.nick, e.job, e.mine, false)
+				elseif row.Enable then
+					row:SetEnable(false)
+				end
+			end
+		end
+		local seen = comp.RankSeq > 0
+		if isvalid(self.emptyIcon) then
+			local on = seen and n == 0
+			if self.emptyIcon.Enable ~= on then self.emptyIcon:SetEnable(on) end
+		end
+		self:PaintBar(n)
+		self:PaintMine(comp)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintBar(integer n)
+		-- 스크롤 막대: 위치 표시만. 7줄 이하이면 숨김.
+		if not isvalid(self.bar) then return end
+		local on = n > self.Slots
+		if self.bar.Enable ~= on then self.bar:SetEnable(on) end
+		if not on or not isvalid(self.thumb) then return end
+		local h = math.max(self.ThumbMin, self.BarHeight * self.Slots / n)
+		local maxTop = math.max(1, self:MaxTop())
+		local y = -(self.BarHeight - h) * (self._T.top or 0) / maxTop
+		local rt = self.thumb.UITransformComponent
+		rt.RectSize = Vector2(rt.RectSize.x, h)
+		rt.anchoredPosition = Vector2(0, y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(Entity row, string name, string text, string colorHex)
+		-- 칸 안 글자.
+		local e = row:GetChildByName(name)
+		if not isvalid(e) or e.TextGUIRendererComponent == nil then return end
+		local t = e.TextGUIRendererComponent
+		if t.Text ~= text then t.Text = text end
+		if colorHex ~= nil and colorHex ~= "" then
+			local c = Color.FromHexCode(colorHex)
+			if c ~= nil then t.FontColor = c end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Show(Entity row, string name, boolean on)
+		-- 칸 안 요소 켜고 끄기.
+		local e = row:GetChildByName(name)
+		if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetFrame(Entity row, string colorHex)
+		-- 줄 테두리(위·아래·왼·오른 띠) 색. 빈 값이면 숨김.
+		local f = row:GetChildByName("Frame")
+		if not isvalid(f) then return end
+		local on = colorHex ~= nil and colorHex ~= ""
+		if f.Enable ~= on then f:SetEnable(on) end
+		if not on then return end
+		local c = Color.FromHexCode(colorHex)
+		for _, n in ipairs({ "T", "B", "L", "R" }) do
+			local s = f:GetChildByName(n)
+			if isvalid(s) and s.SpriteGUIRendererComponent ~= nil then s.SpriteGUIRendererComponent.Color = c end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string RankColor(integer rank)
+		-- 1~3위 금·은·동, 그 외 기본 글자색.
+		if rank == 1 then return self.ColorGold end
+		if rank == 2 then return self.ColorSilver end
+		if rank == 3 then return self.ColorBronze end
+		return self.ColorText
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintRow(Entity row, integer rank, integer v, string nick, string job, boolean mine, boolean isMineRow)
+		-- 한 줄: 순위 · 직업 아이콘 · 닉네임 · 층 – 스테이지(층 클리어면 체크) · 시각.
+		local rankText = tostring(rank)
+		if isMineRow then
+			if v <= 0 then rankText = "-" elseif rank <= 0 then rankText = "100+" end
+		end
+		if not (isMineRow and self._T.countingRank) then self:SetText(row, "Rank", rankText, self:RankColor(rank)) end
+		local frameColor = ""
+		if rank >= 1 and rank <= 3 then frameColor = self:RankColor(rank) end
+		if mine or isMineRow then frameColor = self.ColorBlue end
+		self:SetFrame(row, frameColor)
+		self:Show(row, "Sel", mine or isMineRow)
+		local jobE = row:GetChildByName("Job")
+		local icon = self._T.jobIcon[job or ""]
+		if isvalid(jobE) then
+			local on = icon ~= nil and icon ~= ""
+			if on then _IconLogic:Set(jobE, icon) end
+			if jobE.Enable ~= on then jobE:SetEnable(on) end
+		end
+		self:SetText(row, "Nick", nick or "", self.ColorText)
+		if v > 0 then
+			local d = self:Decode(v)
+			self:Show(row, "Floor", true)
+			self:Show(row, "Dash", true)
+			self:SetText(row, "Floor", tostring(d.floor), self.ColorText)
+			self:Show(row, "Stage", not d.clear)
+			self:Show(row, "Clear", d.clear)
+			if d.clear then
+				local ce = row:GetChildByName("Clear")
+				if isvalid(ce) then _IconLogic:Set(ce, self.IconCheck) end
+			else
+				self:SetText(row, "Stage", tostring(d.stage), self.ColorText)
+			end
+			self:Show(row, "Time", true)
+			self:SetText(row, "Time", self:FormatTime(d.ms), self.ColorSub)
+		else
+			for _, nm in ipairs({ "Floor", "Dash", "Stage", "Clear", "Time" }) do self:Show(row, nm, false) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PaintMine(Component comp)
+		-- 목록 아래 고정 내 줄 (파랑 테두리). 순위가 바뀌면 이전 본 값에서 숫자가 올라간다.
+		if not isvalid(self.mine) then return end
+		local parts = {}
+		for p in string.gmatch((comp.RankMine or "0\t0") .. "\t", "([^\t]*)\t") do table.insert(parts, p) end
+		local rank = math.tointeger(tonumber(parts[1]) or 0) or 0
+		local v = math.tointeger(tonumber(parts[2]) or 0) or 0
+		local job = ""
+		local player = _UserService.LocalPlayer
+		local eng = isvalid(player) and player:GetComponent("script.PlayerEngrave") or nil
+		if eng ~= nil then job = eng.MainJob end
+		local nick = "모험가"
+		local nc = isvalid(player) and player:GetComponent("script.PlayerNickname") or nil
+		if nc ~= nil and nc.Nick ~= nil and nc.Nick ~= "" then nick = nc.Nick end
+		self:PaintRow(self.mine, rank, v, nick, job, true, true)
+		-- 순위 숫자 올라가기: 받은 답이 바뀌었을 때만 (이전 본 값 → 새 값)
+		local seq = comp.RankSeq
+		if seq ~= self._T.minePaintSeq then
+			self._T.minePaintSeq = seq
+			local last = self._T.lastRank
+			local re = self.mine:GetChildByName("Rank")
+			if last ~= nil and last > 0 and rank > 0 and last ~= rank and isvalid(re) then
+				_MainPanelLogic:UiCountTo(re.TextGUIRendererComponent, last, rank, 0.6, "")
+				log("[VRF] rank mine count " .. tostring(last) .. " -> " .. tostring(rank))
+			end
+			if rank > 0 then self._T.lastRank = rank end
+		end
+		log("[VRF] rank paint mine rank=" .. tostring(rank) .. " v=" .. tostring(v) .. " board=" .. tostring(#(self._T.board or {})) .. " top=" .. tostring(self._T.top))
+	end
+
+end

@@ -1,0 +1,234 @@
+@Component
+script PlayerNickname extends Component
+
+	-- 플레이어 닉네임 (DefaultPlayer 에 부착, Docs/Plans/20261215-Nickname.md).
+	-- 서버: 접속 시 UserDataStorage 키 NickKey 를 읽어 Nick 을 채운다(없으면 "" → 클라이언트가 이프 대화창을 연다).
+	-- 클라이언트: RequestSetNick(이름) → 서버 검사·중복 예약·저장 → Reply(NickMsg, NickResult, NickSeq+1).
+	-- 랭킹은 Nick(@Sync)을 읽거나 _NicknameLogic:GetNameAndWait(ProfileCode)를 쓴다.
+
+	property string NickKey = "OrbisNickV1"
+	property number LoadRetryDelay = 10
+	property number RequestGap = 2
+	-- 중복 예약 방식: true = UpdateAndWait(키, "", 내 코드) 한 번으로 원자적 예약, false = 쓰기 → 다시 읽기.
+	-- 2026-12-15 Maker 확인: 없는 키에 UpdateAndWait(키, "", 값)은 1000002(없음)로 실패 → 원자적 새 예약 불가, false(쓰기 → 다시 읽기) 사용.
+	property boolean AtomicReserve = false
+
+	@Sync
+	property boolean NickLoaded = false
+	@Sync
+	property string Nick = ""
+	@Sync
+	property integer NickSeq = 0
+	@Sync
+	property string NickMsg = ""
+	@Sync
+	property string NickResult = ""
+
+	@HideFromInspector
+	property number RetryTimer = 0
+
+	-- ───────────────────────── 생명주기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		self._T.busy = false
+		self._T.loading = false
+		self._T.lastReq = -100
+		self._T.repaired = false
+		self:LoadNick()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 실패(코드 0·1000002 외)면 10초 뒤 다시 시도.
+		if self.NickLoaded then return end
+		self.RetryTimer = self.RetryTimer - delta
+		if self.RetryTimer <= 0 then self:LoadNick() end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string MyCode()
+		return self.Entity.PlayerComponent.ProfileCode
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplyName(string name)
+		-- 표시 이름 반영: Nick(@Sync) + 플랫폼 기본 이름(막히면 무시) + 랭킹 캐시.
+		self.Nick = name
+		local ok, err = pcall(function() self.Entity.PlayerComponent.Nickname = name end)
+		if not ok then log_warning("[VRF] nick PlayerComponent.Nickname set failed " .. tostring(err)) end
+		_NicknameLogic:CachePut(self:MyCode(), name)
+	end
+
+	-- ───────────────────────── 불러오기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void LoadNick()
+		if self._T.loading == true then return end
+		self.RetryTimer = self.LoadRetryDelay
+		self._T.loading = true
+		local ds = _DataStorageService:GetUserDataStorage(self:MyCode())
+		local code, raw = ds:GetAndWait(self.NickKey)
+		self._T.loading = false
+		if code ~= 0 and code ~= 1000002 then
+			log_warning("[VRF] nick load failed code=" .. tostring(code) .. " retry=" .. tostring(self.LoadRetryDelay))
+			return
+		end
+		local name = ""
+		if code == 0 and raw ~= nil and raw ~= "" then
+			local ok, t = pcall(function() return _HttpService:JSONDecode(raw) end)
+			if ok and type(t) == "table" then name = tostring(t["n"] or "") end
+			if name == "" then log_warning("[VRF] nick invalid saved data") end
+		end
+		if name ~= "" then
+			self:ApplyName(name)
+			-- 역방향 저장(랭킹용)이 예전에 실패했을 수 있으니 접속당 1회 다시 보낸다
+			if not self._T.repaired then
+				self._T.repaired = true
+				_DataStorageService:GetGlobalDataStorage(_NicknameLogic.ByProfileStorage):SetAsync(self:MyCode(), name, function(c, k)
+					if c ~= 0 then log_warning("[VRF] nick byProfile repair failed err=" .. tostring(c)) end
+				end)
+			end
+		else
+			self.Nick = ""
+		end
+		self.NickLoaded = true
+		log("[VRF] nick loaded code=" .. tostring(code) .. " nick=" .. self.Nick)
+	end
+
+	-- ───────────────────────── 이름 정하기 ─────────────────────────
+
+	@ExecSpace("Server")
+	method void RequestSetNick(string name)
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoSetNick(name)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Reply(string code, string result)
+		self.NickMsg = code
+		self.NickResult = result
+		self.NickSeq = self.NickSeq + 1
+		log("[VRF] nick reply " .. code .. " " .. result)
+		return code
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoSetNick(string rawName)
+		-- 5-4절: 상태 확인 → 규칙 검사 → 전역 예약 → 정본 저장 → 역방향 저장 → 반영.
+		if not self.NickLoaded then return self:Reply("save_fail", "notready") end
+		if self.Nick ~= "" then return self:Reply("has", "") end
+		if self._T.busy == true then return self:Reply("busy", "") end
+		local now = _UtilLogic.ElapsedSeconds
+		if now - (self._T.lastReq or -100) < self.RequestGap then return self:Reply("busy", "gap") end
+		self._T.lastReq = now
+		local name = _NicknameLogic:Trim(rawName)
+		local v = _NicknameLogic:Validate(name)
+		if v ~= "ok" then return self:Reply(v, "") end
+		self._T.busy = true
+		local myCode = self:MyCode()
+		local key = _NicknameLogic:NormKey(name)
+		local owner = _DataStorageService:GetGlobalDataStorage(_NicknameLogic.OwnerStorage)
+		local res = self:Reserve(key, myCode)
+		if res ~= "ok" then
+			self._T.busy = false
+			return self:Reply(res, "")
+		end
+		-- 정본 저장 (실패하면 예약을 푼다)
+		local ds = _DataStorageService:GetUserDataStorage(myCode)
+		local json = _HttpService:JSONEncode({ n = name, t = math.floor(DateTime.UtcNow.Elapsed / 1000) })
+		local sc = ds:SetAndWait(self.NickKey, json)
+		if sc ~= 0 then
+			local gc, cur = owner:GetAndWait(key)
+			if gc == 0 and cur == myCode then owner:DeleteAndWait(key) end
+			self._T.busy = false
+			log_warning("[VRF] nick save failed err=" .. tostring(sc) .. " -> reservation released")
+			return self:Reply("save_fail", tostring(sc))
+		end
+		-- 역방향(랭킹용): 실패해도 진행, 다음 접속 때 LoadNick 이 복구
+		_DataStorageService:GetGlobalDataStorage(_NicknameLogic.ByProfileStorage):SetAsync(myCode, name, function(c, k)
+			if c ~= 0 then log_warning("[VRF] nick byProfile set failed err=" .. tostring(c)) end
+		end)
+		self._T.repaired = true
+		self:ApplyName(name)
+		self._T.busy = false
+		return self:Reply("ok", "set:" .. name)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Reserve(string key, string myCode)
+		-- 전역 예약: ok / taken / save_fail. 이미 내 것이면 ok (다시 시도하는 같은 계정).
+		local owner = _DataStorageService:GetGlobalDataStorage(_NicknameLogic.OwnerStorage)
+		local gc, cur = owner:GetAndWait(key)
+		if gc ~= 0 and gc ~= 1000002 then
+			log_warning("[VRF] nick owner get failed err=" .. tostring(gc))
+			return "save_fail"
+		end
+		if gc == 0 and cur ~= nil and cur ~= "" then
+			if cur == myCode then return "ok" end
+			log("[VRF] nick taken key=" .. key)
+			return "taken"
+		end
+		if self.AtomicReserve then
+			local uc, val = owner:UpdateAndWait(key, "", myCode)
+			log("[VRF] nick reserve atomic err=" .. tostring(uc) .. " val=" .. tostring(val))
+			if uc == 0 and val == myCode then return "ok" end
+			if uc == 0 then return "taken" end
+			-- 실패하면 다시 읽어 누가 가졌는지 본다
+			local rc, again = owner:GetAndWait(key)
+			if rc == 0 and again == myCode then return "ok" end
+			if rc == 0 and again ~= nil and again ~= "" then return "taken" end
+			return "save_fail"
+		end
+		local sc = owner:SetAndWait(key, myCode)
+		if sc ~= 0 then
+			log_warning("[VRF] nick owner set failed err=" .. tostring(sc))
+			return "save_fail"
+		end
+		local rc, again = owner:GetAndWait(key)
+		if rc ~= 0 then return "save_fail" end
+		if again ~= myCode then
+			log("[VRF] nick taken (race) key=" .. key)
+			return "taken"
+		end
+		log("[VRF] nick reserved key=" .. key)
+		return "ok"
+	end
+
+	-- ───────────────────────── 디버그 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void DebugClearNick()
+		-- 테스트용: 내 이름 저장 3곳을 지우고 "처음 계정" 상태로 (다른 저장은 건드리지 않는다).
+		local myCode = self:MyCode()
+		local name = self.Nick
+		local ds = _DataStorageService:GetUserDataStorage(myCode)
+		local c1 = ds:DeleteAndWait(self.NickKey)
+		local c2 = -1
+		if name ~= "" then
+			local owner = _DataStorageService:GetGlobalDataStorage(_NicknameLogic.OwnerStorage)
+			local key = _NicknameLogic:NormKey(name)
+			local gc, cur = owner:GetAndWait(key)
+			if gc == 0 and cur == myCode then c2 = owner:DeleteAndWait(key) end
+		end
+		local c3 = _DataStorageService:GetGlobalDataStorage(_NicknameLogic.ByProfileStorage):DeleteAndWait(myCode)
+		_NicknameLogic:CachePut(myCode, "")
+		self.Nick = ""
+		self.NickLoaded = true
+		self._T.lastReq = -100
+		log("[VRF] nick debug clear user=" .. tostring(c1) .. " owner=" .. tostring(c2) .. " byProfile=" .. tostring(c3))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugProbeAtomic()
+		-- 개발 확인용(5-4 3단계): 없는 키에 UpdateAndWait(키, "", 값)이 성공하는지, 이미 있는 키에서 기대값이 다르면 실패하는지.
+		local owner = _DataStorageService:GetGlobalDataStorage(_NicknameLogic.OwnerStorage)
+		local key = "__probe_" .. tostring(math.floor(DateTime.UtcNow.Elapsed))
+		local u1, v1 = owner:UpdateAndWait(key, "", "A")
+		local u2, v2 = owner:UpdateAndWait(key, "", "B")
+		local g, cur = owner:GetAndWait(key)
+		owner:DeleteAndWait(key)
+		log("[VRF] nick probe atomic empty=" .. tostring(u1) .. "/" .. tostring(v1) .. " second=" .. tostring(u2) .. "/" .. tostring(v2) .. " final=" .. tostring(g) .. "/" .. tostring(cur))
+	end
+
+end

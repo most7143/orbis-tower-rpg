@@ -595,7 +595,7 @@ script BattleHUDLogic extends Logic
 				local boss = (i == total)
 				local elite = (not boss) and (i % every == 0)
 				-- 보물 방 칸 = 금색 (지나면 진한 금, 남으면 흐린 금)
-				local gold = (not boss) and i == (mgr.TreasureAtStage or 0)
+				local gold = (not boss) and (i == (mgr.TreasureAtStage or 0) or i == (mgr.TreasureMapStage or 0))
 				local c
 				if gold then
 					if i < n then c = Color(1, 0.85, 0.25, 1) elseif i == n then c = Color(1, 0.9, 0.4, blink) else c = Color(1, 0.85, 0.25, 0.5) end
@@ -1261,7 +1261,9 @@ script BattleHUDLogic extends Logic
 		for r = 1, t:GetRowCount() do
 			if t:GetCell(r, "Id") == id then
 				local desc = string.gsub(t:GetCell(r, "Desc") or "", "\\n", " ")
-				self._T.blessBanner = { icon = t:GetCell(r, "IconRUID") or "", name = t:GetCell(r, "Name") or id, desc = desc }
+				-- 특성 '축복의 손'(두 장 고르기)이면 차례로 두 번 보인다
+				if self._T.blessBanners == nil then self._T.blessBanners = {} end
+				table.insert(self._T.blessBanners, { icon = t:GetCell(r, "IconRUID") or "", name = t:GetCell(r, "Name") or id, desc = desc })
 				log("[VRF] bless banner queued " .. id)
 				return
 			end
@@ -1307,9 +1309,30 @@ script BattleHUDLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void UpdateRunBanners(Component mgr)
 		-- 판 안 배너: 고른 축복(첫 전투 시작 때) + 붉은 길 스테이지 시작. 층의 기운은 2026-12-12 사용자 요청으로 제거.
-		if self._T.blessBanner ~= nil and mgr.RunState == "FIGHT" then
-			local bb = self._T.blessBanner
-			self._T.blessBanner = nil
+		-- 판 시작 핵심 특성 (TowerRunManager.TalentCoreBanner "번호;아이콘|이름;..."): 축복 배너 줄 맨 앞에 넣어 첫 전투 때 차례로
+		local cb = mgr.TalentCoreBanner or ""
+		if cb ~= self._T.coreBannerLast then
+			self._T.coreBannerLast = cb
+			if cb ~= "" then
+				local list = {}
+				local first = true
+				for part in string.gmatch(cb, "[^;]+") do
+					if first then
+						first = false
+					else
+						local icon, name = string.match(part, "^([^|]*)|(.*)$")
+						if name ~= nil then table.insert(list, { icon = icon, name = name, desc = "" }) end
+					end
+				end
+				if self._T.blessBanners == nil then self._T.blessBanners = {} end
+				for i = #list, 1, -1 do table.insert(self._T.blessBanners, 1, list[i]) end
+				log("[VRF] talent core banner queued n=" .. tostring(#list))
+			end
+		end
+		local bq = self._T.blessBanners
+		if bq ~= nil and #bq > 0 and mgr.RunState == "FIGHT" and (self._T.blessBannerShown ~= true or (self._T.symbolTimer or 0) <= 0) then
+			local bb = table.remove(bq, 1)
+			self._T.blessBannerShown = #bq > 0
 			self:ShowRuleBanner(bb.icon, bb.name, bb.desc)
 		end
 		-- 장신구 3세트 특수 효과 첫 발동 (TowerRunManager.AccBannerMsg "번호|아이콘|제목")

@@ -25,6 +25,7 @@
 | [Plans/20261210-Integrated-Test.md](Plans/20261210-Integrated-Test.md) | 위 4개를 디버그 값 없이 실제 판 22스테이지로 통합 테스트(이상 A~F) | 테스트 결과(A·B·E는 Simplicity-Review에서 해결) |
 | [Plans/20261212-Abyss-Accessory-Set.md](Plans/20261212-Abyss-Accessory-Set.md) | 장신구 63종·별 합성·세트 10개, 심연 모드(지역 선택 [심연] 탭·깊이 14·구역 맵), 심연 전투 화면(6-8 A안), 재화 탭 심연 상점, 장신구 뽑기 폐지 | 구현 완료, 일부 수치 확인은 tester 차례 |
 | [Plans/20261212-Grade-Unify.md](Plans/20261212-Grade-Unify.md) | 등급 5단계 통일(일반·레어·에픽·유니크·레전더리) | 구현·확인 완료 |
+| [Plans/20261215-Nickname.md](Plans/20261215-Nickname.md) | 닉네임: 첫 입장 이프 대화창(이름 입력·검사·중복 금지), 저장 키·랭킹이 읽는 함수(5-6절), 이름 없으면 판 입장 거절 | 구현·Maker 확인 완료(한글 입력은 사람 확인 필요) |
 
 ## 1. 게임 개요·로드맵
 | 문서 | 내용 |
@@ -74,7 +75,8 @@
 | ★ [Potential-Maple-Like-Design.md](Potential-Maple-Like-Design.md) | 잠재능력·큐브 |
 | [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
-| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 각인 루트 구조·칸 수치(재화·돌파·탐험 루트 = 판 안 경제, `TalentTable`) |
+| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 루트 구조·칸 수치, 규칙 칸(광기·재물·운명, `TalentTable`) |
+| [Plans/20261215-Talent-Build.md](Plans/20261215-Talent-Build.md) | 특성 빌드 개편 1차(축복 다시 뽑기·덤·축복의 손·아슬아슬·복리·금빛 축복 등 14칸) — 구현·확인 완료 |
 
 ## 6. 퀘스트·해금·계정
 | 문서 | 내용 |

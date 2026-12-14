@@ -1,0 +1,387 @@
+@Logic
+script NicknameUILogic extends Logic
+
+	-- 첫 입장 닉네임 창 (ui/NicknameUI, 빌드 .builder-work/nickname/build_NicknameUI.cjs, Docs/Plans/20261215-Nickname.md 5-1·5-7).
+	-- 로비에서 PlayerNickname.NickLoaded 이고 Nick == "" 이며 화면 페이드가 끝나면(IDLE) 연다. 닫기 없음(필수 입력).
+	-- 단계: 1 인사[다음] → 2 입력[확인] → 3 확인[다시][좋아요] → (서버) → 4 환영[시작] → 닫힘.
+	-- 오류는 대사 칸의 붉은 한 줄(ErrorShowTime 초) + 입력 칸 붉은 틴트, 실패음.
+
+	-- NicknameUI 바인딩 (빌더 주입)
+	property Entity root = "254d56fc-f60e-4fad-ad2f-a9dc55535a64"
+	property Entity talk = "6f42b22a-09fd-4188-9e5b-7d487bc71cf6"
+	property Entity talkFrame = "24219d5d-2069-4d00-b23d-4a8aad724ecd"
+	property Entity tapArea = "4ebf8644-9b15-4f05-9b44-88ab67a05831"
+	property TextGUIRendererComponent lineText = "6932f576-f49b-4254-a7b4-5c99a2054c5b"
+	property Entity inputBox = "873b56c5-acf9-42fe-b372-98c31b637623"
+	property TextGUIRendererComponent countText = "affc7047-f936-40ac-b70d-6acd3768807d"
+	property ButtonComponent btnNext = "c75f347e-3248-4006-ad58-615941654bc6"
+	property ButtonComponent btnOk = "dce840c3-07de-4319-9b22-147ecd57df9c"
+	property ButtonComponent btnBack = "71e03942-a285-4924-aae6-e9c932fa3a4d"
+	property ButtonComponent btnYes = "879a23ed-ec4c-492c-904e-deaf930c717c"
+	property ButtonComponent btnStart = "4d0628c6-e0f0-4b03-83d7-86394e6e4a86"
+
+	property string LobbyMapName = "Lobby"
+	property number TypeSpeed = 40
+	property number ErrorShowTime = 2
+	property number WaitTimeout = 8
+	property string Line1 = "잠깐만요! 탑에 오르기 전에 이름을 남겨야 해요."
+	property string Line2 = "모험가님의 이름은 뭔가요?"
+	property string Line3 = "「{name}」, 이 이름으로 할까요? 나중에 바꿀 수 없어요."
+	property string Line4 = "반가워요, {name}님! 이제 탑을 올라가 봐요."
+	property Color LineColor = Color(0.141, 0.169, 0.212, 1)
+	property Color ErrorColor = Color(0.85, 0.22, 0.2, 1)
+	property Color CountColor = Color(0.45, 0.48, 0.53, 1)
+	property Color InputErrorTint = Color(1, 0.75, 0.75, 1)
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		self._T.handlers = {}
+		self._T.step = 0
+		self._T.waiting = false
+		self._T.closing = false
+		self._T.errT = 0
+		self._T.lastSeq = nil
+		self._T.name = ""
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		self:Bind(self.btnNext, function() self:OnNext() end)
+		self:Bind(self.btnOk, function() self:OnOk() end)
+		self:Bind(self.btnBack, function() self:OnBack() end)
+		self:Bind(self.btnYes, function() self:OnYes() end)
+		self:Bind(self.btnStart, function() self:OnStart() end)
+		self:On(self.tapArea, UITouchDownEvent, function() self:OnTap() end)
+		self:On(self.inputBox, TextInputValueChangeEvent, function() self:RefreshCount() end)
+		self:On(self.inputBox, TextInputSubmitEvent, function()
+			if self._T.step == 2 then self:OnOk() end
+		end)
+		log("[VRF] NicknameUILogic begin (client)")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		for _, rec in ipairs(self._T.handlers or {}) do
+			if isvalid(rec.entity) then rec.entity:DisconnectEvent(rec.evt, rec.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any evt, any fn)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(evt, fn)
+		table.insert(self._T.handlers, { entity = e, evt = evt, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(ButtonComponent button, any fn)
+		if not isvalid(button) then return end
+		self:On(button.Entity, ButtonClickEvent, function() _UISoundLogic:PlayClick() fn() end)
+	end
+
+	-- ───────────────────────── 조회 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Component Comp()
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		return player:GetComponent("script.PlayerNickname")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean InLobby()
+		local player = _UserService.LocalPlayer
+		return isvalid(player) and isvalid(player.CurrentMap) and player.CurrentMap.Name == self.LobbyMapName
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		return isvalid(self.root) and self.root.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsBlocking()
+		-- 다른 로비 자동 팝업(출석 등)이 기다려야 하면 true: 창이 열려 있거나, 로비에서 이름이 아직 없거나 불러오는 중.
+		if self:IsOpen() then return true end
+		---@type PlayerNickname
+		local comp = self:Comp()
+		if comp == nil then return false end
+		if not self:InLobby() then return false end
+		return (not comp.NickLoaded) or comp.Nick == ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method string InputText()
+		if not isvalid(self.inputBox) then return "" end
+		return self.inputBox.TextGUIRendererInputComponent.Text or ""
+	end
+
+	-- ───────────────────────── 열기·단계 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		if not isvalid(self.root) then return end
+		_TooltipLogic:Hide()
+		self._T.closing = false
+		self._T.waiting = false
+		self._T.name = ""
+		self.root:SetEnable(true)
+		if isvalid(self.talk) then self.talk:SetEnable(true) end
+		if isvalid(self.inputBox) then self.inputBox.TextGUIRendererInputComponent.Text = "" end
+		_MainPanelLogic:PopupOpen(self.talkFrame)
+		_UISoundLogic:Play("popup_open")
+		self:SetStep(1)
+		log("[VRF] nick ui open")
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Fill(string line)
+		local s, _ = string.gsub(line, "{name}", function() return self._T.name or "" end)
+		return s
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetStep(integer n)
+		-- 단계별 버튼: 1 Next / 2 Input+Ok / 3 Back+Yes / 4 Start.
+		self._T.step = n
+		self._T.errT = 0
+		local show = function(btn, on)
+			if isvalid(btn) and btn.Entity.Enable ~= on then btn.Entity:SetEnable(on) end
+			if isvalid(btn) and on then _UIButtonLogic:SetDisabled(btn.Entity, false) end
+		end
+		show(self.btnNext, n == 1)
+		show(self.btnOk, n == 2)
+		show(self.btnBack, n == 3)
+		show(self.btnYes, n == 3)
+		show(self.btnStart, n == 4)
+		if isvalid(self.inputBox) then
+			local on = n == 2
+			if self.inputBox.Enable ~= on then self.inputBox:SetEnable(on) end
+			self.inputBox.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		end
+		local lines = { self.Line1, self.Line2, self.Line3, self.Line4 }
+		self:TypeLine(self:Fill(lines[n] or ""))
+		if n == 2 then
+			self:RefreshCount()
+			if isvalid(self.inputBox) then self.inputBox.TextGUIRendererInputComponent:ActivateInputField() end
+		end
+		log("[VRF] nick step " .. tostring(n))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TypeLine(string s)
+		-- 대사를 한 글자씩 (퀘스트 대화창과 같은 속도).
+		self._T.line = s
+		self._T.chars = _NicknameLogic:Chars(s)
+		self._T.shown = 0
+		self._T.typeT = 0
+		if isvalid(self.lineText) then
+			self.lineText.FontColor = self.LineColor
+			self.lineText.Text = ""
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean LineDone()
+		return self._T.chars == nil or self._T.shown >= #self._T.chars
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnTap()
+		-- 대사 칸 누르면 남은 글자 즉시 전부.
+		if not self:IsOpen() or self._T.errT > 0 or self:LineDone() then return end
+		self._T.shown = #self._T.chars
+		if isvalid(self.lineText) then self.lineText.Text = self._T.line end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshCount()
+		if not isvalid(self.countText) then return end
+		local n = #_NicknameLogic:Chars(self:InputText())
+		local max = _NicknameLogic.NickMaxLen
+		self.countText.Text = tostring(n) .. "/" .. tostring(max)
+		if n > max then self.countText.FontColor = self.ErrorColor else self.countText.FontColor = self.CountColor end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowError(string code)
+		-- 대사 칸에 붉은 한 줄 ErrorShowTime 초 + 입력 칸 붉은 틴트 + 실패음, 끝나면 원래 대사.
+		local text = _NicknameLogic:ErrorLine(code)
+		if text == "" then return end
+		self._T.errT = self.ErrorShowTime
+		self._T.shown = #(self._T.chars or {})
+		if isvalid(self.lineText) then
+			self.lineText.FontColor = self.ErrorColor
+			self.lineText.Text = text
+		end
+		if isvalid(self.inputBox) then self.inputBox.SpriteGUIRendererComponent.Color = self.InputErrorTint end
+		_UISoundLogic:Play("fail")
+		log("[VRF] nick error code=" .. code .. " text=" .. text)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void EndError()
+		self._T.errT = 0
+		if isvalid(self.lineText) then
+			self.lineText.FontColor = self.LineColor
+			self.lineText.Text = self._T.line or ""
+		end
+		if isvalid(self.inputBox) then self.inputBox.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) end
+	end
+
+	-- ───────────────────────── 버튼 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnNext()
+		if self._T.step ~= 1 then return end
+		self:SetStep(2)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnOk()
+		-- 클라 1차 검사 → 통과면 확인 단계.
+		if self._T.step ~= 2 or self._T.waiting then return end
+		local name = _NicknameLogic:Trim(self:InputText())
+		local v = _NicknameLogic:Validate(name)
+		log("[VRF] nick check name=" .. name .. " code=" .. v)
+		if v ~= "ok" then
+			self:ShowError(v)
+			return
+		end
+		self._T.name = name
+		self:SetStep(3)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnBack()
+		-- 다시: 입력 단계로 (입력 칸 글자는 그대로).
+		if self._T.step ~= 3 or self._T.waiting then return end
+		self:SetStep(2)
+		if isvalid(self.inputBox) then self.inputBox.TextGUIRendererInputComponent.Text = self._T.name end
+		self:RefreshCount()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnYes()
+		---@type PlayerNickname
+		local comp = self:Comp()
+		if self._T.step ~= 3 or self._T.waiting or comp == nil then return end
+		self._T.waiting = true
+		self._T.waitT = self.WaitTimeout
+		if isvalid(self.btnYes) then _UIButtonLogic:SetDisabled(self.btnYes.Entity, true) end
+		if isvalid(self.btnBack) then _UIButtonLogic:SetDisabled(self.btnBack.Entity, true) end
+		comp:RequestSetNick(self._T.name)
+		log("[VRF] nick request name=" .. self._T.name)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnStart()
+		if self._T.step ~= 4 then return end
+		self:Close()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HandleReply(Component compAny)
+		---@type PlayerNickname
+		local comp = compAny
+		local msg = comp.NickMsg
+		log("[VRF] nick reply client msg=" .. msg .. " result=" .. comp.NickResult)
+		if not self._T.waiting then return end
+		self._T.waiting = false
+		if msg == "ok" then
+			self:SetStep(4)
+			_UISoundLogic:Play("success")
+			return
+		end
+		if msg == "has" then
+			self:Close()
+			return
+		end
+		if msg == "busy" then
+			-- 요청 간격·처리 중: 표시 없이 다시 누를 수 있게
+			if isvalid(self.btnYes) then _UIButtonLogic:SetDisabled(self.btnYes.Entity, false) end
+			if isvalid(self.btnBack) then _UIButtonLogic:SetDisabled(self.btnBack.Entity, false) end
+			return
+		end
+		self:OnFail(msg)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnFail(string code)
+		-- 서버 실패(중복·금칙어·저장 실패): 입력 단계로 돌아가 붉은 한 줄.
+		local name = self._T.name or ""
+		self:SetStep(2)
+		if isvalid(self.inputBox) then self.inputBox.TextGUIRendererInputComponent.Text = name end
+		self:RefreshCount()
+		local c = code
+		if _NicknameLogic:ErrorLine(c) == "" then c = "save_fail" end
+		self:ShowError(c)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 창 틀이 위로 사라진 뒤(PopupClose) 루트를 끈다.
+		if not self:IsOpen() or self._T.closing then return end
+		self._T.closing = true
+		local done = function()
+			if isvalid(self.talkFrame) then self.talkFrame:SetEnable(true) end
+			if self._T.closing then
+				self._T.closing = false
+				if isvalid(self.root) then self.root:SetEnable(false) end
+			end
+		end
+		if isvalid(self.talkFrame) then _MainPanelLogic:PopupClose(self.talkFrame, done) else done() end
+		log("[VRF] nick ui close")
+	end
+
+	-- ───────────────────────── 매 프레임 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		---@type PlayerNickname
+		local comp = self:Comp()
+		if comp == nil then return end
+		-- 서버 답 (다른 Sync 값이 먼저 도착하도록 0.15초 뒤 처리)
+		if self._T.lastSeq == nil then
+			self._T.lastSeq = comp.NickSeq
+		elseif comp.NickSeq ~= self._T.lastSeq then
+			self._T.lastSeq = comp.NickSeq
+			self._T.replyT = 0.15
+		end
+		if self._T.replyT ~= nil then
+			self._T.replyT = self._T.replyT - delta
+			if self._T.replyT <= 0 then
+				self._T.replyT = nil
+				self:HandleReply(comp)
+			end
+		end
+		if self._T.waiting then
+			self._T.waitT = (self._T.waitT or 0) - delta
+			if self._T.waitT <= 0 then
+				self._T.waiting = false
+				log_warning("[VRF] nick reply timeout")
+				self:OnFail("save_fail")
+			end
+		end
+		local open = self:IsOpen()
+		if not open then
+			if comp.NickLoaded and comp.Nick == "" and self:InLobby() and _ScreenFadeLogic.Phase == "IDLE" then self:Open() end
+			return
+		end
+		if not self:InLobby() and not self._T.closing then
+			-- 로비를 떠나면 창만 닫는다(다시 들어오면 조건대로 다시 열림)
+			self:Close()
+			return
+		end
+		if self._T.errT > 0 then
+			self._T.errT = self._T.errT - delta
+			if self._T.errT <= 0 then self:EndError() end
+		elseif not self:LineDone() then
+			self._T.typeT = self._T.typeT + delta * self.TypeSpeed
+			local n = math.min(#self._T.chars, math.floor(self._T.typeT))
+			if n ~= self._T.shown then
+				self._T.shown = n
+				if isvalid(self.lineText) then self.lineText.Text = table.concat(self._T.chars, "", 1, n) end
+			end
+		end
+	end
+
+end

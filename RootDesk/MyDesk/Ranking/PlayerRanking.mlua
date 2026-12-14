@@ -1,0 +1,425 @@
+@Component
+script PlayerRanking extends Component
+
+	-- 일일 도달 랭킹 (Docs/Plans/20261215-Ranking.md, 2026-12-15). DefaultPlayer 에 붙는다.
+	-- 서버: 일반 판 스테이지 입장·층 클리어 순간의 기록(층·스테이지)과 시각을 메모리에 바로 적고, 정렬 저장소에는 모아서 보낸다.
+	--   정렬 값 V = P × 1억 + (99,999,999 − 한국 0시부터 지난 ms), P = 층 × 100 + 스테이지(층 클리어 = 31).
+	--   같은 P 를 다시 밟아도 시각을 덮지 않는다(먼저 도달한 시각 유지). 저장소 이름 = RankKeyPrefix .. 한국 날짜 번호.
+	-- 클라이언트: 랭킹 창(RankingUILogic)이 RequestBoard 로 목록을 요청하고 RankSeq 변화로 RankBoard·RankMine 을 읽는다.
+
+	property string RankKeyPrefix = "OrbisRankDayV1_"
+	property number RankFlushSec = 20
+	property number RankRetrySec = 30
+	property number RankReqGapSec = 5
+	property number LoadRetryDelay = 10
+	property string LobbyMapName = "Lobby"
+	property string FallbackNick = "모험가"
+	property integer RankPMul = 100
+	property integer RankVMul = 100000000
+	property integer RankDayMs = 86400000
+	property integer RankKstOffsetMs = 32400000
+
+	@Sync
+	property boolean RankLoaded = false
+	-- 내 오늘 진행 P (층×100+스테이지, 없으면 0) — 로비 배지·디버그용
+	@Sync
+	property integer RankTodayP = 0
+	-- 목록: 줄은 \n, 칸은 \t. 줄 = V \t 닉네임 \t 직업 \t 내 줄이면 1
+	@TargetUserSync
+	property string RankBoard = ""
+	-- 내 순위 \t V (100위 밖 = 0, 기록 없음 = "0\t0")
+	@TargetUserSync
+	property string RankMine = "0\t0"
+	@TargetUserSync
+	property integer RankSeq = 0
+
+	-- ───────────────────────── 생명주기 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 오늘 기록을 비운 상태로 시작하고 저장소에서 오늘 내 기록을 한 번 읽는다.
+		self._T.rec = { day = self:KstDay(), p = 0, ms = 0, v = 0, dirty = false, gen = 0, sentTag = "" }
+		self._T.clock = 0
+		self._T.lastFlush = -999
+		self._T.nextRetry = 0
+		self._T.failCount = 0
+		self._T.flushing = false
+		self._T.lastReq = -999
+		self._T.dayTimer = 5
+		self._T.lastMap = ""
+		self._T.loadTimer = 0
+		self:LoadToday()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 불러오기 재시도, 날짜 변경 확인(5초마다), 로비 입장 시 즉시 전송, 판 중 RankFlushSec 마다 모아 보내기.
+		self._T.clock = (self._T.clock or 0) + delta
+		local now = self._T.clock
+		if not self.RankLoaded then
+			self._T.loadTimer = (self._T.loadTimer or 0) - delta
+			if self._T.loadTimer <= 0 then self:LoadToday() end
+		end
+		self._T.dayTimer = (self._T.dayTimer or 5) - delta
+		if self._T.dayTimer <= 0 then
+			self._T.dayTimer = 5
+			self:CheckDay()
+			self:CheckTag()
+		end
+		-- 로비에 들어온 순간 한 번 즉시 전송 (판 나가기·결과 '로비로' 모두 여기로 모인다)
+		local map = self.Entity.CurrentMap
+		local mapName = isvalid(map) and map.Name or ""
+		if mapName ~= self._T.lastMap then
+			self._T.lastMap = mapName
+			if mapName == self.LobbyMapName then self:Flush(true) end
+		end
+		local rec = self._T.rec
+		if rec ~= nil and (rec.dirty or rec.tagDirty) and not self._T.flushing then
+			if now - self._T.lastFlush >= self.RankFlushSec and now >= (self._T.nextRetry or 0) then
+				self:Flush(false)
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnEndPlay()
+		-- 나가기 직전: 보내지 않은 기록을 한 번 보낸다(완료 보장 없음, 문서 4-8).
+		local rec = self._T.rec
+		if rec ~= nil and (rec.dirty or rec.tagDirty) and rec.p > 0 then
+			self._T.flushing = false
+			self:Flush(true)
+		end
+	end
+
+	-- ───────────────────────── 계산 ─────────────────────────
+
+	method integer KstDay()
+		-- 한국 시간 0시 기준 날짜 번호 (출석·임무와 같은 식).
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		return math.floor((sec + 9 * 3600) / 86400)
+	end
+
+	method integer DayMs()
+		-- 한국 0시부터 지난 밀리초 (0 ~ 86,399,999). 서버 시계 기준.
+		return math.floor((DateTime.UtcNow.Elapsed + self.RankKstOffsetMs) % self.RankDayMs)
+	end
+
+	method integer EncodeV(integer p, integer ms)
+		-- 정렬 값: P 가 크면 위, 같으면 ms 가 작은(먼저 도달한) 쪽이 위.
+		return p * self.RankVMul + (self.RankVMul - 1 - ms)
+	end
+
+	method integer DecodeP(integer v)
+		-- 정렬 값 → 진행 P.
+		return v // self.RankVMul
+	end
+
+	method integer DecodeMs(integer v)
+		-- 정렬 값 → 하루 안 시각(ms).
+		return self.RankVMul - 1 - v % self.RankVMul
+	end
+
+	method string StorageName(integer day)
+		-- 그날 정렬 저장소 이름.
+		return self.RankKeyPrefix .. tostring(day)
+	end
+
+	method string CleanText(string s)
+		-- 태그·목록 구분자(| \t \n)를 공백으로.
+		local t, _n = string.gsub(s or "", "[|\t\n\r]", " ")
+		return t
+	end
+
+	method string CurrentNick()
+		-- 닉네임: PlayerNickname.Nick (닉네임 시스템, @Sync). 컴포넌트가 없거나 비었으면 "모험가".
+		local c = self.Entity:GetComponent("script.PlayerNickname")
+		if c ~= nil then
+			local n = c.Nick
+			if n ~= nil and n ~= "" then return self:CleanText(n) end
+		end
+		return self.FallbackNick
+	end
+
+	method boolean NickReady()
+		-- 닉네임 불러오기가 끝났는지 (컴포넌트가 없으면 끝난 것으로 본다).
+		local c = self.Entity:GetComponent("script.PlayerNickname")
+		if c == nil then return true end
+		return c.NickLoaded == true
+	end
+
+	method string MainJob()
+		-- 대표 직업(편성 1번) JobId.
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if eng ~= nil and eng.MainJob ~= nil and eng.MainJob ~= "" then return eng.MainJob end
+		return "Hero"
+	end
+
+	method string MakeTag()
+		-- 태그 "v1|닉네임|직업", 64바이트를 넘으면 닉네임을 글자 단위로 자른다.
+		local job = self:MainJob()
+		local nick = self:CurrentNick()
+		local room = 64 - 4 - #job
+		if #nick > room then
+			local out = ""
+			for ch in string.gmatch(nick, "[%z\1-\127\194-\244][\128-\191]*") do
+				if #out + #ch > room then break end
+				out = out .. ch
+			end
+			nick = out
+		end
+		return "v1|" .. nick .. "|" .. job
+	end
+
+	-- ───────────────────────── 불러오기·날짜 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void LoadToday()
+		-- 오늘 저장소에서 내 값을 읽어 메모리 기록과 합친다(큰 P 유지, 같은 P 면 이른 시각 유지). 실패면 10초 뒤 재시도.
+		if self._T.loading == true then return end
+		self._T.loadTimer = self.LoadRetryDelay
+		local code = self.Entity.PlayerComponent.ProfileCode
+		if code == nil or code == "" then return end
+		self._T.loading = true
+		local rec = self._T.rec
+		local day = self:KstDay()
+		if rec.day ~= day then
+			self._T.rec = { day = day, p = 0, ms = 0, v = 0, dirty = false, gen = 0, sentTag = "" }
+			rec = self._T.rec
+		end
+		local ds = _DataStorageService:GetSortableDataStorage(self:StorageName(day))
+		local err, v = ds:GetAndWait(code)
+		self._T.loading = false
+		if err ~= 0 and err ~= 1000002 then
+			log_warning("[VRF] rank load fail code=" .. tostring(err))
+			return
+		end
+		if err == 0 and v ~= nil and v > 0 then
+			local p = self:DecodeP(v)
+			local ms = self:DecodeMs(v)
+			if p > rec.p or (p == rec.p and ms < rec.ms) then
+				rec.p = p
+				rec.ms = ms
+				rec.v = v
+				rec.dirty = false
+			end
+			if rec.v == v then rec.sentV = v end
+		end
+		self.RankTodayP = rec.p
+		self.RankLoaded = true
+		log("[VRF] rank load day=" .. tostring(day) .. " p=" .. tostring(rec.p) .. " code=" .. tostring(err))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CheckDay()
+		-- 한국 0시가 지나면: 보내지 않은 어제 기록을 어제 저장소로 먼저 보내고 오늘 기록을 0으로.
+		local rec = self._T.rec
+		local day = self:KstDay()
+		if rec == nil or rec.day == day then return end
+		if rec.dirty and rec.p > 0 then
+			self._T.flushing = false
+			self:Flush(true)
+		end
+		self._T.rec = { day = day, p = 0, ms = 0, v = 0, dirty = false, gen = 0, sentTag = "" }
+		self.RankTodayP = 0
+		log("[VRF] rank day changed -> " .. tostring(day))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CheckTag()
+		-- 닉네임·대표 직업이 바뀌었고 오늘 기록이 있으면 같은 V 로 태그만 다시 저장(시각 불변).
+		local rec = self._T.rec
+		if rec == nil or rec.p <= 0 or rec.dirty or rec.sentTag == nil or rec.sentTag == "" then return end
+		if not self:NickReady() then return end
+		local tag = self:MakeTag()
+		if tag ~= rec.sentTag and not rec.tagDirty then
+			rec.tagDirty = true
+			log("[VRF] rank tag changed " .. rec.sentTag .. " -> " .. tag)
+		end
+	end
+
+	-- ───────────────────────── 기록·전송 ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean ReportReach(integer floor, integer s)
+		-- 도달 기록: 오늘 기록보다 P 가 클 때만 적는다. 오늘 첫 기록이거나 층 클리어면 true(머리 위 알림용).
+		if floor < 1 or s < 1 then return false end
+		self:CheckDay()
+		local rec = self._T.rec
+		local p = floor * self.RankPMul + s
+		if p == rec.p then
+			log("[VRF] rank same p, keep time p=" .. tostring(p) .. " v=" .. tostring(rec.v))
+			return false
+		end
+		if p < rec.p then
+			log("[VRF] rank lower p ignored p=" .. tostring(p) .. " best=" .. tostring(rec.p))
+			return false
+		end
+		local first = rec.p == 0
+		rec.p = p
+		rec.ms = self:DayMs()
+		rec.v = self:EncodeV(p, rec.ms)
+		rec.dirty = true
+		rec.gen = (rec.gen or 0) + 1
+		self.RankTodayP = p
+		log("[VRF] rank reach p=" .. tostring(p) .. " ms=" .. tostring(rec.ms) .. " v=" .. tostring(rec.v))
+		return first or s == 31
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Flush(boolean force)
+		-- 정렬 저장소에 내 기록 1건 전송 (키 = ProfileCode, 태그 = 닉네임·직업). 성공하면 dirty 해제, 실패면 RankRetrySec 뒤 재시도.
+		local rec = self._T.rec
+		if rec == nil or rec.p <= 0 then return end
+		if not rec.dirty and not rec.tagDirty then return end
+		if self._T.flushing and not force then return end
+		-- 불러오기가 끝나기 전에는 보내지 않는다(불러온 값이 더 크면 그 값을 지켜야 함)
+		if not self.RankLoaded then
+			if force then self:LoadToday() end
+			if not self.RankLoaded then return end
+			rec = self._T.rec
+			if not rec.dirty and not rec.tagDirty then return end
+		end
+		local code = self.Entity.PlayerComponent.ProfileCode
+		if code == nil or code == "" then return end
+		local tag = self:MakeTag()
+		local v = rec.v
+		local gen = rec.gen or 0
+		local day = rec.day
+		local ds = _DataStorageService:GetSortableDataStorage(self:StorageName(day))
+		-- 같은 값이 이미 전송 중이면 다시 보내지 않는다(강제 전송이 겹칠 때 크레딧 절약)
+		if self._T.flushing and self._T.inflightV == v and self._T.inflightTag == tag then return end
+		local info = DataStorageKeyInfo(code, "", tag)
+		self._T.inflightV = v
+		self._T.inflightTag = tag
+		log("[VRF] rank flush send v=" .. tostring(v) .. " force=" .. tostring(force))
+		self._T.flushing = true
+		self._T.lastFlush = self._T.clock or 0
+		ds:SetByInfoAsync(info, v, function(err, keyInfo)
+			self._T.flushing = false
+			self._T.inflightV = nil
+			local cur = self._T.rec
+			if err == 0 then
+				self._T.failCount = 0
+				if cur ~= nil and cur.day == day and (cur.gen or 0) == gen then
+					cur.dirty = false
+					cur.tagDirty = false
+					cur.sentV = v
+					cur.sentTag = tag
+				end
+				log("[VRF] rank flush ok v=" .. tostring(v) .. " day=" .. tostring(day) .. " tag=" .. tag)
+			else
+				self._T.failCount = (self._T.failCount or 0) + 1
+				self._T.nextRetry = (self._T.clock or 0) + self.RankRetrySec
+				log("[VRF] rank flush fail code=" .. tostring(err) .. " n=" .. tostring(self._T.failCount))
+				if self._T.failCount == 3 then log_warning("[VRF] rank flush failed 3 times in a row") end
+			end
+		end)
+	end
+
+	-- ───────────────────────── 목록 요청 ─────────────────────────
+
+	@ExecSpace("Server")
+	method void RequestBoard()
+		-- 클라이언트가 랭킹 창을 열 때 (본인 확인, 5초에 1번). 답은 RankSeq 변화로 간다.
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		local now = self._T.clock or 0
+		if now - (self._T.lastReq or -999) < self.RankReqGapSec then
+			log("[VRF] rank req throttled")
+			return
+		end
+		self._T.lastReq = now
+		self:CheckDay()
+		local day = self:KstDay()
+		_RankingLogic:GetTop(day, function(list) self:ReplyBoard(list) end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ReplyBoard(table list)
+		-- 캐시 목록에 내 최신 기록(메모리)을 합쳐 문자열로 보낸다.
+		if not isvalid(self.Entity) then return end
+		local rec = self._T.rec or { p = 0, v = 0 }
+		local code = self.Entity.PlayerComponent.ProfileCode
+		local myV = 0
+		if rec.p > 0 then myV = rec.v end
+		local mm = _RankingLogic:MergeMine(list or {}, code, myV, self:CurrentNick(), self:MainJob())
+		local merged, myRank = mm.list, mm.rank
+		local lines = {}
+		for _, e in ipairs(merged) do
+			local mine = "0"
+			if e.key == code then mine = "1" end
+			table.insert(lines, tostring(e.v) .. "\t" .. self:CleanText(e.nick) .. "\t" .. (e.job or "") .. "\t" .. mine)
+		end
+		self.RankBoard = table.concat(lines, "\n")
+		self.RankMine = tostring(myRank) .. "\t" .. tostring(myV)
+		self.RankSeq = self.RankSeq + 1
+		log("[VRF] rank reply n=" .. tostring(#merged) .. " mine=" .. tostring(myRank) .. " v=" .. tostring(myV) .. " seq=" .. tostring(self.RankSeq))
+	end
+
+	-- ───────────────────────── 테스트 전용 (메이커 + RankDebugAllowed) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean DebugOk()
+		-- 디버그 함수 허용: 메이커 플레이이고 RankingLogic.RankDebugAllowed 가 true 일 때만.
+		local ok = Environment:IsMakerPlay() and _RankingLogic.RankDebugAllowed == true
+		if not ok then log("[VRF] rank debug blocked") end
+		return ok
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugPutFake(integer n, integer baseFloor)
+		-- 가짜 기록 n 개(키 FAKE_01…). 시각은 오늘 0시 + i분. 앞 5개는 정렬 확인용 고정 패턴.
+		if not self:DebugOk() then return end
+		local day = self:KstDay()
+		local ds = _DataStorageService:GetSortableDataStorage(self:StorageName(day))
+		local jobs = { "Hero", "Bishop", "NightLord", "Bowmaster", "Viper" }
+		local fixed = { { baseFloor, 5 }, { baseFloor, 5 }, { baseFloor, 31 }, { baseFloor + 1, 1 }, { baseFloor - 1, 30 } }
+		local left = n
+		for i = 1, n do
+			local f, s = 0, 0
+			if i <= 5 then
+				f = fixed[i][1]
+				s = fixed[i][2]
+			else
+				f = baseFloor + (i * 37) % 5
+				s = 1 + (i * 13) % 30
+			end
+			f = math.max(1, f)
+			local p = f * self.RankPMul + s
+			local v = self:EncodeV(p, 60000 * i)
+			local key = string.format("FAKE_%02d", i)
+			local tag = "v1|가짜" .. string.format("%02d", i) .. "|" .. jobs[(i - 1) % 5 + 1]
+			ds:SetByInfoAsync(DataStorageKeyInfo(key, "", tag), v, function(err, ki)
+				left = left - 1
+				if err ~= 0 then log("[VRF] rank fake fail " .. key .. " code=" .. tostring(err)) end
+				if left == 0 then
+					_RankingLogic:ClearCache()
+					log("[VRF] rank fake done n=" .. tostring(n) .. " base=" .. tostring(baseFloor))
+				end
+			end)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugClearToday()
+		-- 오늘 정렬 저장소를 통째로 지우고 내 메모리 기록도 0으로.
+		if not self:DebugOk() then return end
+		local day = self:KstDay()
+		local err = _DataStorageService:DeleteSortableDataStorageAndWait(self:StorageName(day))
+		self._T.rec = { day = day, p = 0, ms = 0, v = 0, dirty = false, gen = 0, sentTag = "" }
+		self.RankTodayP = 0
+		self._T.lastReq = -999
+		_RankingLogic:ClearCache()
+		log("[VRF] rank clear today day=" .. tostring(day) .. " code=" .. tostring(err))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugReport(integer floor, integer s)
+		-- 본인 도달 기록을 지금 시각으로 넣고 바로 전송.
+		if not self:DebugOk() then return end
+		self:ReportReach(floor, s)
+		self._T.lastReq = -999
+		_RankingLogic:ClearCache()
+		self:Flush(true)
+	end
+
+end
