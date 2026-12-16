@@ -4498,7 +4498,7 @@ script TowerRunManager extends Component
 		-- 직업 스킬 '투혼': 내 체력 50% 이하일 때 주는 피해 증가
 		if self.PlayerHp < self.PlayerMaxHp * 0.5 then mul = mul + self:Bonus("LowHpAtk") / 100 end
 		if self.MonsterHp <= self.MonsterMaxHp * self.LowHpDmgRatio then mul = mul + self:Bonus("LowHpDmg") / 100 end
-		if self.MonsterElite then mul = mul + self:Bonus("EliteDmg") / 100 end
+		if self.MonsterElite then mul = mul + self:Bonus("EliteDmg") / 100 else mul = mul + self:Bonus("NormalDmg") / 100 end
 		-- 공용 패시브 돌파 '충만한 힘': 체력이 가득할 때 공격력 증가
 		if self.PlayerHp >= self.PlayerMaxHp then mul = mul + self:Bonus("FullHpAtk") / 100 end
 		-- 이 층 심볼: 주는 피해 증가
@@ -7275,6 +7275,41 @@ script TowerRunManager extends Component
 
 
 	@ExecSpace("ServerOnly")
+	method integer TalentAoeCount(integer n)
+		-- 사냥감 길: 범위 대상 수 n(2 이상)에 '넓게 휩쓸기'(ExtraTargets, +N)를 더하고 '반토막 범위'(HalfTargets)면 절반(올림, 최소 1).
+		local t = n + math.floor(self:Bonus("ExtraTargets") + 0.5)
+		if self:Bonus("HalfTargets") > 0 then t = math.max(1, math.ceil(t / 2)) end
+		return t
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer BasicAoeCount()
+		-- 특성 '회오리 일격': 기본 공격이 맞히는 총 마리 수 (기본 3마리, 넓게 휩쓸기·반토막 범위 반영).
+		return self:TalentAoeCount(3)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BasicSplash(Entity caster, integer dmg, number critRate, number critDmg)
+		-- 특성 '회오리 일격'(BasicAoe): 기본 공격이 맨 앞 몬스터 뒤로 줄 선 몬스터도 같은 피해로 친다 (치명타는 마리마다 따로).
+		if self:Bonus("BasicAoe") <= 0 or dmg <= 0 or self.RunState ~= "FIGHT" then return end
+		local total = self:TalentAoeCount(3)
+		local half = self:Bonus("HalfTargets") > 0
+		local list = self:SplashTargets(total - 1)
+		if #list == 0 then return end
+		local prev = self._T.dmgCtx
+		self._T.dmgCtx = { aoe = true, single = false, elem = false, elemId = "None", dot = false, tg = total, halfAoe = half }
+		for _, e in ipairs(list) do
+			local crit = _UtilLogic:RandomDouble() * 100 < critRate
+			local d = dmg
+			if crit then d = math.floor(dmg * critDmg / 100 + 0.5) end
+			self:ApplySplashDamage(e, d, crit, 0.4)
+		end
+		self._T.dmgCtx = prev
+		self._T.basicAoeLogN = (self._T.basicAoeLogN or 0) + 1
+		if self._T.basicAoeLogN <= 10 then log("[VRF] basic aoe n=" .. tostring(#list) .. " total=" .. tostring(total) .. " dmg=" .. tostring(dmg) .. " half=" .. tostring(half)) end
+	end
+
+	@ExecSpace("ServerOnly")
 	method table SplashTargets(integer n)
 		-- 범위 스킬 추가 대상: 맨 앞 뒤로 줄 선 몬스터 중 가까운 순서로 n마리 (자리 근처까지 걸어온 몬스터만).
 		local list = {}
@@ -7311,7 +7346,9 @@ script TowerRunManager extends Component
 		-- 유물 피해 증가 합(%): 2·3칸/1칸 몬스터, 상태 이상 적, 지금 피해의 종류(단일·광역·지속·속성, _T.dmgCtx).
 		local total = 0
 		if isvalid(m) then
-			if self:CellAt(m.TransformComponent.WorldPosition.x) >= 2 then total = total + self:Bonus("FarDmg") else total = total + self:Bonus("NearDmg") end
+			-- 2026-12-16 사냥감 길 개편: 몬스터 칸 개념이 없어 뒤 칸·앞 칸 보너스(FarDmg·NearDmg)는 더하지 않는다.
+			-- 줄 선(맨 앞이 아닌) 일반 몬스터: 특성 '잡몹 사냥'(NormalDmg). 맨 앞 몬스터는 공격 피해 계산에서 따로 더한다.
+			if m ~= self._T.monster and not _StatusLogic:IsBossLike(self, m) then total = total + self:Bonus("NormalDmg") end
 			local mc = m:GetComponent("script.TowerMonster")
 			local rec = self:MonStat(m)
 			-- 상태이상 개편(2026-12-16): 상태 이상 적 = 지속 피해 또는 디버프(기존 고유 표식 포함, StatusLogic.HasStatus)
@@ -7323,8 +7360,18 @@ script TowerRunManager extends Component
 		local ctx = self._T.dmgCtx
 		if ctx ~= nil then
 			if ctx.aoe then total = total + self:Bonus("AoeDmg") elseif ctx.single then total = total + self:Bonus("SingleDmg") end
+			-- 특성 '반토막 범위'(HalfTargets): 대상이 절반이 된 범위 스킬 피해 +{v}%
+			if ctx.halfAoe then total = total + self:Bonus("HalfTargets") end
 			if ctx.dot then total = total + self:Bonus("DotDmg") end
 			if ctx.elem then total = total + self:Bonus("ElemDmg") end
+		end
+		-- 특성 '고독한 사냥'(FewTargetDmg): 맞는 적이 적을수록 피해 증가 — 1마리 +{v}%, 2마리 +{v}/2%, 3마리 이상 0.
+		-- 기본 공격(맥락 없음)은 1마리, '회오리 일격'이 있으면 범위 대상 수로 본다.
+		local few = self:Bonus("FewTargetDmg")
+		if few > 0 then
+			local tg = 1
+			if ctx ~= nil and ctx.tg ~= nil then tg = ctx.tg elseif ctx == nil and self:Bonus("BasicAoe") > 0 then tg = self:BasicAoeCount() end
+			total = total + few * math.max(0, 3 - tg) / 2
 		end
 		return total
 	end
@@ -7332,16 +7379,24 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method table DmgCtxOf(table r)
 		-- 스킬 시전 결과의 피해 종류: 대상 2 이상 = 광역, 아니면 단일. 스킬 표 Element가 있으면 속성.
+		-- 2026-12-16 사냥감 길: 범위 스킬(대상 2 이상)의 최대 대상 수 조정은 시전마다 한 번만 (r.tgAdj)
+		if r.targets ~= nil and not r.tgAdj then
+			r.tgAdj = true
+			if r.targets > 1 then
+				r.targets = self:TalentAoeCount(r.targets)
+				r.halfAoe = self:Bonus("HalfTargets") > 0
+			end
+		end
 		local targets = r.targets
 		if targets == nil and r.sk ~= nil and r.sk.proc ~= nil then targets = r.sk.proc.targets end
-		local aoe = (targets or 1) > 1
+		local aoe = (targets or 1) > 1 or r.halfAoe == true
 		local id = r.sk ~= nil and r.sk.id or r.id
 		local base = id ~= nil and self._T.skillById[id] or nil
 		local elem = base ~= nil and (base.element or "") ~= "" and base.element ~= "출혈"
 		-- elem(참/거짓)은 유물 '속성 피해' 대상 여부(기존 의미 유지), elemId는 전투 개편 속성 Id
 		local elemId = "None"
 		if base ~= nil and (base.elemId or "") ~= "" then elemId = base.elemId end
-		return { aoe = aoe, single = not aoe, elem = elem, elemId = elemId, dot = false }
+		return { aoe = aoe, single = not aoe, elem = elem, elemId = elemId, dot = false, tg = targets or 1, halfAoe = r.halfAoe == true }
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7405,12 +7460,35 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void KillSplashFrom(Entity e)
+		-- 특성 4차 '연쇄 처치'(Prey_4_1, KillSplash): 적을 쓰러뜨리면 가장 가까운 살아 있는 적 하나에 처치한 캐릭터 공격력 v% 피해(범위 피해로 계산).
+		-- 그 피해로 또 쓰러져도 다시 번지지 않는다(_T.killSplashing).
+		local v = self:Bonus("KillSplash")
+		if v <= 0 or self._T.killSplashing == true or not isvalid(e) then return end
+		local to = _StatusLogic:Nearest(self, e, 1)[1]
+		if to == nil then return end
+		local atk = self.PlayerAtk
+		local src = self._T.hitSrc
+		if src ~= nil and isvalid(src.actor) then atk = self:ActorAtk(src.actor) end
+		local dmg = math.max(1, math.floor(atk * v / 100))
+		self._T.killSplashing = true
+		local prev = self:SwapDmgCtx({ aoe = true, single = false, elem = false, elemId = "None", dot = false })
+		self:ApplySplashDamage(to, dmg, false, 0)
+		self:SwapDmgCtx(prev)
+		self._T.killSplashing = false
+		self._T.killSplashLogN = (self._T.killSplashLogN or 0) + 1
+		if self._T.killSplashLogN <= 30 then log("[VRF] talent kill splash dmg=" .. tostring(dmg) .. " from=" .. e.Name .. " to=" .. to.Name) end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void KillQueued(Entity e)
 		-- 대기열 몬스터 처치: 대기열에서 빼고 사망 연출·보상, 웨이브 남은 수 감소, 빈자리는 새 몬스터로 채운다.
 		local queue = self._T.queue or {}
 		for i = #queue, 1, -1 do
 			if queue[i] == e then table.remove(queue, i) end
 		end
+		-- 특성 4차 '연쇄 처치'(KillSplash): 가장 가까운 적에게 공격력 % 피해 (상태이상 정리 전에)
+		self:KillSplashFrom(e)
 		-- 전투 개편(칸 없애기): 이 몬스터에게 남은 상태 기록 정리 + 상태이상 엔진(역병 전이·머리 위 그림)
 		_StatusLogic:OnMonsterDeath(e)
 		local rec = self:MonStat(e)
@@ -7973,6 +8051,8 @@ script TowerRunManager extends Component
 		end
 		if isvalid(monster) then
 			local dieDur = 0
+			-- 특성 4차 '연쇄 처치'(KillSplash): 가장 가까운 적에게 공격력 % 피해
+			self:KillSplashFrom(monster)
 			-- 상태이상 엔진: 역병 전이·머리 위 그림 정리 (PlayDie로 IsDead가 되기 전에)
 			_StatusLogic:OnMonsterDeath(monster)
 			local mc = monster:GetComponent("script.TowerMonster")
@@ -9398,7 +9478,10 @@ script TowerRunManager extends Component
 		local no = self:ActorSlotNo(actor)
 		local glove = 0
 		if no ~= 1 then glove = self:EquipStat2For("Glove", no) - self:EquipStat2For("Glove", 1) end
-		return self.CritDmg + glove + self:AccessoryBonus(actor, "CritDmg")
+		local over = 0
+		-- 특성 '넘치는 급소': 치명타 확률이 100%를 넘은 1%p마다 치명타 피해 +1%p
+		if self:Bonus("CritOverflow") > 0 then over = math.max(0, self:ActorCritRaw(actor) - 100) end
+		return self.CritDmg + glove + self:AccessoryBonus(actor, "CritDmg") + over
 	end
 
 	@ExecSpace("ServerOnly")
@@ -11025,8 +11108,22 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number ActorCrit(Entity actor)
-		-- 5-C: 장갑 치명타 확률·단계 보너스는 구성원 자기 편성 칸 값
-		return math.max(0, math.min(100, self:EquipStatFor("Glove", self:ActorSlotNo(actor)) + self:Bonus("Crit") + self:SlotMileDelta(actor, "Crit") + self:GoddessBonus(actor, "Crit")))
+		-- 5-C: 장갑 치명타 확률·단계 보너스는 구성원 자기 편성 칸 값. 확률 판정용이라 100에서 자른다.
+		return math.max(0, math.min(100, self:ActorCritRaw(actor)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ActorCritRaw(Entity actor)
+		-- 100에서 자르지 않은 치명타 확률. 특성 '넘치는 급소'(CritOverflow)가 100 넘는 몫을 치명타 피해로 바꿀 때 쓴다.
+		return self:EquipStatFor("Glove", self:ActorSlotNo(actor)) + self:Bonus("Crit") + self:SlotMileDelta(actor, "Crit") + self:GoddessBonus(actor, "Crit")
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean RollCastRefund()
+		-- 특성 '되감기'(CastRefund): 스킬을 쓸 때 {v}% 확률로 재사용 대기·마나 비용의 절반을 돌려받는다.
+		local p = self:Bonus("CastRefund")
+		if p <= 0 then return false end
+		return _UtilLogic:RandomDouble() * 100 < p
 	end
 
 	@ExecSpace("ServerOnly")
@@ -11226,7 +11323,7 @@ script TowerRunManager extends Component
 		if self:ActorHp(actor) < self:ActorMaxHp(actor) * 0.5 then mul = mul + self:Bonus("LowHpAtk") / 100 end
 		if self.MonsterHp <= self.MonsterMaxHp * self.LowHpDmgRatio then mul = mul + self:Bonus("LowHpDmg") / 100 end
 		-- 정예·보스(보스도 MonsterElite). 펫 반반·피에르(EliteDmg)는 AccessoryBonus → PetActorBonus 경로로 들어온다 (2026-12-12 BossDmg 통일)
-		if self.MonsterElite then mul = mul + (self:Bonus("EliteDmg") + self:SlotMileDelta(actor, "EliteDmg") + self:AccessoryBonus(actor, "EliteDmg")) / 100 end
+		if self.MonsterElite then mul = mul + (self:Bonus("EliteDmg") + self:SlotMileDelta(actor, "EliteDmg") + self:AccessoryBonus(actor, "EliteDmg")) / 100 else mul = mul + self:Bonus("NormalDmg") / 100 end
 		-- 공용 패시브 돌파 '충만한 힘': 체력이 가득할 때 공격력 증가
 		if self:ActorHp(actor) >= self:ActorMaxHp(actor) then mul = mul + self:Bonus("FullHpAtk") / 100 end
 		-- 이 층 심볼: 주는 피해 증가

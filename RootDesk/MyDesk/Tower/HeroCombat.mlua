@@ -1255,6 +1255,16 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void TryCastRefund(Component mgr, table sk, number cost)
+		-- 특성 '되감기': 확률로 방금 쓴 스킬의 재사용 대기·마나 비용 절반을 돌려준다.
+		if mgr == nil or sk == nil or not mgr:RollCastRefund() then return end
+		local cd = self._T.cd[sk.id] or 0
+		self._T.cd[sk.id] = cd * 0.5
+		if cost > 0 then self.Mana = math.min(self.ManaMax, self.Mana + cost * 0.5) end
+		log("[VRF] cast refund " .. tostring(self.Entity.Name) .. " id=" .. sk.id .. " cd=" .. string.format("%.1f", cd) .. "->" .. string.format("%.1f", cd * 0.5) .. " mana+" .. string.format("%.1f", cost * 0.5))
+	end
+
+	@ExecSpace("ServerOnly")
 	method boolean PickCooldownCast(Component mgr, table skills, table list)
 		-- 쿨타임형 스킬 1개 시전 (인레이지는 따로 자동). 돌려주는 값: 동작이 있는 시전이었는지.
 		-- 4-G 보완: 발할라는 충전이 남아 있어도 쿨타임이 끝나면 다시 시전해 충전을 최대치로 채운다 (돌파 5 '1회 발동'만 예전처럼 충전을 쓴 뒤).
@@ -1262,6 +1272,7 @@ script HeroCombat extends Component
 			if sk.trigger == "Cooldown" and sk.id ~= "H05" and (self._T.cd[sk.id] or 0) <= 0 and not (sk.id == "H10" and self._T.valCharge > 0 and self:Has("H10", 5)) then
 				self._T.cd[sk.id] = self:Cooldown(sk)
 				table.insert(list, self:MakeCast(sk))
+				self:TryCastRefund(mgr, sk, 0)
 				if self._T.slotOf[sk.id] == "Hyper" then log("[VRF] hyper cast job=" .. self.JobId .. " id=" .. sk.id) end
 				return self:HasAction(sk) and not (sk.id == "H10" and self:Has("H10", 5))
 			end
@@ -1315,6 +1326,7 @@ script HeroCombat extends Component
 				self.Mana = self.Mana - self:CastCost(best)
 				self._T.cd[best.id] = self:Cooldown(best)
 				table.insert(list, self:MakeCast(best))
+				self:TryCastRefund(mgr, best, self:CastCost(best))
 			end
 		end
 	end

@@ -98,7 +98,14 @@ M1 GDD·코드·데이터·맵 구조를 조사해 위 현재 상태를 작성. 
   - 랭킹 등 다른 시스템은 `player:GetComponent("script.PlayerNickname").Nick` 또는 서버 `_NicknameLogic:GetNameAndWait(ProfileCode)`/`GetNamesAndWait(목록)`만 쓴다.
   - 실행 중 `[LWA-3048] DuplicateComponent`('PlayerQuest'가 있는데 'PlayerNickname' 추가) 경고가 play마다 1번 나오지만 두 컴포넌트 모두 정상 동작(원인 미확인).
 
-### 2026-12-16 특성 3차 개편 ([Docs/Plans/20261216-Status-Talent-V3.md](../Docs/Plans/20261216-Status-Talent-V3.md) B절, Maker 확인 대기)
+### 2026-12-16 특성 4차 개편 — 9길 × 두 갈래 ([Docs/Plans/20261216-Talent-V4-Branch.md](../Docs/Plans/20261216-Talent-V4-Branch.md), Maker 확인 완료)
+  - 구조: 탭 3 × 길 3(공격 상태이상·타격·사냥감 / 방어 생존·회복·동료 / 특수 재물·운명·탐험) × 4단 × 2칸 = 72칸. 길 안 왼쪽 열 = 갈래 A, 오른쪽 열 = 갈래 B(상반, 예 상태이상 = 지속 피해 / 디버프). 짝 규칙·단 해금 0·3·6·9·길 보너스 4·7·10 그대로, 맞수 규칙 삭제.
+  - `PlayerTalent`: 저장 키 `OrbisTalentV3`(머리 `v=3`, V2는 읽지도 지우지도 않음 → 모두 0점부터), 4단 핵심은 같은 열 1~3단 중 `BranchNeed` 2칸 이상(`err_branch`, 불러오기 때 `refund locked node`로 환급), `BranchCount`.
+  - 표: `TalentTable` 72칸(Id `길_단_칸`)·`TalentRouteTable` 9길(`Rival` 열 삭제, `BranchA,BranchB,DescA,DescB` 추가), 생성 `.builder-work/talent_v4/gen_tables.cjs --write`(아이콘 RUID 직접 기입).
+  - 새 효과 3개: `StatusLv`(`StatusLogic.FinalLv` 모든 상태이상 레벨 +), `DotSpread`(역병 전이: 쓰러질 때 화상·출혈·독을 가장 가까운 적에게, `[VRF] status dot spread`), `KillSplash`(연쇄 처치: `TowerRunManager.KillSplashFrom`, 처치 때 가장 가까운 적에게 공격력 % 범위 피해, 연쇄 없음, `[VRF] talent kill splash`).
+  - 화면: `EngraveUI` 길 3열(너비 360), 길마다 갈래 이름 `BranchA/B`(조건 채우면 초록, 아니면 회색) + 툴팁 `BranchAHit/BHit`. `Route4`·맞수 사슬 `Left/Rival1·2`는 지우지 않고 꺼 둠. 빌드 `.builder-work/talent_v4/build.cjs --write`. 확인 스크린샷 `output/verification/talent_v4/`.
+
+### 2026-12-16 특성 3차 개편 ([Docs/Plans/20261216-Status-Talent-V3.md](../Docs/Plans/20261216-Status-Talent-V3.md) B절 — 4차로 대체됨, 아래는 기록용)
   - `PlayerTalent`: 저장 키 `OrbisTalentV2`(V1 그대로 → 모두 0점부터), 총점 = floor(계정 레벨 ÷ `LvPerPoint` 2), 4단(`TierNeed` 0·3·6·9, 길 보너스 4·7·10), 모든 단 짝 규칙, 맞수 규칙 `RivalTier` 3(`TalentRouteTable.Rival`, `err_rival`, `FixLocked` 환급), `TalentRunData().status`·`[VRF] talent status`, `DebugPoints`.
   - 표: `TalentTable` 96칸(Id `길_단_칸`)·`TalentRouteTable` 12길(+`Rival` 열), 생성 `.builder-work/talent_v3/gen_tables.cjs`. 새 효과 키 18개는 아직 0 효과(상태이상 엔진·`TowerRunManager` 몫).
   - 화면: `EngraveUI` 길 4열×4단(`Route4` 새로, `Node_5_1`·`Link4` 꺼 둠), 맞수 사슬 `Left/Rival1·2`, 점수 툴팁 `Right/PointsBox/Hit` — 빌드 `.builder-work/talent_v3/build.cjs`. 계정 레벨업 띠 특성 +N(`LevelUpUILogic.LayoutTalent`, `ui/LevelUpUI` `Rewards/TalentIcon·TalentText`, 빌드 `.builder-work/talent_v3/levelup.cjs`).

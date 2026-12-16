@@ -1,13 +1,14 @@
 @Component
 script PlayerTalent extends Component
 
-	-- 특성 계정 데이터 — 3차 개편(2026-12-16, Docs/Plans/20261216-Status-Talent-V3.md B절). 저장 키 OrbisTalentV2 (옛 OrbisTalentV1은 읽지도 지우지도 않는다 → 모두 0점부터).
-	-- 탭 3(공격·방어·특수) × 길 4 × 4단 × 칸 2 = 96칸. 1~3단 칸 최대 3레벨, 4단(핵심) 칸 1레벨. 모든 단에서 두 칸 중 하나만(짝 규칙). 표: TalentTable / TalentRouteTable.
+	-- 특성 계정 데이터 — 4차 개편(2026-12-16, Docs/Plans/20261216-Talent-V4-Branch.md). 저장 키 OrbisTalentV3 (옛 OrbisTalentV2·V1은 읽지도 지우지도 않는다 → 모두 0점부터).
+	-- 탭 3(공격·방어·특수) × 길 3 × 4단 × 칸 2 = 72칸. 길 안 왼쪽 열(Col 1) = 갈래 A, 오른쪽 열(Col 2) = 갈래 B(상반되는 두 갈래).
+	-- 1~3단 칸 최대 3레벨, 4단(핵심) 칸 1레벨. 모든 단에서 두 칸 중 하나만(짝 규칙 err_pair). 표: TalentTable / TalentRouteTable(BranchA·BranchB·DescA·DescB).
 	-- 해금: 그 길의 아래 단에 쓴 점수 2단 3·3단 6·4단 9. 길 보너스: 길 점수 4·7·10 (표 열 이름 Key5/Key10/Key15는 그대로, 실제 필요 점수는 BonusNeed).
-	-- 맞수 규칙: 같은 탭 맞수 두 길(TalentRouteTable.Rival) 중 한쪽만 3단 이상에 점수를 둘 수 있다(err_rival).
+	-- 갈래 핵심 규칙: 4단 칸은 같은 열 1~3단 칸 중 BranchNeed(2)칸 이상에 점수가 있어야 열린다(err_branch). 길 사이 맞수 규칙은 4차에서 없앴다.
 	-- 총 점수 = 계정 레벨 ÷ LvPerPoint (내림, PlayerEngrave.AccountLevel 읽기만). 쓴 점수가 총점보다 많아도 판에는 그대로 반영하고 레벨업만 막는다.
 	-- 초기화는 항상 무료 (탭별 또는 전체). 판에는 TalentRunData()로 효과 합계(키별)와 핵심 칸 목록을 넘긴다(상태이상 레벨 키 BurnLv 등도 values에 그대로 실린다).
-	property string TalentKey = "OrbisTalentV2"
+	property string TalentKey = "OrbisTalentV3"
 	-- 계정 레벨 몇 레벨마다 특성 점수 1점 (설계 B-2 권장 2, 사용자 예시 3)
 	property integer LvPerPoint = 2
 	property string NodeTableName = "TalentTable"
@@ -17,12 +18,12 @@ script PlayerTalent extends Component
 	property string TierNeed = "0,3,6,9"
 	-- 길 보너스 3단계의 필요 길 점수 (표 열 Key5·Key10·Key15 순서와 짝, 3차 개편 4·7·10)
 	property string BonusNeed = "4,7,10"
-	-- 맞수 규칙이 걸리는 단 (이 단 이상은 맞수 길 중 한쪽만)
-	property integer RivalTier = 3
+	-- 4단 핵심을 여는 데 필요한 같은 열(갈래) 1~3단 칸 수 (3이면 순수 빌드만 핵심)
+	property integer BranchNeed = 2
 	-- 핵심(4단) 칸 단
 	property integer CoreTier = 4
 	-- 상태이상 레벨·강화 키 (특성 → 판 Bonus(키)로 넘김. 실제 적용은 상태이상 엔진 _StatusLogic, 설계 A절). 판 시작 로그용 목록
-	property string StatusKeys = "BurnLv,PoisonLv,BleedLv,PoisonMax,DotTimePct,BurnNova,PoisonSpread,DotLv,SlowLv,WeakLv,VulnLv,StunLv,HexDmg,HexTimePct,HexMulti,HexBoss,DotDmg"
+	property string StatusKeys = "DotDmg,DotLv,DotTimePct,DotSpread,HexDmg,HexLv,HexTimePct,HexMulti,HexBurst,StatusLv,StatusDmg"
 	property number LoadRetryDelay = 10
 	property number SaveRetryDelay = 5
 	-- 칸을 찍은 뒤 모아서 저장하기까지 기다리는 시간(초)
@@ -30,7 +31,7 @@ script PlayerTalent extends Component
 
 	@Sync
 	property boolean TalentLoaded = false
-	-- 칸 레벨 "Dot_1_1:3,Hex_4_1:1" (TalentTable 순서, 0레벨은 생략)
+	-- 칸 레벨 "Status_1_1:3,Status_4_1:1" (TalentTable 순서, 0레벨은 생략)
 	@Sync
 	property string TalentData = ""
 	-- 총 점수 (계정 레벨 ÷ LvPerPoint, TotalPoints)
@@ -46,7 +47,7 @@ script PlayerTalent extends Component
 	-- 마지막 결과 코드 (ok / err_*), 한국어 변환은 UI에서 TalentMsgText로
 	@Sync
 	property string TalentMsg = ""
-	-- 마지막 결과 상세 ("up:Dot_1_1:2", "reset:Atk:6" 등)
+	-- 마지막 결과 상세 ("up:Status_1_1:2", "reset:Atk:6" 등)
 	@Sync
 	property string TalentResult = ""
 
@@ -147,10 +148,14 @@ script PlayerTalent extends Component
 		else
 			for r = 1, rt:GetRowCount() do
 				local ro = { id = rt:GetCell(r, "Route"), tab = rt:GetCell(r, "Tab"), order = tonumber(rt:GetCell(r, "Order")) or r,
-					name = rt:GetCell(r, "Name"), desc = rt:GetCell(r, "Desc") or "", bonus = {}, rival = "" }
-				-- 맞수 길 (Rival 열이 없거나 비면 맞수 규칙 없음)
-				local okR, rv = pcall(function() return rt:GetCell(r, "Rival") end)
-				if okR and rv ~= nil then ro.rival = rv end
+					name = rt:GetCell(r, "Name"), desc = rt:GetCell(r, "Desc") or "", bonus = {}, branch = { "", "" }, branchDesc = { "", "" } }
+				-- 갈래 이름·설명 (열이 없으면 빈 글자)
+				for bi, col in ipairs({ "A", "B" }) do
+					local okB, bv = pcall(function() return rt:GetCell(r, "Branch" .. col) end)
+					if okB and bv ~= nil then ro.branch[bi] = bv end
+					local okD, dv = pcall(function() return rt:GetCell(r, "Desc" .. col) end)
+					if okD and dv ~= nil then ro.branchDesc[bi] = dv end
+				end
 				local need = {}
 				for v in string.gmatch(self.BonusNeed, "[^,]+") do table.insert(need, tonumber(v) or 0) end
 				for bi, th in ipairs({ 5, 10, 15 }) do
@@ -188,7 +193,7 @@ script PlayerTalent extends Component
 	end
 
 	method any RouteInfo(string routeId)
-		-- 길 정보 { id, tab, order, name, desc, rival, bonus = { {at, key, value, label} x3 } } (없으면 nil).
+		-- 길 정보 { id, tab, order, name, desc, branch = {A, B}, branchDesc = {A, B}, bonus = { {at, key, value, label} x3 } } (없으면 nil).
 		self:EnsureTables()
 		return self._T.routeById[routeId]
 	end
@@ -257,30 +262,23 @@ script PlayerTalent extends Component
 	end
 
 	method string LockReason(table levels, string nodeId)
-		-- 칸을 찍을 수 없는 해금 이유 코드: "" = 열림, err_tier = 아래 단 점수 부족, err_rival = 맞수 길이 3단 이상에 찍힘, err_node = 없는 칸.
+		-- 칸을 찍을 수 없는 해금 이유 코드 (판정 순서): err_node = 없는 칸 → err_tier = 아래 단 점수 부족 → err_branch = 4단인데 같은 열 1~3단 칸이 BranchNeed 미만. "" = 열림.
 		local n = self:NodeInfo(nodeId)
 		if n == nil then return "err_node" end
 		if n.tier <= 1 then return "" end
 		if self:LowerPoints(levels, n.route, n.tier) < self:TierNeedOf(n.tier) then return "err_tier" end
-		if self:RivalBlocked(levels, n.route, n.tier) then return "err_rival" end
+		if n.tier >= self.CoreTier and self:BranchCount(levels, n.route, n.col) < self.BranchNeed then return "err_branch" end
 		return ""
 	end
 
-	method boolean RivalDeep(table levels, string routeId)
-		-- 그 길의 맞수 규칙 단(RivalTier) 이상 칸에 점수가 있는지.
+	method integer BranchCount(table levels, string routeId, integer col)
+		-- 그 길에서 col 열(갈래)의 1~3단(핵심 아래) 칸 중 점수가 있는 칸 수.
 		self:EnsureTables()
+		local cnt = 0
 		for _, p in ipairs(self._T.nodes) do
-			if p.route == routeId and p.tier >= self.RivalTier and (levels[p.id] or 0) > 0 then return true end
+			if p.route == routeId and p.col == col and p.tier < self.CoreTier and (levels[p.id] or 0) > 0 then cnt = cnt + 1 end
 		end
-		return false
-	end
-
-	method boolean RivalBlocked(table levels, string routeId, integer tier)
-		-- 맞수 규칙: tier가 RivalTier 이상이고 맞수 길이 RivalTier 이상에 점수를 가지고 있으면 막힌다.
-		if tier < self.RivalTier then return false end
-		local ro = self:RouteInfo(routeId)
-		if ro == nil or ro.rival == nil or ro.rival == "" then return false end
-		return self:RivalDeep(levels, ro.rival)
+		return cnt
 	end
 
 	method boolean IsNodeOpen(table levels, string nodeId)
@@ -353,7 +351,7 @@ script PlayerTalent extends Component
 		local map = {
 			ok = "", err_locked = _UnlockRules:LockText("Engrave"), err_lobby = "로비에서만 바꿀 수 있습니다",
 			err_node = "없는 특성입니다", err_max = "이미 최대 레벨입니다", err_tier = "이 길의 아래 단에 점수가 더 필요합니다",
-			err_rival = "맞수 길이 3단 이상에 찍혀 있어요", err_points = "남은 특성 점수가 없습니다", err_empty = "돌려받을 점수가 없습니다",
+			err_branch = "핵심은 같은 쪽 칸을 아래에 2개 이상 찍어야 열려요", err_points = "남은 특성 점수가 없습니다", err_empty = "돌려받을 점수가 없습니다",
 			err_loading = "특성 정보를 불러오는 중입니다", err_pair = "짝 특성에 이미 점수가 있습니다",
 		}
 		return map[code] or ""
@@ -377,7 +375,7 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method void LoadTalent()
-		-- OrbisTalentV2를 불러온다. 없으면 빈 상태(전부 0레벨). 실패하면 재시도하며 그동안 저장하지 않는다.
+		-- OrbisTalentV3을 불러온다. 없으면 빈 상태(전부 0레벨). 실패하면 재시도하며 그동안 저장하지 않는다.
 		self:EnsureTables()
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		local code, raw = ds:GetAndWait(self.TalentKey)
@@ -409,7 +407,7 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method void Decode(string raw)
-		-- 저장 문자열 "v=2;n=Id:레벨,..." 을 읽는다. 모르는 키와 표에 없는 칸은 원문 그대로 보관한다.
+		-- 저장 문자열 "v=3;n=Id:레벨,..." 을 읽는다. 모르는 키와 표에 없는 칸은 원문 그대로 보관한다.
 		self:ResetState()
 		for part in string.gmatch(raw, "[^;]+") do
 			local eq, _ = string.find(part, "=", 1, true)
@@ -439,27 +437,15 @@ script PlayerTalent extends Component
 	@ExecSpace("ServerOnly")
 	method boolean FixLocked()
 		-- 표가 바뀌어 해금 조건이 안 맞는 칸은 0레벨로 돌린다 (단 순서대로 반복). 돌려준 것이 있으면 true.
-		-- 맞수 규칙 위반(두 맞수 길이 모두 RivalTier 이상)은 나중 Order 길의 RivalTier 이상 칸을 돌린다.
+		-- 4단 핵심의 갈래 규칙(err_branch) 위반도 잠김 반복 루프에서 함께 돌린다.
 		return self:PruneLevels(self._T.lv, "talent refund")
 	end
 
 	@ExecSpace("ServerOnly")
 	method boolean PruneLevels(table lv, string tag)
-		-- 맞수·짝·해금 규칙에 어긋나는 칸을 lv 에서 지운다(FixLocked·TalentRunData 공용). 지운 것이 있으면 true.
-		-- 2026-12-16 4차 수정: 판 시작(TalentRunData)도 같은 규칙으로 걸러, 맞수 위반 상태로 판을 시작해도 잠긴 쪽 효과는 빠진다.
+		-- 짝·해금(단 점수·갈래 핵심) 규칙에 어긋나는 칸을 lv 에서 지운다(FixLocked·TalentRunData 공용). 지운 것이 있으면 true.
+		-- 판 시작(TalentRunData)도 같은 규칙으로 걸러, 잠긴 칸 효과는 판에 들어가지 않는다.
 		local changed = false
-		for _, ro in ipairs(self._T.routes) do
-			local rv = self._T.routeById[ro.rival or ""]
-			if rv ~= nil and ro.order > rv.order and self:RivalDeep(lv, ro.id) and self:RivalDeep(lv, rv.id) then
-				for _, n in ipairs(self._T.nodes) do
-					if n.route == ro.id and n.tier >= self.RivalTier and (lv[n.id] or 0) > 0 then
-						lv[n.id] = nil
-						changed = true
-						log("[VRF] " .. tag .. " rival " .. n.id)
-					end
-				end
-			end
-		end
 		-- 짝 규칙 위반(같은 길·같은 단 두 칸 모두 점수)은 2번 칸을 돌린다.
 		for _, n in ipairs(self._T.nodes) do
 			if n.col >= 2 and (lv[n.id] or 0) > 0 then
@@ -506,8 +492,8 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method string Encode()
-		-- 저장 문자열 "v=2;n=칸레벨" + 모르는 키.
-		local parts = { "v=2", "n=" .. self:EncodeLevels(true) }
+		-- 저장 문자열 "v=3;n=칸레벨" + 모르는 키.
+		local parts = { "v=3", "n=" .. self:EncodeLevels(true) }
 		for _, k in ipairs(self._T.extraKeys or {}) do table.insert(parts, k .. "=" .. tostring(self._T.extra[k])) end
 		return table.concat(parts, ";")
 	end
@@ -662,9 +648,9 @@ script PlayerTalent extends Component
 	@ExecSpace("ServerOnly")
 	method table TalentRunData()
 		-- 판 시작 시 반영할 특성 값 { values = {효과 키 = 합}, cores = {핵심 칸 효과 키...}, coreIds = {...}, routes = {길 = 점수}, status = {상태이상 키 = 합} }.
-		-- 상태이상 키(StatusKeys)는 values에도 그대로 들어 있어 TowerRunManager:Bonus("BurnLv") 등으로 읽힌다. status는 같은 값의 복사(상태이상 엔진·로그용).
+		-- 상태이상 키(StatusKeys)는 values에도 그대로 들어 있어 TowerRunManager:Bonus("DotLv") 등으로 읽힌다. status는 같은 값의 복사(상태이상 엔진·로그용).
 		if not self.TalentLoaded then return { values = {}, cores = {}, coreIds = {}, routes = {}, status = {} } end
-		-- 4차 수정: 저장된 레벨을 복사해 맞수·짝·해금 규칙으로 거른 값만 판에 반영(저장 데이터는 그대로, 접속 시 FixLocked 가 정리)
+		-- 저장된 레벨을 복사해 짝·해금·갈래 규칙으로 거른 값만 판에 반영(저장 데이터는 그대로, 접속 시 FixLocked 가 정리)
 		self:EnsureTables()
 		local lv = {}
 		for k, v in pairs(self._T.lv or {}) do lv[k] = v end
@@ -692,7 +678,7 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method string DebugTalentRaw()
-		-- 테스트: 저장소의 OrbisTalentV2 원문 (없으면 "<none>", 읽기 실패면 "<error:코드>").
+		-- 테스트: 저장소의 OrbisTalentV3 원문 (없으면 "<none>", 읽기 실패면 "<error:코드>").
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		local code, raw = ds:GetAndWait(self.TalentKey)
 		local s = raw or ""

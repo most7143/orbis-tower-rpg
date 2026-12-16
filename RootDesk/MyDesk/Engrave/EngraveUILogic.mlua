@@ -1,11 +1,12 @@
 @Logic
 script EngraveUILogic extends Logic
 
-	-- 특성 화면 (EngraveUI.ui, 성장 2번 탭) — 3차 개편 2026-12-16 (Docs/Plans/20261216-Status-Talent-V3.md B-6).
-	-- 왼쪽: 공격/방어/특수 탭 + 선택 탭의 길 4열 × 4단 칸 트리(빌드 .builder-work/talent_v3/build.cjs). 오른쪽: 선택 칸 상세·점수·현재 탭 초기화·길 보너스.
+	-- 특성 화면 (EngraveUI.ui, 성장 2번 탭) — 4차 개편 2026-12-16 (Docs/Plans/20261216-Talent-V4-Branch.md 10-3·10-4).
+	-- 왼쪽: 공격/방어/특수 탭 + 선택 탭의 길 3열 × 4단 칸 트리(빌드 .builder-work/talent_v4/build.cjs, Route4·맞수 사슬은 꺼 둠). 오른쪽: 선택 칸 상세·점수·현재 탭 초기화·길 보너스.
+	-- 길 안 왼쪽 열 = 갈래 A, 오른쪽 열 = 갈래 B. 길 머리에 갈래 이름 두 개(RouteN/BranchA·BranchB): 그 열 1~3단에 BranchNeed칸 이상 찍히면 초록, 아니면 회색. 설명은 툴팁.
 	-- 칸을 한 번 누르면 선택, 선택된 칸을 다시 누르면 점수 1.
 	-- 같은 길·같은 단(4단 포함)의 두 칸은 짝: 한쪽에 점수가 있으면 다른 쪽은 비활성(키트 slot_disabled + 아이콘 알파 0.45), 이유는 툴팁.
-	-- 맞수 길(길 1·2, 3·4): 한쪽이 3단 이상에 찍혀 있으면 다른 쪽 3단 이상은 잠김(잠금 덮개 "맞수", 사슬 표시 Left/Rival1·2 빨강).
+	-- 4단 핵심 칸은 같은 열 1~3단 칸 중 BranchNeed칸 이상에 점수가 있어야 열림(서버 err_branch와 같은 기준, 잠금 덮개는 그림만).
 	-- 데이터는 로컬 플레이어의 PlayerTalent(서버 동기화)와 TalentTable·TalentRouteTable에서 읽는다. 성장창은 Open/Close/dimEntity만 사용한다.
 	property Entity dimEntity = "954a27e4-a328-4e13-95dd-aa5e0e9e3f10"
 	property Entity panelEntity = "2e8961bf-f27f-49f7-81d5-c0aaf797a55c"
@@ -20,15 +21,11 @@ script EngraveUILogic extends Logic
 	-- 표 열 이름 뒤 숫자(Label5·Label10·Label15)와 실제 필요 길 점수(3차 개편 4·7·10, PlayerTalent.BonusNeed와 같게)
 	property string BonusSteps = "5,10,15"
 	property string BonusNeed = "4,7,10"
-	-- 길 수·단 수 (3차 개편 4 × 4)
-	property integer RouteCount = 4
+	-- 길 수·단 수 (4차 개편 3 × 4)
+	property integer RouteCount = 3
 	property integer TierCount = 4
-	-- 맞수 규칙 단 (PlayerTalent.RivalTier와 같게)
-	property integer RivalTier = 3
-	-- 맞수 사슬 표시: 평소 회색, 맞수 잠김이 있으면 빨강
-	-- 맞수 표시(어두운 원 위 흰 자물쇠 그림에 곱하는 색, 2026-12-16): 꺼짐 = 밝은 회색 자물쇠, 켜짐 = 빨간 자물쇠
-	property Color RivalOffColor = Color(0.78, 0.81, 0.85, 1)
-	property Color RivalOnColor = Color(1, 0.33, 0.33, 1)
+	-- 4단 핵심을 여는 같은 열 1~3단 칸 수 (PlayerTalent.BranchNeed와 같게)
+	property integer BranchNeed = 2
 	-- 루트 보너스 칸: 달성 = 공용 초록 버튼 그림(유리), 미달성 = 키트 row_disabled (3-C)
 	property string BonusOnRUID = "5a3a050f4e254e8ab412e47831475691"
 	property string BonusOffRUID = "eeacf6a9cb5743c8ba02cd989105dde7"
@@ -96,13 +93,15 @@ script EngraveUILogic extends Logic
 				self:Bind(chip, function() self:ShowBonusTip(ri, bi, chip) end)
 			end
 		end
-		-- 맞수 사슬 표시 2개 (길 1·2 사이, 3·4 사이): 툴팁
-		for i = 1, 2 do
-			local chain = self:Get("Left/Rival" .. tostring(i))
-			local ci = i
-			if isvalid(chain) then
-				_TooltipLogic:Register(chain, function() self:ShowRivalTip(ci, chain) end)
-				self:Bind(chain, function() self:ShowRivalTip(ci, chain) end)
+		-- 갈래 이름 툴팁 (길마다 왼쪽 A·오른쪽 B 투명 버튼)
+		for r = 1, self.RouteCount do
+			for k = 1, 2 do
+				local hit = self:Get("Left/Route" .. tostring(r) .. "/Branch" .. (k == 1 and "A" or "B") .. "Hit")
+				local ri, kk = r, k
+				if isvalid(hit) then
+					_TooltipLogic:Register(hit, function() self:ShowBranchTip(ri, kk, hit) end)
+					self:Bind(hit, function() self:ShowBranchTip(ri, kk, hit) end)
+				end
 			end
 		end
 		-- 점수 칸 툴팁: 계정 레벨 몇 레벨마다 1점·다음 점수 레벨
@@ -189,7 +188,9 @@ script EngraveUILogic extends Logic
 			for i = 1, rt:GetRowCount() do
 				local ro = {
 					id = self:Cell(rt, i, "Route", ""), tab = self:Cell(rt, i, "Tab", "Atk"), index = tonumber(self:Cell(rt, i, "Order", "0")) or i,
-					name = self:Cell(rt, i, "Name", ""), info = self:Cell(rt, i, "Desc", ""), bonus = {}, rival = self:Cell(rt, i, "Rival", ""),
+					name = self:Cell(rt, i, "Name", ""), info = self:Cell(rt, i, "Desc", ""), bonus = {},
+					branch = { self:Cell(rt, i, "BranchA", ""), self:Cell(rt, i, "BranchB", "") },
+					branchDesc = { self:Cell(rt, i, "DescA", ""), self:Cell(rt, i, "DescB", "") },
 				}
 				local steps = self:SplitNumbers(self.BonusSteps)
 				local needs = self:SplitNumbers(self.BonusNeed)
@@ -254,16 +255,15 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowRouteTip(integer r, Entity target)
-		-- 길 이름을 누르면 길 설명 + 4단 핵심 두 칸 + 맞수 길 툴팁.
+		-- 길 이름을 누르면 길 설명 + 왼쪽·오른쪽 갈래 + 4단 핵심 두 칸 툴팁.
 		local ro = self:TabRoutes(self._T.tab)[r]
 		if ro == nil or not isvalid(target) then return end
 		local body = ro.info
+		if (ro.branch[1] or "") ~= "" then body = body .. "\n왼쪽 〈" .. ro.branch[1] .. "〉 / 오른쪽 〈" .. ro.branch[2] .. "〉" end
 		for k = 1, 2 do
 			local core = self:FindNode(ro.id, self.TierCount, k)
 			if core ~= nil then body = body .. "\n" .. tostring(self.TierCount) .. "단 " .. core.name .. ": " .. self:EffectText(core, math.max(1, core.max)) end
 		end
-		local rv = self._T.routeById[ro.rival or ""]
-		if rv ~= nil then body = body .. "\n맞수: " .. rv.name .. " (" .. tostring(self.RivalTier) .. "단부터 한쪽만)" end
 		-- 위쪽에 띄우면 탭 줄을 가려서 루트 이름 아래쪽에 띄운다 (2026-12-15 다듬기 2차)
 		_TooltipLogic:ShowTextSide(target, ro.name, body, "below")
 		log("[VRF] talent route tip " .. ro.id .. " side=below")
@@ -492,41 +492,61 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method boolean TierOpen(table levels, string routeId, integer t)
-		-- 길 점수 조건 + 맞수 규칙 (서버 PlayerTalent.LockReason과 같은 기준).
+		-- 길 점수 조건(그 단보다 아래 단 점수, 서버 PlayerTalent.LockReason err_tier와 같은 기준). 연결선 색에도 쓴다.
 		if t <= 1 then return true end
-		if self:LowerSpent(levels, routeId, t) < self:TierReq(t) then return false end
-		if self:RivalBlocked(levels, routeId, t) then return false end
-		return true
+		return self:LowerSpent(levels, routeId, t) >= self:TierReq(t)
 	end
 
 	@ExecSpace("ClientOnly")
-	method boolean RivalDeep(table levels, string routeId)
-		-- 그 길의 RivalTier 이상 칸에 점수가 있는지.
+	method integer BranchCount(table levels, string routeId, integer col)
+		-- 그 길 col 열(갈래)의 1~3단 칸 중 점수가 있는 칸 수 (서버 PlayerTalent.BranchCount와 같음).
+		local cnt = 0
 		for _, n in ipairs(self._T.nodes) do
-			if n.route == routeId and n.tier >= self.RivalTier and (levels[n.id] or 0) > 0 then return true end
+			if n.route == routeId and n.col == col and n.tier < self.TierCount and (levels[n.id] or 0) > 0 then cnt = cnt + 1 end
 		end
-		return false
+		return cnt
 	end
 
 	@ExecSpace("ClientOnly")
-	method boolean RivalBlocked(table levels, string routeId, integer t)
-		-- 맞수 길이 RivalTier 이상에 찍혀 있어 이 길의 t단(RivalTier 이상)이 잠겼는지.
-		if t < self.RivalTier then return false end
-		local ro = self._T.routeById[routeId]
-		if ro == nil or ro.rival == nil or ro.rival == "" then return false end
-		return self:RivalDeep(levels, ro.rival)
+	method boolean BranchBlocked(table levels, table n)
+		-- 4단 핵심인데 같은 열 1~3단 칸이 BranchNeed 미만이면 막힘 (err_branch).
+		return n ~= nil and n.tier >= self.TierCount and self:BranchCount(levels, n.route, n.col) < self.BranchNeed
 	end
 
 	@ExecSpace("ClientOnly")
-	method void ShowRivalTip(integer i, Entity target)
-		-- 맞수 사슬 툴팁: 그 짝 두 길 이름 + 규칙 한 줄.
+	method boolean NodeOpen(table levels, table n)
+		-- 칸 해금 = 단 점수 조건 + 갈래 핵심 조건 (서버 LockReason이 ""인지와 같은 기준).
+		if n == nil then return false end
+		return self:TierOpen(levels, n.route, n.tier) and not self:BranchBlocked(levels, n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowBranchTip(integer r, integer col, Entity target)
+		-- 갈래 이름 툴팁: 갈래 이름 / 설명 한 줄 / 그 열 4단 핵심 이름과 조건.
 		if not isvalid(target) then return end
-		local routes = self:TabRoutes(self._T.tab)
-		local a, b = routes[i * 2 - 1], routes[i * 2]
-		local title = "맞수"
-		if a ~= nil and b ~= nil then title = "맞수: " .. a.name .. " · " .. b.name end
-		-- A8: 위쪽 성장 탭 줄을 덮지 않게 사슬 아래쪽에 띄운다
-		_TooltipLogic:ShowTextSide(target, title, tostring(self.RivalTier) .. "단부터 한쪽만", "below")
+		local ro = self:TabRoutes(self._T.tab)[r]
+		if ro == nil then return end
+		local body = ro.branchDesc[col] or ""
+		local core = self:FindNode(ro.id, self.TierCount, col)
+		if core ~= nil then body = body .. "\n핵심: " .. core.name .. " — 아래 " .. tostring(self.BranchNeed) .. "칸 이상" end
+		_TooltipLogic:ShowTextSide(target, ro.branch[col] or "", body, "below")
+		log("[VRF] talent branch tip " .. ro.id .. " col=" .. tostring(col))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshBranch(integer r, table ro, table levels)
+		-- 길 머리 갈래 이름 두 개: 그 열 1~3단에 BranchNeed칸 이상 찍혔으면 초록, 아니면 회색.
+		local base = "Left/Route" .. tostring(r) .. "/Branch"
+		for k = 1, 2 do
+			local e = self:Get(base .. (k == 1 and "A" or "B"))
+			self:SetText(e, ro.branch[k] or "")
+			local c = self.TextSub
+			if self:BranchCount(levels, ro.id, k) >= self.BranchNeed then c = self.TextGood end
+			if isvalid(e) then
+				local cur = e.TextGUIRendererComponent.FontColor
+				if math.abs(cur.r - c.r) > 0.01 or math.abs(cur.g - c.g) > 0.01 then self:SetColor(e, c) end
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -623,7 +643,7 @@ script EngraveUILogic extends Logic
 		-- 짝 칸에 포인트가 있으면 찍을 수 없다 (서버 DoTalentUp err_pair와 같은 기준)
 		local p = self:PairNode(n)
 		if p ~= nil and (levels[p.id] or 0) > 0 then return false end
-		return tal.TalentLoaded and lv < n.max and tal.TalentLeft > 0 and self:TierOpen(levels, n.route, n.tier)
+		return tal.TalentLoaded and lv < n.max and tal.TalentLeft > 0 and self:NodeOpen(levels, n)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -696,18 +716,6 @@ script EngraveUILogic extends Logic
 		end
 		local routes = self:TabRoutes(self._T.tab)
 		local white = Color(1, 1, 1, 1)
-		-- 맞수 사슬: 그 짝에서 한쪽이 RivalTier 이상에 찍혀 다른 쪽이 잠겼으면 빨강
-		for i = 1, 2 do
-			local chain = self:Get("Left/Rival" .. tostring(i) .. "/Icon")
-			local a, b = routes[i * 2 - 1], routes[i * 2]
-			local on = false
-			if a ~= nil and b ~= nil then on = self:RivalDeep(levels, a.id) or self:RivalDeep(levels, b.id) end
-			if isvalid(chain) then
-				local c = self.RivalOffColor
-				if on then c = self.RivalOnColor end
-				chain.SpriteGUIRendererComponent.Color = c
-			end
-		end
 		for r = 1, self.RouteCount do
 			local base = "Left/Route" .. tostring(r)
 			local ro = routes[r]
@@ -717,6 +725,7 @@ script EngraveUILogic extends Logic
 				local spent = self:RouteSpent(levels, ro.id)
 				self:SetText(self:Get(base .. "/Name"), ro.name)
 				self:SetText(self:Get(base .. "/Points"), "투자 " .. tostring(spent) .. "점")
+				self:RefreshBranch(r, ro, levels)
 				for i = 1, 3 do
 					local on = spent >= ro.bonus[i].need
 					local chip = self:Get(base .. "/Bonus" .. tostring(i))
@@ -759,7 +768,7 @@ script EngraveUILogic extends Logic
 		self:SetOn(e, n ~= nil)
 		if n == nil then return end
 		local lv = levels[n.id] or 0
-		local open = self:TierOpen(levels, n.route, n.tier)
+		local open = self:NodeOpen(levels, n)
 		local icon = _EntityService:GetEntityByPath(e.Path .. "/Icon")
 		local ruid = n.iconRuid
 		if ruid == "" then ruid = self.IconFallbackRUID end
@@ -802,8 +811,8 @@ script EngraveUILogic extends Logic
 		if not open then
 			local req = self:TierReq(n.tier)
 			local lockText = "아래 " .. tostring(req) .. "점"
-			-- 점수는 채웠는데 맞수 때문에 잠긴 칸은 "맞수"
-			if self:LowerSpent(levels, n.route, n.tier) >= req and self:RivalBlocked(levels, n.route, n.tier) then lockText = "맞수" end
+			-- 점수는 채웠는데 갈래 조건(같은 열 아래 칸 수) 때문에 잠긴 핵심 칸은 글자 없이 잠금 그림만 (사유는 오른쪽 상세)
+			if self:TierOpen(levels, n.route, n.tier) then lockText = "" end
 			self:SetText(_EntityService:GetEntityByPath(e.Path .. "/Lock/Text"), lockText)
 		end
 		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Dot"), ready and open and not blocked and lv < n.max and left > 0)
@@ -840,7 +849,7 @@ script EngraveUILogic extends Logic
 		local routeName = ""
 		if ro ~= nil then routeName = ro.name end
 		local lv = levels[n.id] or 0
-		local open = self:TierOpen(levels, n.route, n.tier)
+		local open = self:NodeOpen(levels, n)
 		local icon = n.iconRuid
 		if icon == "" then icon = self.IconFallbackRUID end
 		local ic = Color(1, 1, 1, 1)
@@ -867,12 +876,9 @@ script EngraveUILogic extends Logic
 		local condText = "해금 조건 없음 (1단)"
 		if n.tier > 1 then
 			condText = "해금 조건: " .. routeName .. " 길 " .. tostring(n.tier - 1) .. "단 이하에 " .. tostring(self:TierReq(n.tier)) .. "점 (현재 " .. tostring(self:LowerSpent(levels, n.route, n.tier)) .. "점)"
-			if self:RivalBlocked(levels, n.route, n.tier) then
-				local rv = self._T.routeById[(ro or {}).rival or ""]
-				local rvName = ""
-				if rv ~= nil then rvName = rv.name end
-				-- A6: 길 이름 받침에 맞춰 "이/가"
-				condText = "맞수 길 〈" .. rvName .. "〉" .. self:JosaIGa(rvName) .. " " .. tostring(self.RivalTier) .. "단 이상에 찍혀 있어요"
+			-- 4단 핵심: 단 점수는 채웠는데 같은 열 아래 칸이 부족하면 err_branch 문구
+			if self:TierOpen(levels, n.route, n.tier) and self:BranchBlocked(levels, n) and tal ~= nil then
+				condText = tal:TalentMsgText("err_branch") .. " (현재 " .. tostring(self:BranchCount(levels, n.route, n.col)) .. "칸)"
 			end
 		end
 		local cond = self:Get("Right/Cond")

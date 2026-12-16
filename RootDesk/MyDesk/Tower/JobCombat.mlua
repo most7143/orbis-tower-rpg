@@ -1923,12 +1923,23 @@ script JobCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void TryCastRefund(Component mgr, table sk, number cost)
+		-- 특성 '되감기': 확률로 방금 쓴 스킬의 재사용 대기·마나 비용 절반을 돌려준다.
+		if mgr == nil or sk == nil or not mgr:RollCastRefund() then return end
+		local cd = self._T.cd[sk.id] or 0
+		self._T.cd[sk.id] = cd * 0.5
+		if cost > 0 then self.Mana = math.min(self.ManaMax, self.Mana + cost * 0.5) end
+		log("[VRF] cast refund " .. tostring(self.Entity.Name) .. " id=" .. sk.id .. " cd=" .. string.format("%.1f", cd) .. "->" .. string.format("%.1f", cd * 0.5) .. " mana+" .. string.format("%.1f", cost * 0.5))
+	end
+
+	@ExecSpace("ServerOnly")
 	method boolean PickCooldownCast(Component mgr, table skills, table list)
 		-- 쿨타임형 스킬 1개 시전. 돌려주는 값: 시전했는지.
 		for _, sk in ipairs(skills) do
 			if sk.trigger == "Cooldown" and (self._T.cd[sk.id] or 0) <= 0 then
 				self._T.cd[sk.id] = self:Cooldown(sk)
 				table.insert(list, self:MakeCast(sk))
+				self:TryCastRefund(mgr, sk, 0)
 				if self._T.slotOf[sk.id] == "Hyper" then log("[VRF] hyper cast job=" .. self.JobId .. " id=" .. sk.id) end
 				return true
 			end
@@ -1955,6 +1966,7 @@ script JobCombat extends Component
 				self.Mana = self.Mana - self:ManaCost(best)
 				self._T.cd[best.id] = self:Cooldown(best)
 				table.insert(list, self:MakeCast(best))
+				self:TryCastRefund(mgr, best, self:ManaCost(best))
 			end
 		end
 	end
