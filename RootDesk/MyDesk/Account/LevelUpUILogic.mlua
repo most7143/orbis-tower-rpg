@@ -13,6 +13,12 @@ script LevelUpUILogic extends Logic
 	property TextGUIRendererComponent diaText = "0ce7ca9a-71f6-4ed1-b49f-b7897d17dbe0"
 	property TextGUIRendererComponent unlockText = "f3c0f3af-1475-45ce-96c6-09938324ac35"
 	property Entity rewards = "23a60d79-ba36-4ea6-bcd3-d620617c9197"
+	-- 특성 점수 보상(3차 개편, 계정 Lv PlayerTalent.LvPerPoint마다 1점): 아이콘 + "+N" (빌드 .builder-work/talent_v3/levelup.cjs)
+	property Entity talentIcon = "f9068c3b-8016-416c-bcc8-a11fbc2b25f8"
+	property TextGUIRendererComponent talentText = "f38cf268-2372-4d41-8e87-c006517a988e"
+	-- 보상 줄 가로 자리: 특성 칸이 없을 때(메소·다이아 2칸) / 있을 때(3칸) 아이콘 x (글자는 아이콘 x + 40)
+	property string RewardX2 = "-190,60"
+	property string RewardX3 = "-280,-40,200"
 	property Entity blocker = "1a0b6659-7de1-4814-a3bf-f2f9c0c978ea"
 	property TextGUIRendererComponent hintText = "973c978a-c25b-425c-9aa8-c092899aebc2"
 	property number FadeIn = 0.25
@@ -198,6 +204,52 @@ script LevelUpUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetX(Entity e, number x)
+		-- 보상 줄 안 엔티티의 가로 자리만 바꾼다.
+		if not isvalid(e) then return end
+		local p = e.UITransformComponent.anchoredPosition
+		if math.abs(p.x - x) > 0.01 then e.UITransformComponent.anchoredPosition = Vector2(x, p.y) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LayoutTalent(integer oldLv, integer newLv)
+		-- 특성 점수가 늘었으면(계정 Lv LvPerPoint마다 1점) 보상 줄에 특성 아이콘 + "+N"을 켜고 3칸 배치, 아니면 2칸 배치.
+		local gain = 0
+		local player = _UserService.LocalPlayer
+		if isvalid(player) then
+			local tal = player:GetComponent("script.PlayerTalent")
+			if tal ~= nil then
+				local per = math.max(1, tal.LvPerPoint)
+				gain = math.floor(newLv / per) - math.floor(math.max(0, oldLv) / per)
+			end
+		end
+		local show = gain > 0 and isvalid(self.talentIcon) and isvalid(self.talentText)
+		local xs = {}
+		local src = self.RewardX2
+		if show then src = self.RewardX3 end
+		for v in string.gmatch(src, "[^,]+") do table.insert(xs, tonumber(v) or 0) end
+		local base = ""
+		if isvalid(self.rewards) then base = self.rewards.Path .. "/" end
+		local function child(n) return _EntityService:GetEntityByPath(base .. n) end
+		self:SetX(child("MesoIcon"), xs[1] or -190)
+		self:SetX(child("FxMeso"), xs[1] or -190)
+		self:SetX(child("MesoText"), (xs[1] or -190) + 40)
+		self:SetX(child("DiaIcon"), xs[2] or 60)
+		self:SetX(child("FxDia"), xs[2] or 60)
+		self:SetX(child("DiaText"), (xs[2] or 60) + 40)
+		if isvalid(self.talentIcon) and isvalid(self.talentText) then
+			self.talentIcon:SetEnable(show)
+			self.talentText.Entity:SetEnable(show)
+			if show then
+				self:SetX(self.talentIcon, xs[3] or 200)
+				self:SetX(self.talentText.Entity, (xs[3] or 200) + 40)
+				self.talentText.Text = "+" .. tostring(gain)
+			end
+		end
+		log("[VRF] levelup talent gain=" .. tostring(gain) .. " lv=" .. tostring(oldLv) .. "->" .. tostring(newLv))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void Show(string data)
 		-- 띠 내용 채우고 페이드 시작.
 		if not isvalid(self.root) then return end
@@ -214,6 +266,8 @@ script LevelUpUILogic extends Logic
 		local meso = math.floor(tonumber(f[3]) or 0)
 		local dia = math.floor(tonumber(f[4]) or 0)
 		if newLv <= 0 then return end
+		local oldLv = math.floor(tonumber(f[1]) or (newLv - 1))
+		self:LayoutTalent(oldLv, newLv)
 		self.levelText.Text = "Lv." .. tostring(newLv)
 		self.mesoText.Text = "+" .. self:Comma(meso)
 		self.diaText.Text = "+" .. self:Comma(dia)

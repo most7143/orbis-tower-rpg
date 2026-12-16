@@ -64,7 +64,7 @@
 - 빈 표를 `JSONEncode`하면 LEA-3001 → 문자열 직접 조립.
 - `maker_execute_script`는 다음 틱에 돈다. 곧바로 다른 스크립트를 보내면 앞 것이 중단됨. 저장 호출은 한 스크립트에 1번.
 - 디버그 판(`DebugStartFloor`/`DebugStartBoss`)은 저장·지급 없음. 새 테스트 플래그는 출시 전 반드시 false.
-- 판 안 알림 `SetEnhanceMsg`는 예전 장비·스킬 탭 칸(늘 닫힘)으로만 갔다 → 2026-12-10부터 상점 판이면 머리 위 글자(`ShowPlayerText`, 한 번에 하나)로도 간다. 큰 순간은 `_BattleHUDLogic:ShowRuleBanner`(배너 하나, 나중 것이 이김). 화면 알림은 스크린샷으로 확인한다. 순번과 내용을 동기화할 때는 한 값으로 묶는다(`BreakBothFx = "순번|아이콘"`).
+- 판 안 알림 `SetEnhanceMsg`는 예전 장비·스킬 탭 칸(늘 닫힘)으로만 갔다 → 2026-12-10부터 상점 판이면 머리 위 글자(`ShowPlayerText`, 한 번에 하나)로도 간다. 큰 순간은 `_BattleHUDLogic:ShowRuleBanner`(배너 하나, 다른 배너가 떠 있은 지 `BannerMinShow`=1.6초가 안 됐으면 대기열 `EnqueueBanner`로 순서대로 표시, 레전더리 펫 배너는 줄 맨 앞, 판 다시 시작·결과·패배 때 대기열 비움. 2026-12-16). 화면 알림은 스크린샷으로 확인한다. 순번과 내용을 동기화할 때는 한 값으로 묶는다(`BreakBothFx = "순번|아이콘"`).
 - 오토 구매를 미루면 `_T.autoBuyToken`으로 취소를 판정한다(`ShopAutoBuyLater`). 새 오토 구매 경로도 이 토큰을 따른다.
 - `[VRF]` 로그를 핵심 지점(OnBeginPlay·분기·핵심 값)에 심어 한 번의 로그 조회로 검증.
 
@@ -77,11 +77,11 @@
 | 판 설정 값 | `Data/RunConfig.csv` (키=값, TowerRunManager가 읽음. `Gold*`·`Piggy*`·`Greed*`·`Gamble*`·`ShopLevel*`·`ShopMesoPctRate`·`ShopFreeRerollCap`. 속성 기본값과 같게) |
 | 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugOpenMystery` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
 | 여신의 제안 | `Tower/DealUILogic` |
-| 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`(`Rule` 열 = 규칙 칸 금색 테두리, 설명 `{c:RunConfig키=기본값}` 자리표)·`TalentRouteTable.csv`(`Character/PlayerTalent`, 화면 `Engrave/EngraveUILogic`, 빌드 `.builder-work/talent_polish/build.cjs`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
+| 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`(`Rule` 열 = 규칙 칸 금색 테두리, 설명 `{c:RunConfig키=기본값}` 자리표)·`TalentRouteTable.csv`(`Character/PlayerTalent` — 3차: 계정 2레벨마다 1점·길 4×4단·맞수 `Rival` 열·저장 `OrbisTalentV2`, 표 생성 `.builder-work/talent_v3/gen_tables.cjs`, 화면 `Engrave/EngraveUILogic`, 빌드 `.builder-work/talent_v3/build.cjs`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
 | **공통 등급 사다리**(일반·레어·에픽·유니크·레전더리 이름·색, 스킬 제외, 초월 없음) | `Docs/UI-Design-System.md` 3-1절 · 기록 `Docs/Plans/20261212-Grade-Unify.md` |
 | **효과 키 기준표**(같은 뜻은 한 키: EliteDmg·MesoPct·ClearHeal·CdReduce·Crit·Acc, 남긴 비슷한 키와 이유) | `Docs/Plans/20261212-Effect-Key-Unify.md` |
 | **층 장비**(판 안 장비 카드 `gear` → 파티 공용 3칸 무기·방패·부적, 합치기·교체, 판이 끝나면 비움) | 서버 `TowerRunManager.FloorGear*`(`FloorGearLoad`·`FloorGearCard`·`FloorGearBuy`·`FloorGearRecalc`·`FloorGearClear`·`FloorGearStageClear`·`ShopInterestPerNow`, 디버그 `DebugFloorGear(id, 등급)`·`ShopDebugPut(칸, "gear", 등급)`) · 표 `Data/FloorGearTable.csv` · 설정 `RunConfig` `FloorGear*` · HUD `Tower/FloorGearHUDLogic.mlua`(표 정의·툴팁도 상점 카드와 같이 씀) · 칸 `ui/BattleHUD/GearSlots` 빌드 `.builder-work/floor_gear/build.cjs --write`(멱등) · 아이콘 `output/ui/floor_gear_icons/manifest.json` · 기록 `Docs/Plans/20261215-Floor-Gear.md` |
-| 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`) |
+| 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`, 대기열 `EnqueueBanner`/`DrainBanners`, 바탕 차콜 panel_outer + 흰 글자 + 윗줄 Edge 초록=펫·금색=핵심 특성) |
 | 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
 | 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |
 | 전투 직업 | `Tower/HeroCombat` · `BishopCombat` · `JobCombat` |

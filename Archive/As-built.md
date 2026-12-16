@@ -14,7 +14,7 @@
 | 층 장비 (2026-12-15) | TowerRunManager 안 + `@Logic` UI | 서버 `TowerRunManager.FloorGear*` · 표 `Data/FloorGearTable`(29개: 보통 22·레전더리 7) · HUD `Tower/FloorGearHUDLogic` · 칸 `ui/BattleHUD/GearSlots`(빌드 `.builder-work/floor_gear/build.cjs`) | 상점 카드 종류 `gear`(가중치 12) → 파티 공용 3칸(무기·방패·부적), 같은 장비 합치기·다른 장비 교체(반값 환급), 효과는 `Bonus` 경로(궁극기 충전만 `UltGainMul`), 판 시작 `ShopReset`·층 오름에서 비움. 레전더리 L05 이자 단위 절반 `ShopInterestPerNow`, L06 무료 리롤은 특성 `ShopFreeLeft` 위에 얹음 |
 | 판 다양화 | TowerRunManager 안 | `Data/SurpriseMissionTable` · 보물 방·갈림길 포탈·미스터리 | 돌발 미션 25% + 각인 `MysteryUp`(판당 최대 4), 보물 방 9·16 중 하나 |
 | 캐릭터 (영구) | 서버 컴포넌트 + UI | `Character/PlayerRoster`(레벨·성장의 비약)·`PlayerSkillDeck`(스킬 레벨·강화 보정)·`PlayerGear`·`PlayerTalent`·`CharacterUILogic` · `ui/CharacterUI` | 탭 5개(배치·정보·레벨·스킬·장신구). 스킬 7개 고정(+고유 패시브), 최대 Lv7, 강화 = 메소 + 확률(100→30%) + 실패 보정 +10%p, 초기화 없음. 덱 저장 v4(직업별 "p" 보정). `Docs/Character-Skill-System.md` |
-| 장비·장신구·펫·유물 (영구) | 서버 컴포넌트 + UI | `Character/PlayerGear`·`PlayerPet` · `Equip/*` (뽑기·합성·잠재) · `Lobby/RelicUILogic`·`GrowthUILogic` · `Slot/*`(큐브) | 장비 = 탑 드롭(일반 1%·정예 35%·보스 100%) + 합성·잠재(큐브 F/R/B/P). 뽑기 3종 = 장신구·펫(펫 뽑기권)·유물(탑의 열쇠). 장비·캐릭터·스킬 뽑기는 폐지(코드 일부 남음, 탭 숨김). 주문서는 들어오는 즉시 장비 뽑기 경험치 |
+| 장비·장신구·펫·유물 (영구) | 서버 컴포넌트 + UI | `Character/PlayerGear`·`PlayerPet` · `Equip/*` (뽑기·합성·잠재) · `Lobby/RelicUILogic`·`GrowthUILogic` · `Slot/*`(큐브) | 장비 = 탑 드롭(일반 1%·정예 35%·보스 100%) + 합성·잠재(큐브 F/R/B/P). 뽑기 3종 = 장신구·펫(펫 뽑기권)·유물(탑의 열쇠). 펫 스킬(2026-12-16): 유니크 액티브 1·레전더리 고유 패시브+액티브, 장착 펫만 판 안 자동 발동(`Data/PetSkillTable`, `TowerRunManager` `PetSkill*`). 장비·캐릭터·스킬 뽑기는 폐지(코드 일부 남음, 탭 숨김). 주문서는 들어오는 즉시 장비 뽑기 경험치 |
 | 각인·심볼·은총 | 서버 컴포넌트 + UI | `Engrave/*` · `Symbol/SymbolUILogic` · `Grace/GraceUILogic` | 축복(옛 은총) 비용 20/20. 성장 탭 3번이 유물로 바뀌어 옛 심볼 창은 진입 경로 없음 |
 | 계정·퀘스트·출석·파견·에너지 | 서버 컴포넌트 + UI | `Account/*` · `Quest/*` · `Attendance/*` · `Offline/*` · `EnergyShop/*` | 콘텐츠 해금 = 메인 퀘스트 층 클리어 기준 |
 | 닉네임 (2026-12-15) | 서버 컴포넌트 + `@Logic` + UI | `Account/PlayerNickname`(DefaultPlayer 부착, 사용자 키 `OrbisNickV1`) · `Account/NicknameLogic`(규칙·금칙어·랭킹용 `GetNameAndWait`/`GetNamesAndWait`) · `Account/NicknameUILogic` · `ui/NicknameUI`(빌드 `.builder-work/nickname/build_NicknameUI.cjs`) | 이름 없으면 로비에서 이프 대화창(그룹 39, 닫기 없음), 판 입장 거절(`LobbyManager.NickMissing`), 출석 자동 팝업은 `IsBlocking()` 동안 대기. 전역 저장소 `OrbisNickOwner`(소문자 이름 → ProfileCode)·`OrbisNickByProfile`(ProfileCode → 이름). 디버그 `DebugClearNick()`. `Docs/Plans/20261215-Nickname.md` |
@@ -98,8 +98,19 @@ M1 GDD·코드·데이터·맵 구조를 조사해 위 현재 상태를 작성. 
   - 랭킹 등 다른 시스템은 `player:GetComponent("script.PlayerNickname").Nick` 또는 서버 `_NicknameLogic:GetNameAndWait(ProfileCode)`/`GetNamesAndWait(목록)`만 쓴다.
   - 실행 중 `[LWA-3048] DuplicateComponent`('PlayerQuest'가 있는데 'PlayerNickname' 추가) 경고가 play마다 1번 나오지만 두 컴포넌트 모두 정상 동작(원인 미확인).
 
+### 2026-12-16 특성 3차 개편 ([Docs/Plans/20261216-Status-Talent-V3.md](../Docs/Plans/20261216-Status-Talent-V3.md) B절, Maker 확인 대기)
+  - `PlayerTalent`: 저장 키 `OrbisTalentV2`(V1 그대로 → 모두 0점부터), 총점 = floor(계정 레벨 ÷ `LvPerPoint` 2), 4단(`TierNeed` 0·3·6·9, 길 보너스 4·7·10), 모든 단 짝 규칙, 맞수 규칙 `RivalTier` 3(`TalentRouteTable.Rival`, `err_rival`, `FixLocked` 환급), `TalentRunData().status`·`[VRF] talent status`, `DebugPoints`.
+  - 표: `TalentTable` 96칸(Id `길_단_칸`)·`TalentRouteTable` 12길(+`Rival` 열), 생성 `.builder-work/talent_v3/gen_tables.cjs`. 새 효과 키 18개는 아직 0 효과(상태이상 엔진·`TowerRunManager` 몫).
+  - 화면: `EngraveUI` 길 4열×4단(`Route4` 새로, `Node_5_1`·`Link4` 꺼 둠), 맞수 사슬 `Left/Rival1·2`, 점수 툴팁 `Right/PointsBox/Hit` — 빌드 `.builder-work/talent_v3/build.cjs`. 계정 레벨업 띠 특성 +N(`LevelUpUILogic.LayoutTalent`, `ui/LevelUpUI` `Rewards/TalentIcon·TalentText`, 빌드 `.builder-work/talent_v3/levelup.cjs`).
+
 ### 2026-12-15 특성 빌드 개편 1차 ([Docs/Plans/20261215-Talent-Build.md](../Docs/Plans/20261215-Talent-Build.md))
   - 광기(파괴)·재물·운명(돌파) 루트 13칸을 '판의 규칙을 바꾸는 칸'으로 교체(옛 Id는 영구 결번, 저장 포인트 자동 환급). 처리는 `TowerRunManager`의 `Talent*` 함수 묶음, 수치는 `RunConfig`.
   - 3차(2026-12-15): 넓은 축복(축복 카드 4장 확률)·한 장 바꾸기(카드별 리롤 버튼), 욕심쟁이 두 번째는 열린 상자, 오토가 보물 포탈을 먼저 고름, 포탈 4개면 작게 배치.
   - 축복 3택 다시 뽑기(`Rerolls` 공유)·축복의 손(2장)·덤(무료 리롤)·개업 할인·복리·금빛 축복·아슬아슬(확정 황금)·붉은 길 개척·붉은 전리품·피의 대가·축복 한 번 더·축복 강화.
   - 다듬기(2026-12-15, [Docs/Plans/20261215-Polish.md](../Docs/Plans/20261215-Polish.md)): 축복 카드에 축복 강화 적용 수치 초록(`TarotLogic.BlessPowerDesc`, `@Sync BlessPowerNow`), 판 시작 핵심 특성 배너(`@Sync TalentCoreBanner` → `BattleHUDLogic.UpdateRunBanners`), 칸 교체 `Explore32R` 장비 감정·`Haste31R` 쿨타임 감각·`Tough42R` 가시·`Recover41R` 치명 회복(옛 Id 결번), 특성 창 루트 이름 툴팁(`NameHit`)·규칙 칸 금색 테두리(`RuleRing`, 표 `Rule` 열, 빌드 `.builder-work/talent_polish/build.cjs`)·설명 설정값 자리표 `{c:키=기본값}`, 층 장비 S01·A05·A07 수치 보정과 L07 진열 제외(`FloorGearLegendDup`).
+
+### 2026-12-16 통합 테스트 수정 ([Docs/Plans/20261216-Integrated-Test.md](../Docs/Plans/20261216-Integrated-Test.md) "수정 결과" 절)
+  - 판 배너 대기열(`BattleHUDLogic.EnqueueBanner`/`DrainBanners`, 최소 1.6초, 레전더리 펫 맨 앞, 판 재시작·결과에서 비움), 배너 바탕 차콜·흰 글자·윗줄 색, 위치를 피해 숫자 위로. 미션 알림 칸을 스테이지 띠 오른쪽으로.
+  - 상태이상 아이콘 0.22→0.34(보스 ×1.4, 숫자 비례), 히어로 한 방 처치 때 상태이상 다음 몬스터로 넘김, N11 맹독이 기본 공격·스킬 첫 타에 실제로 걸리게.
+  - 스테이지 입장 거리 `EntryDist` 3.0→0.6(캐릭터가 왼쪽 파티 칸 밑으로 숨지 않게), `DebugMonHpMul` 디버그 추가.
+  - 특성 창: 탭 이름 "특성", 점수 용어 "특성 점수", 맞수 조사 받침 처리, 사슬 아이콘 불투명 자물쇠·크게, 해금 조건 줄 회색 칸 안, 사슬 툴팁 아래로.

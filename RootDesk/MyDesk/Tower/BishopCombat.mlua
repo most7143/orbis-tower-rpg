@@ -1428,6 +1428,19 @@ script BishopCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PetCdCut(number sec)
+		-- 펫 스킬 '별의 시간'(2026-12-16): 모든 스킬 남은 재사용 대기 sec초 감소 (궁극기는 게이지라 영향 없음).
+		for id, t in pairs(self._T.cd or {}) do self._T.cd[id] = math.max(0, t - sec) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetUltFill(number pct)
+		-- 펫 스킬 '무지개 질주'(2026-12-16): 궁극기 게이지를 최대치의 pct%만큼 바로 채운다 (AddUlt 충전 배율을 거치지 않음).
+		if self._T.ultId == nil or pct <= 0 then return end
+		self.UltGauge = math.min(self.UltMax, self.UltGauge + self.UltMax * pct / 100)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void AccResetLongestCd()
 		-- 마이스터 3세트 '재정비': 남은 재사용 대기가 가장 긴 스킬 하나를 0으로.
 		local best, bestT = nil, 0
@@ -1646,6 +1659,17 @@ script BishopCombat extends Component
 		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
 		mgr:ApplySplashDamage(e, dmg, r.hitCrit[h] == true, ((h - 1) % 4) * self.HitNumGap)
 		mgr:ClearHitSrc(prevSrc)
+		self:ApplySkillStatus(r, e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplySkillStatus(table r, Entity e)
+		-- 상태이상 엔진(2026-12-16): 시전 r의 스킬 표 Status를 대상 e에 한 번만 (엔젤레이 약화·피스메이커 취약·트리니티 둔화 등).
+		local id = r.id or (r.sk ~= nil and r.sk.id or "")
+		if id == "" or not isvalid(e) then return end
+		if r.statusKey == nil then r.statusKey = tostring(r) end
+		local mul = self:LvMul(id) * (1 + self:Star(id, "StarPower") / 100)
+		_StatusLogic:ApplySkill(self.Entity, id, e, 0, mul, r.statusKey)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1680,7 +1704,9 @@ script BishopCombat extends Component
 		self._T.hitOpt = { front = r.hitFront or 0, back = r.hitBack or 0, jitter = r.hitJitter or 0, angle = r.hitAngle == true }
 		local tg = r.targets or 1
 		if r.ballOne then tg = 1 end
+		self._T.statusR = r
 		self:DealTo(target, dmg, r.hitCrit[h] == true, fx, tg, ((h - 1) % 4) * self.HitNumGap)
+		self._T.statusR = nil
 		self._T.hitOpt = nil
 		mgr:ClearHitSrc(prevSrc)
 		-- 제미니 돌파 4 '흉터': 천사 공격마다 자상 1중첩 (메인 히어로가 든 공유 자상)
@@ -1764,6 +1790,8 @@ script BishopCombat extends Component
 			else
 				mgr:ApplySplashDamage(e, dmg, crit, yOff)
 			end
+			-- 상태이상: 스킬 타격 중이면 맞은 대상마다 (ApplyHit이 statusR을 넣음)
+			if self._T.statusR ~= nil then self:ApplySkillStatus(self._T.statusR, e) end
 		end
 		mgr:ClearHitSrc(prevSrc)
 	end

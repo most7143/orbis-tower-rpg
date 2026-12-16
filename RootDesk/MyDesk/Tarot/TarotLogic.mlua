@@ -27,6 +27,9 @@ script TarotLogic extends Logic
 	property TextGUIRendererComponent choiceRemain = "e834e9a3-a3fc-4014-8346-c4313d3bf1b1"
 	-- 각인 '재추첨' 버튼 (남은 횟수가 있을 때만 표시)
 	property ButtonComponent rerollBtn = "d617b190-510d-4dc7-afb0-6a0e94a76366"
+	-- 2026-12-16 4차 수정: '다시 뽑기'(공용 파랑 medium 280×80) y 자리(Choice 로컬). 축복처럼 제목 없는 화면은 카드 위(화면 위에서 약 210), 제목 있는 화면은 예전 자리
+	property number RerollTopY = 380
+	property number RerollTitleY = -345
 	property string TraitTableName = "TraitTable"
 	property string GradeTableName = "TraitGradeTable"
 	property string ChoiceCardPath = "/ui/TarotUI/Choice/Pick/Card"
@@ -35,6 +38,8 @@ script TarotLogic extends Logic
 	property string ChestFrameMs = "100,80,60,60,90,110,130,130,150,290"
 	property string TreasureIcons = "meso=02a489cccff24a139a6c3582a5871f58,bless=6e10a6189151478191ef345f7ac7fb28,gear=d4c5db3c28af4aa0aeb7b9e973a120d0,heal=1355cb37d0b94d859bc5682aade7e7fe,feather=804a3c5f7abe4ad48f6e428e112da0a5"
 	property string TreasureNames = "meso=메소,bless=축복,gear=장비,heal=회복의 샘,feather=여신의 깃털"
+	-- 2026-12-16 4차 수정: 열린 상자 카드(욕심쟁이 두 번째 고르기·상자 공개) 아래 설명 칸 문구. 줄바꿈은 \n
+	property string TreasureDescs = "meso=메소 획득,bless=축복 1장 고르기,gear=장비 1개,heal=체력 모두 회복\n최대 체력 +5%,feather=여신의 깃털 획득"
 	property number ChestIconSize = 220
 	-- 2026-12-15 통합 테스트: 닫힌 상자 그림(192 캔버스)은 뚜껑 열림 자리 때문에 그림이 캔버스 가운데보다 40px 아래·3px 왼쪽(bbox 60~126, 104~168)
 	-- → 상자 카드일 때만 아이콘을 220 기준 위로 46·오른쪽으로 3 옮겨 칸 가운데에 맞춘다(열림 프레임은 같은 캔버스라 함께 움직임)
@@ -1066,7 +1071,11 @@ script TarotLogic extends Logic
 			name.TextGUIRendererComponent.FontColor = Color(name.TextGUIRendererComponent.FontColor.r, name.TextGUIRendererComponent.FontColor.g, name.TextGUIRendererComponent.FontColor.b, 1)
 		end
 		local d = sub("Desc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = "" end
+		if isvalid(d) then
+			local t = d.TextGUIRendererComponent
+			t.Text = ""
+			t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, 1)
+		end
 		for _, n in ipairs({ "Badge", "Glint", "Star1", "Star2", "Star3" }) do
 			local e = sub(n)
 			if isvalid(e) then e:SetEnable(false) end
@@ -1099,6 +1108,7 @@ script TarotLogic extends Logic
 			t.Text = self:MapGet(self.TreasureNames, kind)
 			t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, a)
 		end
+		self:SetTreasureDesc(slot, kind, a)
 		local root = _EntityService:GetEntityByPath(path)
 		if isvalid(root) and not picked then root.SpriteGUIRendererComponent.Color = Color(0.6, 0.6, 0.6, 1) end
 		if isvalid(root) and picked then _MainPanelLogic:UiFx(root:GetChildByName("FxGet"), "fx_get") end
@@ -1118,7 +1128,21 @@ script TarotLogic extends Logic
 		end
 		local name = _EntityService:GetEntityByPath(path .. "/Name")
 		if isvalid(name) then name.TextGUIRendererComponent.Text = self:MapGet(self.TreasureNames, kind) end
-		log("[VRF] treasure face open slot=" .. tostring(slot) .. " kind=" .. kind)
+		local desc = self:SetTreasureDesc(slot, kind, 1)
+		log("[VRF] treasure face open slot=" .. tostring(slot) .. " kind=" .. kind .. " desc=" .. desc)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string SetTreasureDesc(integer slot, string kind, number alpha)
+		-- 열린 상자 카드의 설명 칸: 보상 내용 한두 줄(TreasureDescs). 돌려준 값은 넣은 문구.
+		local d = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot) .. "/Desc")
+		local text = string.gsub(self:MapGet(self.TreasureDescs, kind), "\\n", "\n")
+		if isvalid(d) then
+			local t = d.TextGUIRendererComponent
+			t.Text = text
+			t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, alpha)
+		end
+		return text
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1273,6 +1297,14 @@ script TarotLogic extends Logic
 			local root = _EntityService:GetEntityByPath(path)
 			if isvalid(root) then root:SetEnable(id ~= "") end
 			if id ~= "" then
+				-- 4차 수정: 앞 화면(상자 공개)의 흐린 이름·설명 알파가 다음 카드에 남지 않게 1로 되돌린다
+				for _, cn in ipairs({ "Name", "Desc" }) do
+					local ce = _EntityService:GetEntityByPath(path .. "/" .. cn)
+					if isvalid(ce) then
+						local t = ce.TextGUIRendererComponent
+						if t.FontColor.a ~= 1 then t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, 1) end
+					end
+				end
 				self:FillCard(i, id, mgr, mgr.ChoiceOpts[key] or "")
 				if isvalid(root) then table.insert(shown, root) end
 			end
@@ -1295,8 +1327,11 @@ script TarotLogic extends Logic
 			local rt = self.rerollBtn.Entity.UITransformComponent
 			if self._T.rerollBaseX == nil then self._T.rerollBaseX = rt.anchoredPosition.x end
 			local rx = self._T.rerollBaseX + shift
-			if rt.anchoredPosition.x ~= rx then rt.anchoredPosition = Vector2(rx, rt.anchoredPosition.y) end
-			log("[VRF] tarot layout cards=" .. tostring(#shown) .. " gap=" .. tostring(gap) .. " shift=" .. tostring(shift) .. " rerollX=" .. tostring(rx))
+			-- 4차 수정: 제목이 없는 화면(축복)은 카드 묶음 위(RerollTopY), 제목이 있는 화면은 예전 자리(RerollTitleY)
+			local ry = self.RerollTitleY
+			if mgr.RunState == "BLESS" or mgr.RunState == "TREASURE" then ry = self.RerollTopY end
+			if rt.anchoredPosition.x ~= rx or rt.anchoredPosition.y ~= ry then rt.anchoredPosition = Vector2(rx, ry) end
+			log("[VRF] tarot layout cards=" .. tostring(#shown) .. " gap=" .. tostring(gap) .. " shift=" .. tostring(shift) .. " rerollX=" .. tostring(rx) .. " rerollY=" .. tostring(ry))
 		end
 		self._T.swapSeen = mgr.RerollOneSig
 		self._T.swapAnim = nil

@@ -1381,58 +1381,24 @@ script JobCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void AddVenom(Entity e, integer n, integer maxAdd)
-		-- 맹독 n중첩 (최대 VenomMax + 블리딩 톡신·돌파). 다시 걸면 시간 갱신.
+		-- 맹독 n중첩 → 상태이상 엔진 독(DotPoison, 2026-12-16). 중첩마다 시간 따로, 상한 5 + PoisonMax + maxAdd(써든레이드 돌파 4) + 블리딩 톡신 중 5.
+		-- 돌파 '맹독 강화'(N11 venomStrong 12%)·'치명적인 맹독'(N07 fatalVenom ×1.5)은 독 레벨 +2씩.
 		if n <= 0 or not isvalid(e) then return end
-		local st = self:MonState(e)
-		local cap = self.VenomMax + (maxAdd or 0)
-		if self:On("N11") then cap = cap + 5 end
-		st.venom = math.min(cap, (st.venom or 0) + n)
-		st.venomTill = self:Now() + self.VenomTime
-		if (st.venomNext or 0) <= 0 then st.venomNext = 1 end
-		self:SaveMon(e, st)
+		local capAdd = maxAdd or 0
+		if self:On("N11") then capAdd = capAdd + 5 end
+		local lvAdd = 0
+		if self:Flag("N11", "venomStrong") then lvAdd = lvAdd + 2 end
+		if self:Flag("N07", "fatalVenom") then lvAdd = lvAdd + 2 end
+		for _ = 1, n do
+			_StatusLogic:Apply(self.Entity, "DotPoison", 1, e, { capAdd = capAdd, lvAdd = lvAdd, skill = "N11" })
+		end
 		-- 블리딩 톡신 돌파 1 '표식 회수': 맹독이 걸릴 때 40% 확률로 표식 1
 		if self:On("N11") and self:Flag("N11", "toxinMark") and _UtilLogic:RandomDouble() < 0.4 then
 			self:AddMarks(e, 1)
 			self:BrkLog("N11_B1", "toxin mark " .. e.Name)
 		end
-		if (maxAdd or 0) > 0 then self:BrkLog("N07_B4", "venom cap=" .. tostring(cap) .. " now=" .. tostring(st.venom)) end
-	end
-
-	@ExecSpace("ServerOnly")
-	method void TickVenom(Component mgr, number delta)
-		-- 맹독: 1초마다 중첩 × 공격력 VenomPct%. 시간이 끝나면 사라진다.
-		local all = self._T.mon or {}
-		local changed = false
-		for key, st in pairs(all) do
-			local e = st.ent
-			local tm = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
-			if tm == nil or tm.IsDead then
-				all[key] = nil
-				changed = true
-			elseif (st.venom or 0) > 0 then
-				if self:Now() >= (st.venomTill or 0) then
-					st.venom = 0
-				else
-					st.venomNext = (st.venomNext or 1) - delta
-					if st.venomNext <= 0 then
-						st.venomNext = 1
-						local pct = self.VenomPct
-						if self:Flag("N11", "venomStrong") then
-							pct = 12
-							self:BrkLog("N11_B4", "venom pct=12 stack=" .. tostring(st.venom))
-						end
-						if self:Flag("N07", "fatalVenom") then
-							pct = pct * 1.5
-							self:BrkLog("N07_B5", "fatal venom pct=" .. tostring(pct) .. " stack=" .. tostring(st.venom))
-						end
-						local s = self:Strike("", pct * st.venom, 0)
-						self:DealTo(e, s.dmg, false, "", 1, 0.2)
-					end
-				end
-				changed = true
-			end
-		end
-		if changed then self._T.mon = all end
+		if (maxAdd or 0) > 0 then self:BrkLog("N07_B4", "venom capAdd=" .. tostring(capAdd) .. " now=" .. tostring(_StatusLogic:PoisonStacks(e))) end
+		if lvAdd > 0 then self:BrkLog("N11_B4", "venom lvAdd=" .. tostring(lvAdd)) end
 	end
 
 	-- ========== 몬스터 제어 (둔화·넉백·끌어당김·공격력 감소) ==========
@@ -1445,12 +1411,14 @@ script JobCombat extends Component
 		local tm = e:GetComponent("script.TowerMonster")
 		if tm == nil or tm.IsDead then return end
 		local o = self:StatusOwner()
-		if p.slow then tm:SetSlow(p.slowPct or self.SlowPct, self.SlowTime) end
+		-- 상태이상 개편(2026-12-16): 둔화·기절·화상·약화는 상태이상 엔진 레벨로 환산(설계 A-4). 지금 스킬의 JobSkillTable.Status에 같은 종류가 있으면 표 값만 쓴다(두 번 굴리지 않게).
+		local sid = self._T.statusSkill or ""
+		if p.slow and not _StatusLogic:SkillHas(sid, "DebSlow") then _StatusLogic:Apply(self.Entity, "DebSlow", _StatusLogic:LegacySlowLv(p.slowPct or self.SlowPct), e, { sec = self.SlowTime, skill = sid }) end
 		if p.knock then self:Knock(e, (p.knockMul or 1)) end
-		if p.stun ~= nil and _UtilLogic:RandomDouble() * 100 < p.stun[1] and o ~= nil then o:StunTarget(mgr, p.stun[2], e) end
+		if p.stun ~= nil and not _StatusLogic:SkillHas(sid, "DebStun") and _UtilLogic:RandomDouble() * 100 < p.stun[1] then _StatusLogic:Apply(self.Entity, "DebStun", _StatusLogic:LegacyStunLv(p.stun[2]), e, { skill = sid }) end
 		if last and (p.stunLast or 0) > 0 and o ~= nil then o:StunTarget(mgr, p.stunLast, e) end
 		if (p.stunAll or 0) > 0 and last and o ~= nil then o:StunTarget(mgr, p.stunAll, e) end
-		if (p.burn or 0) > 0 and o ~= nil and _UtilLogic:RandomDouble() * 100 < p.burn then o:ApplyDebuff("Burn", e) end
+		if (p.burn or 0) > 0 and _UtilLogic:RandomDouble() * 100 < p.burn then _StatusLogic:Apply(self.Entity, "DotBurn", 5, e, { skill = sid }) end
 		if (p.dark or 0) > 0 and o ~= nil and _UtilLogic:RandomDouble() * 100 < p.dark then o:ApplyDebuff("Darkness", e) end
 		if (p.bleed or 0) > 0 and o ~= nil then o:AddBleed(p.bleed, "job", e) end
 		if (p.venom or 0) > 0 then self:AddVenom(e, p.venom, p.venomMaxAdd or 0) end
@@ -1458,7 +1426,7 @@ script JobCombat extends Component
 		if (p.mark or 0) > 0 then self:AddMarks(e, p.mark) end
 		if last and (p.markLast or 0) > 0 then self:AddMarks(e, p.markLast) end
 		if p.markFull then self:AddMarks(e, self.ResMax) end
-		if p.atkDown ~= nil then tm:SetAtkDown(p.atkDown[1], p.atkDown[2]) end
+		if p.atkDown ~= nil then _StatusLogic:Apply(self.Entity, "DebWeak", _StatusLogic:LegacyWeakLv(p.atkDown[1]), e, { sec = p.atkDown[2], skill = sid }) end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2011,6 +1979,19 @@ script JobCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PetCdCut(number sec)
+		-- 펫 스킬 '별의 시간'(2026-12-16): 모든 스킬 남은 재사용 대기 sec초 감소 (궁극기는 게이지라 영향 없음).
+		for id, t in pairs(self._T.cd or {}) do self._T.cd[id] = math.max(0, t - sec) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetUltFill(number pct)
+		-- 펫 스킬 '무지개 질주'(2026-12-16): 궁극기 게이지를 최대치의 pct%만큼 바로 채운다 (AddUlt 충전 배율을 거치지 않음).
+		if self._T.ultId == nil or pct <= 0 then return end
+		self.UltGauge = math.min(self.UltMax, self.UltGauge + self.UltMax * pct / 100)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void AccResetLongestCd()
 		-- 마이스터 3세트 '재정비': 남은 재사용 대기가 가장 긴 스킬 하나를 0으로.
 		local best, bestT = nil, 0
@@ -2141,7 +2122,7 @@ script JobCombat extends Component
 		if r.season ~= nil then
 			local o = self:StatusOwner()
 			if r.season == 1 then mgr:HealActor(self.Entity, mgr:ActorMaxHp(self.Entity) * 0.05)
-			elseif r.season == 2 and o ~= nil then o:ApplyDebuff("Burn", target)
+			elseif r.season == 2 then _StatusLogic:Apply(self.Entity, "DotBurn", 5, target, { skill = r.id or "" })
 			elseif r.season == 3 then self:AddVenom(target, 3, 0)
 			elseif o ~= nil then o:StunTarget(mgr, 1.5, target) end
 		end
@@ -2234,9 +2215,6 @@ script JobCombat extends Component
 				self:BrkLog("N07_B3", "raid barrage count=" .. tostring(gainN) .. " targets=" .. tostring(cnt))
 			end
 			self:GainRes(gainN, target)
-			if self:On("N11") then
-				for _, e in ipairs({ target }) do self:AddVenom(e, 1, 0) end
-			end
 		end
 		if r.stunEnd ~= nil then
 			local o = self:StatusOwner()
@@ -2338,7 +2316,20 @@ script JobCombat extends Component
 		local prevSrc = mgr:SetHitSrc(self.Entity, r.id or "", false)
 		mgr:ApplySplashDamage(e, dmg, r.hitCrit[h] == true, ((h - 1) % 4) * self.HitNumGap)
 		mgr:ClearHitSrc(prevSrc)
+		self._T.statusSkill = r.id or ""
 		self:ApplyEffects(r.p or {}, e, h == #r.hitDmg)
+		self:ApplySkillStatus(r, e)
+		self._T.statusSkill = ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplySkillStatus(table r, Entity e)
+		-- 상태이상 엔진: 이 시전(r)의 스킬 표 Status를 대상 e에 한 번만 굴린다. 위력 배율 = 스킬 칸 배율 × (1 + 별 위력%).
+		local id = r.id or ""
+		if id == "" or r.statusOff then return end
+		if r.statusKey == nil then r.statusKey = tostring(r) end
+		local mul = self:LvMul(id) * (1 + self:Star(id, "StarPower") / 100)
+		_StatusLogic:ApplySkill(self.Entity, id, e, 0, mul, r.statusKey)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2399,10 +2390,19 @@ script JobCombat extends Component
 		-- 쉐도우 파트너 돌파 6 '독 그림자': 분신 스킬 복사 1타에 맞은 적 맹독 1
 		local partnerVenom = r.isPartner and h == 1 and self:Flag("N04", "partnerVenom")
 		if partnerVenom then self:BrkLog("N04_B6", "partner venom skill " .. tostring(r.id) .. " n=" .. tostring(#list)) end
+		self._T.statusSkill = r.id or ""
 		for _, e in ipairs(list) do
 			self:ApplyEffects(p, e, last)
+			-- 상태이상: 스킬 표 Status를 적중한 대상마다 시전 1회에 1번 (다단 히트는 r 기준으로 한 번)
+			self:ApplySkillStatus(r, e)
 			if r.isPartner then self:MarkHit(e, true) end
 			if partnerVenom then self:AddVenom(e, 1, 0) end
+			-- 블리딩 톡신(N11) 지속 중: 직접 공격(기본 공격 포함, 분신·추가타 제외)의 첫 타에 맞은 적마다 맹독 1.
+			-- 2026-12-16 통합 테스트 S6: 예전엔 시전 끝(ApplyCast)에서 시전 대상 1명에만 걸었는데, 그 경로가 기본 공격에서 돌지 않아 한 번도 걸리지 않았다.
+			if h == 1 and not r.isPartner and not r.extra and (r.id or "") ~= "N11" and self:On("N11") then
+				self:AddVenom(e, 1, 0)
+				self:BrkLog("N11", "toxin venom " .. tostring(r.id) .. " -> " .. e.Name)
+			end
 			if (p.life or 0) > 0 then mgr:HealActor(self.Entity, math.min(dmg * p.life / 100, mgr:ActorMaxHp(self.Entity) * (p.lifeCap or 3) / 100)) end
 			if (p.healHit or 0) > 0 then mgr:HealActor(self.Entity, mgr:ActorMaxHp(self.Entity) * p.healHit / 100) end
 			if p.lingerVenom and h > (p.hits or 1) then self:AddVenom(e, 1, 0) end
@@ -2421,7 +2421,7 @@ script JobCombat extends Component
 			local tm = isvalid(target) and target:GetComponent("script.TowerMonster") or nil
 			local o = self:StatusOwner()
 			if tm ~= nil and tm.IsDead and o ~= nil then
-				for _, e in ipairs(mgr:SplashTargets(2)) do o:ApplyDebuff("Burn", e) end
+				for _, e in ipairs(mgr:SplashTargets(2)) do _StatusLogic:Apply(self.Entity, "DotBurn", 5, e, { skill = r.id or "" }) end
 			end
 		end
 	end
@@ -2595,7 +2595,7 @@ script JobCombat extends Component
 			if (p.leapSlow or 0) > 0 then
 				for _, e in ipairs(self:AllMonsters()) do
 					local tm = e:GetComponent("script.TowerMonster")
-					if tm ~= nil then tm:SetSlow(self.SlowPct, p.leapSlow) end
+					if tm ~= nil then _StatusLogic:Apply(self.Entity, "DebSlow", _StatusLogic:LegacySlowLv(self.SlowPct), e, { sec = p.leapSlow }) end
 				end
 			end
 		end
@@ -2635,7 +2635,7 @@ script JobCombat extends Component
 		for _, e in ipairs(list) do
 			local tm = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
 			if tm ~= nil and not tm.IsDead then
-				tm:SetAtkDown(15, 8)
+				_StatusLogic:Apply(self.Entity, "DebWeak", 3, e, { sec = 8, skill = r.id or "" })
 				mgr:AddVuln(e, "showdown", 10, 8)
 			end
 		end
@@ -3037,13 +3037,7 @@ script JobCombat extends Component
 		if self._T.toxinWas and not self:On("N11") then
 			if self:Flag("N11", "venomBurst") then
 				self:BrkLog("N11_B5", "venom burst at toxin end")
-				for _, st in pairs(self._T.mon or {}) do
-					if (st.venom or 0) > 0 and isvalid(st.ent) then
-						local remain = math.max(0, (st.venomTill or 0) - self:Now())
-						local s = self:Strike("", self.VenomPct * st.venom * remain, 0)
-						self:DealTo(st.ent, s.dmg, false, "", 1, 0.3)
-					end
-				end
+				for _, e in ipairs(self:AllMonsters()) do _StatusLogic:Detonate(e, "DotPoison") end
 			end
 		end
 		self._T.toxinWas = self:On("N11")
@@ -3068,7 +3062,6 @@ script JobCombat extends Component
 		self:AddMana(self:RegenRate() * delta)
 		self:TickAuto(mgr)
 		self:TickSummons(mgr, delta)
-		self:TickVenom(mgr, delta)
 		self:TickBuffs(mgr, delta)
 		self:TickDice(mgr)
 		if self.JobId == "Bowmaster" then
@@ -3609,7 +3602,7 @@ script JobCombat extends Component
 				intro = "53dc8cde6cea40368b101db027255882", loop = "6ca9001e123446bdaf9ea022ced6bf8b", outro = "2878509d38ca4ac0a729e81e6b009197", pullFx = "a348dfb74409448994bce01e6db63f2d" })
 			local mon = mgr:HeroMonster()
 			local tm = isvalid(mon) and mon:GetComponent("script.TowerMonster") or nil
-			if tm ~= nil then tm:SetAtkDown(20, 8) end
+			if tm ~= nil then _StatusLogic:Apply(self.Entity, "DebWeak", 5, mon, { sec = 8, skill = "A11" }) end
 			self:BrkLog("A11_B2", "illusion start")
 		end
 		-- 돌파 6 '환영 해방': 환영을 모두 터뜨려 1개당 250%

@@ -146,7 +146,62 @@ script PlayerPet extends Component
 		else
 			log_warning("[VRF] pet PetGachaTable missing")
 		end
+		self:PetSkillLoadTable()
 		log("[VRF] pet tables pets=" .. tostring(#self._T.pets) .. " gachaLv=" .. tostring(self._T.maxGachaLv) .. " cfgTicket1=" .. tostring(self._T.cfg["TicketPrice1"]))
+	end
+
+	-- ───────────────────────── 펫 스킬 (2026-12-16, Docs/Plans/20261216-Pet-Skills.md) ─────────────────────────
+
+	method void PetSkillLoadTable()
+		-- PetSkillTable을 펫 id별 { active = 행, passive = 행 }으로 캐시한다. 행 = { id, petId, kind, name, trigger, cd, v1, v10, dur, param, icon, castFx, castPos, hitFx, hitFx2, sfxUse, sfxHit, banner, tip }.
+		self._T.petSkills = {}
+		local st = _DataService:GetTable("PetSkillTable")
+		if st == nil then
+			log_warning("[VRF] pet PetSkillTable missing")
+			return
+		end
+		local function cell(i, k)
+			local v = st:GetCell(i, k)
+			if v == nil or v == "-" then return "" end
+			return v
+		end
+		local n = 0
+		for i = 1, st:GetRowCount() do
+			local id = cell(i, "Id")
+			local petId = cell(i, "PetId")
+			if id ~= "" and petId ~= "" then
+				local r = {
+					id = id, petId = petId, kind = cell(i, "Kind"), name = cell(i, "Name"), trigger = cell(i, "Trigger"),
+					cd = tonumber(cell(i, "Cd")) or 0, v1 = tonumber(cell(i, "V1")) or 0, v10 = tonumber(cell(i, "V10")) or 0,
+					dur = tonumber(cell(i, "Dur")) or 0, param = tonumber(cell(i, "Param")) or 0,
+					icon = cell(i, "IconRUID"), castFx = cell(i, "CastFxRUID"), castPos = cell(i, "CastFxPos"),
+					hitFx = cell(i, "HitFxRUID"), hitFx2 = cell(i, "HitFx2RUID"), sfxUse = cell(i, "SfxUseRUID"), sfxHit = cell(i, "SfxHitRUID"),
+					banner = math.floor(tonumber(cell(i, "Banner")) or 0), tip = cell(i, "Tip"),
+				}
+				local slot = self._T.petSkills[petId]
+				if slot == nil then
+					slot = {}
+					self._T.petSkills[petId] = slot
+				end
+				if r.kind == "Passive" then slot.passive = r else slot.active = r end
+				n = n + 1
+			end
+		end
+		log("[VRF] pet skill table rows=" .. tostring(n))
+	end
+
+	method any PetSkillsOf(string petId)
+		-- 그 펫의 스킬 { active, passive } (없으면 nil).
+		self:EnsureTables()
+		if self._T.petSkills == nil then self:PetSkillLoadTable() end
+		return self._T.petSkills[petId or ""]
+	end
+
+	method number PetSkillValue(string petId, table row, integer level)
+		-- 스킬 수치 (액티브 = V1→V10 보간, 패시브 = 기존 특수 효과 값).
+		if row == nil then return 0 end
+		if row.kind == "Passive" then return self:PetEffect(petId, level) end
+		return self:LevelValue(row.v1, row.v10, level)
 	end
 
 	method void EnsureTables()
@@ -746,7 +801,7 @@ script PlayerPet extends Component
 	@ExecSpace("ServerOnly")
 	method table PetRunData()
 		-- 판 시작 시 반영할 펫 값. { atkPct = 보유 펫 공격력% 합, effects = { { slot, id, key, value } ... }(장착 칸 순서), eff = { [효과 키] = 합 }, pets = { { slot, id, stand, move } ... } }.
-		local data = { atkPct = 0, effects = {}, eff = {}, pets = {} }
+		local data = { atkPct = 0, effects = {}, eff = {}, pets = {}, skills = {} }
 		if not self.PetLoaded then return data end
 		data.atkPct = self:OwnedAtkSum(self._T.owned)
 		local slots = self:SlotsForTotal(self:TotalLevelOf(self._T.owned))
@@ -759,8 +814,18 @@ script PlayerPet extends Component
 				table.insert(data.effects, { slot = i, id = id, key = p.effKey, value = v })
 				data.eff[p.effKey] = (data.eff[p.effKey] or 0) + v
 				table.insert(data.pets, { slot = i, id = id, stand = p.stand, move = p.move })
+				-- 펫 스킬: 장착 칸 순서, 액티브만 (패시브는 기존 특수 효과 경로)
+				local sk = self:PetSkillsOf(id)
+				local a = sk ~= nil and sk.active or nil
+				if a ~= nil then
+					table.insert(data.skills, { slot = i, id = id, skillId = a.id, name = a.name, trigger = a.trigger, cd = a.cd,
+						value = self:LevelValue(a.v1, a.v10, lv), v10 = a.v10, dur = a.dur, param = a.param, icon = a.icon, castFx = a.castFx, castPos = a.castPos,
+						hitFx = a.hitFx, hitFx2 = a.hitFx2, sfxUse = a.sfxUse, sfxHit = a.sfxHit, banner = a.banner })
+				end
 			end
 		end
+		data.cfg = { firstCd = self:Cfg("PetSkillFirstCd", 3), bossCd = self:Cfg("PetSkillBossCd", 1), gap = self:Cfg("PetSkillGap", 1.2),
+			healRatio = self:Cfg("PetHealHpRatio", 0.4), execPct = self:Cfg("PetExecuteHpPct", 20), iconRise = self:Cfg("PetIconRise", 0.3), iconTime = self:Cfg("PetIconTime", 0.9) }
 		return data
 	end
 

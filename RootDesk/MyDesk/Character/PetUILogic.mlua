@@ -49,6 +49,17 @@ script PetUILogic extends Logic
 		self:Bind("Result/Box/Ok", function() self:CloseResult() end)
 		local rates = self:Find("GachaBg/Rates")
 		if isvalid(rates) then _TooltipLogic:Register(rates, function() self:ShowRateTip() end) end
+		-- 펫 스킬 칸 (2026-12-16): 누르면 툴팁
+		self._T.skillHandlers = {}
+		for _, nm in ipairs({ "SkillA", "SkillB" }) do
+			local key = nm
+			local e = self:Find("DetailBg/" .. key)
+			if isvalid(e) then
+				local show = function() self:ShowPetSkillTip(key) end
+				table.insert(self._T.skillHandlers, { entity = e, h = e:ConnectEvent(UITouchDownEvent, show) })
+				_TooltipLogic:Register(e, show)
+			end
+		end
 		log("[VRF] PetUILogic begin")
 	end
 
@@ -59,6 +70,10 @@ script PetUILogic extends Logic
 			if isvalid(r.entity) then r.entity:DisconnectEvent(ButtonClickEvent, r.h) end
 		end
 		self.handlers = {}
+		for _, r in ipairs(self._T.skillHandlers or {}) do
+			if isvalid(r.entity) then r.entity:DisconnectEvent(UITouchDownEvent, r.h) end
+		end
+		self._T.skillHandlers = {}
 	end
 
 	@ExecSpace("ClientOnly")
@@ -560,6 +575,73 @@ script PetUILogic extends Logic
 		_TooltipLogic:ShowText(target, "뽑기 레벨별 등급 확률", table.concat(lines, "\n"))
 	end
 
+	-- ───────────────────────── 펫 스킬 칸 (2026-12-16, Docs/Plans/20261216-Pet-Skills.md 4-7절) ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void PetSkillSlots(Component pet, table p, any lv)
+		-- 상세 스킬 칸: 유니크 = SkillB(액티브)만, 레전더리 = SkillA(고유 패시브)+SkillB(액티브), 그 밖은 숨김. 미보유는 흐린 아이콘.
+		local pp = pet
+		local sk = pp:PetSkillsOf(p.id)
+		local has = lv ~= nil
+		local level = has and lv or 1
+		self._T.skillTip = { pet = pet, p = p, lv = level, has = has, sk = sk }
+		local rows = { SkillA = sk ~= nil and sk.passive or nil, SkillB = sk ~= nil and sk.active or nil }
+		for _, nm in ipairs({ "SkillA", "SkillB" }) do
+			local row = rows[nm]
+			local e = self:Find("DetailBg/" .. nm)
+			if isvalid(e) then
+				if row == nil then
+					if e.Enable then e:SetEnable(false) end
+				else
+					if not e.Enable then e:SetEnable(true) end
+					local icon = self:Find("DetailBg/" .. nm .. "/Icon")
+					if isvalid(icon) and row.icon ~= "" then
+						_IconLogic:Set(icon, row.icon)
+						icon.SpriteGUIRendererComponent.Color = has and Color(1, 1, 1, 1) or self.LockedIconTint
+					end
+					self:SetRing("DetailBg/" .. nm .. "/Ring", p.grade)
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PetSkillLine(string tip, string v, string cd)
+		-- 툴팁 문구의 {v}·{cd} 자리표 바꾸기 (string.gsub 금지).
+		local out = tip or ""
+		for _, pair in ipairs({ { "{v}", v }, { "{cd}", cd } }) do
+			local a, b = string.find(out, pair[1], 1, true)
+			while a ~= nil do
+				out = string.sub(out, 1, a - 1) .. pair[2] .. string.sub(out, b + 1)
+				a, b = string.find(out, pair[1], 1, true)
+			end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPetSkillTip(string slotName)
+		-- 스킬 칸 툴팁: 제목 "펫 이름 · 스킬 이름", 본문 = 현재 값 한 줄 (+ 보스 등장 즉시) (+ Lv.10 값).
+		local st = self._T.skillTip
+		if st == nil or st.sk == nil then return end
+		local row = slotName == "SkillA" and st.sk.passive or st.sk.active
+		local e = self:Find("DetailBg/" .. slotName)
+		if row == nil or not isvalid(e) then return end
+		local pp = st.pet
+		local floorIt = row.kind == "Passive" and (st.p.effKey == "BreakChoice" or st.p.effKey == "StartBreak")
+		local v = self:Num(pp:PetSkillValue(st.p.id, row, st.lv), floorIt)
+		local v10 = self:Num(pp:PetSkillValue(st.p.id, row, 10), floorIt)
+		local lines = { self:PetSkillLine(row.tip, v, self:Num(row.cd, false)) }
+		if row.trigger == "Cd" then table.insert(lines, "보스 등장 시 바로 발동") end
+		if st.lv < 10 and v10 ~= v then
+			local unit = ""
+			if string.find(row.tip, "{v}%", 1, true) ~= nil then unit = "%" elseif string.find(row.tip, "{v}초", 1, true) ~= nil then unit = "초" elseif string.find(row.tip, "{v}배", 1, true) ~= nil then unit = "배" elseif string.find(row.tip, "{v}장", 1, true) ~= nil then unit = "장" end
+			table.insert(lines, "Lv.10: " .. v10 .. unit)
+		end
+		_UISoundLogic:PlayClick()
+		_TooltipLogic:ShowText(e, st.p.name .. " · " .. row.name, table.concat(lines, "\n"))
+	end
+
 	@ExecSpace("ClientOnly")
 	method void Refresh(Component pet)
 		-- 목록·상세·장착 칸·뽑기 영역 다시 그리기.
@@ -620,6 +702,7 @@ script PetUILogic extends Logic
 				self:SetText("DetailBg/OwnEff", "보유 효과  공격력 +" .. self:Num(self:AtkOf(p, 1), false) .. "% (획득 시)")
 				self:SetText("DetailBg/Spec", self:EffText(p, 1) .. "   (Lv.10: " .. self:EffText(p, 10) .. ")")
 			end
+			self:PetSkillSlots(pet, p, lv)
 			local eqSlot = equipped[p.id]
 			local btn = self:Find("DetailBg/Equip")
 			if not has then

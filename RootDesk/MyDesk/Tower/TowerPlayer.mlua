@@ -629,6 +629,14 @@ script TowerPlayer extends AttackComponent
 		self.CurrentCritDmg = p.critDmg
 		local pos = p.target.TransformComponent.WorldPosition
 		if not p.skillOnly then self:AttackFast(BoxShape(Vector2(pos.x, pos.y + 0.4), Vector2(1.2, 1.2), 0), "tower.player", nil) end
+		-- 블리딩 톡신(N11) 지속 중: 나이트로드의 기본 공격(표창)이 맞으면 맹독 1 (2026-12-16 통합 테스트 S6: 기본 공격 경로에선 한 번도 걸리지 않았다)
+		if not p.skillOnly and isvalid(p.target) then
+			local jc = self.Entity:GetComponent("script.JobCombat")
+			if jc ~= nil and jc.Active and jc.JobId == "NightLord" and jc:On("N11") then
+				jc:AddVenom(p.target, 1, 0)
+				jc:BrkLog("N11", "toxin venom basic -> " .. p.target.Name)
+			end
+		end
 		if p.procs ~= nil and #p.procs > 0 then
 			local map = self.Entity.CurrentMap
 			local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
@@ -643,6 +651,19 @@ script TowerPlayer extends AttackComponent
 		self:FaceRight()
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:FaceRight() end end, 0.3)
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:FaceRight() end end, 1.0)
+	end
+
+	method void OnEndPlay()
+		-- 끝날 때 남은 화면 흔들림 측정 타이머(반복)를 지운다 (LEA-3051 누수 방지, 2026-12-16 3차).
+		local tids = self._T.shakeTids
+		if tids == nil then return end
+		local n = 0
+		for tid, _ in pairs(tids) do
+			_TimerService:ClearTimer(tid)
+			n = n + 1
+		end
+		self._T.shakeTids = nil
+		if n > 0 then log("[VRF] shake timers cleared n=" .. tostring(n)) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -786,6 +807,16 @@ script TowerPlayer extends AttackComponent
 		-- 연타 피해 숫자: 같은 스킬의 타격 순서마다 위로 yOff만큼 띄워 겹치지 않게 한다.
 		if not isvalid(target) then return end
 		_DamageSkinService:Play(target, self.HitSkinRUID, 0, { amount }, DamageSkinTweenType.Default, crit, Vector2(0, 0.8 + yOff), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+	end
+
+	@ExecSpace("Client")
+	method void ShowDotDamageAt(Entity target, integer amount, string skinRuid, number yOff)
+		-- 상태이상 지속 피해 숫자 (StatusLogic, 2026-12-16): 종류별 데미지 스킨(StatusTable.SkinRUID), 비어 있으면 기본 타격 스킨.
+		if not isvalid(target) then return end
+		local skin = skinRuid
+		if skin == nil or skin == "" then skin = self.HitSkinRUID end
+		-- 직접 타격과 구분: 조금 작게(0.75배)
+		_DamageSkinService:Play(target, skin, 0, { amount }, DamageSkinTweenType.Default, false, Vector2(0, 0.8 + yOff), Vector2(0.75, 0.75), 1.0, 1.0, LitMode.Default)
 	end
 
 	@ExecSpace("Client")
@@ -943,6 +974,8 @@ script TowerPlayer extends AttackComponent
 				local c0 = _UILogic:ScreenToWorldPosition(Vector2(sw / 2, sh / 2))
 				local st = { maxD = 0, n = 0 }
 				local tid = 0
+				-- 2026-12-16 3차: 흔들림 도중 플레이를 멈추면 이 반복 타이머가 남아 LEA-3051(타이머 누수) 경고가 났다 → 번호를 모아 두고 OnEndPlay에서 지운다
+				if self._T.shakeTids == nil then self._T.shakeTids = {} end
 				tid = _TimerService:SetTimerRepeat(function()
 					local c = _UILogic:ScreenToWorldPosition(Vector2(sw / 2, sh / 2))
 					local d = math.sqrt((c.x - c0.x) ^ 2 + (c.y - c0.y) ^ 2)
@@ -950,9 +983,11 @@ script TowerPlayer extends AttackComponent
 					st.n = st.n + 1
 					if st.n * 0.02 >= math.max(0.1, ev.dur) + 0.1 then
 						_TimerService:ClearTimer(tid)
+						if self._T.shakeTids ~= nil then self._T.shakeTids[tid] = nil end
 						log("[VRF] shake measured maxMove=" .. string.format("%.3f", st.maxD) .. " samples=" .. tostring(st.n))
 					end
 				end, 0.02)
+				self._T.shakeTids[tid] = true
 			end
 			log("[VRF] shake scale=" .. string.format("%.3f", ev.scale) .. " dur=" .. string.format("%.2f", math.max(0.1, ev.dur)) .. " cam=" .. tostring(isvalid(cam)))
 		elseif ev.kind == "screen" then

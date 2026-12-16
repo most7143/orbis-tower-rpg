@@ -5,6 +5,8 @@ script HeroCombat extends Component
 	-- TowerRunManager가 히어로 판일 때 이 로직을 부른다 (판정은 서버, HUD용 수치만 동기화).
 	-- 2인 편성: 전투 캐릭터(플레이어·동료)마다 이 컴포넌트가 하나씩 붙어 자기 마나·콤보·쿨타임·스킬 상태를 따로 가진다.
 	-- 콤보 최대치: 기본 ComboBaseMax(5), 코마 돌파 3 '어드밴스드 콤보'를 얻으면 ComboMax(10). 5를 넘는 콤보는 어드밴스드 그림으로 바뀐다.
+	-- 한 방 처치로 상태이상을 못 걸었을 때 다음 맨 앞 몬스터에게 넘겨 걸기까지 기다리는 초 (새 대상 고르기 RetargetFocus 0.2초 뒤)
+	property number StatusCarryDelay = 0.25
 	property string JobId = "Hero"
 	property integer ComboMax = 10
 	property integer ComboBaseMax = 5
@@ -1822,8 +1824,7 @@ script HeroCombat extends Component
 				r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1)
 			end
 			self:AddHits(r, p.hits, p.pct, bonus, false)
-			-- 기본: 화상 (인사이징 전용 IncisingBurn)
-			r.debuff = "IncisingBurn"
+			-- 기본: 화상 — 상태이상 엔진 DotBurn (JobSkillTable H06 Status, ApplyStrikes 끝 ApplySkillStatus)
 			-- 돌파 2 '흉터': 자상 3중첩
 			if self:Has(id, 2) then
 				r.bleedAdd = self.IncisingBleedAdd
@@ -2462,6 +2463,19 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PetCdCut(number sec)
+		-- 펫 스킬 '별의 시간'(2026-12-16): 모든 스킬 남은 재사용 대기 sec초 감소 (궁극기는 게이지라 영향 없음).
+		for id, t in pairs(self._T.cd or {}) do self._T.cd[id] = math.max(0, t - sec) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetUltFill(number pct)
+		-- 펫 스킬 '무지개 질주'(2026-12-16): 궁극기 게이지를 최대치의 pct%만큼 바로 채운다 (AddUlt 충전 배율을 거치지 않음).
+		if self._T.ultId == nil or pct <= 0 then return end
+		self.UltGauge = math.min(self.UltMax, self.UltGauge + self.UltMax * pct / 100)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void AccResetLongestCd()
 		-- 마이스터 3세트 '재정비': 남은 재사용 대기가 가장 긴 스킬 하나를 0으로.
 		local best, bestT = nil, 0
@@ -2571,10 +2585,53 @@ script HeroCombat extends Component
 			end
 			self:ApplyStatusTo(r, list)
 		end
+		-- 상태이상 엔진(2026-12-16): 스킬 표 Status를 첫 타에 맞은 몬스터마다 시전 1회 1번
+		if n > 0 then
+			local sl = {}
+			if self:Alive(target) then table.insert(sl, target) end
+			-- 범위로 맞은 몬스터도 살아 있는 것만 (첫 타에 같이 쓰러진 몬스터만 있으면 아래 넘김 규칙으로)
+			for _, e in ipairs(r.splashHit or {}) do
+				local tm = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+				if e ~= target and tm ~= nil and not tm.IsDead then table.insert(sl, e) end
+			end
+			for _, e in ipairs(sl) do self:ApplySkillStatus(r.id or "", e, tostring(r)) end
+			-- A1(2026-12-16 통합 테스트): 첫 타에 맞은 몬스터가 모두 쓰러졌으면(한 방 처치) 다음 맨 앞 몬스터에게 넘겨 건다.
+			-- 비숍·바이퍼·나이트로드·보우마스터는 맞는 순간 걸려 처치와 상관없이 부여가 생기므로, 히어로만 강할수록 상태이상을 못 보는 차이를 없앤다.
+			if #sl == 0 and #_StatusLogic:SkillStatus(r.id or "") > 0 then
+				local sid = r.id or ""
+				local key = tostring(r)
+				-- 남은 타격이 이미 넘어간 맨 앞 몬스터(ApplyHit 넘김 규칙)가 있으면 바로, 아직 없으면 잠시 뒤 다시 본다.
+				local now = mgr:HeroMonster()
+				if now ~= target and self:Alive(now) then
+					self:ApplySkillStatus(sid, now, key)
+					log("[VRF] hero status carry " .. sid .. " to=" .. now.Name .. " at=0")
+				else
+					_TimerService:SetTimerOnce(function()
+						local m = mgr:HeroMonster()
+						if m ~= target and self:Alive(m) then
+							self:ApplySkillStatus(sid, m, key)
+							log("[VRF] hero status carry " .. sid .. " to=" .. m.Name .. " at=" .. tostring(self.StatusCarryDelay))
+						else
+							log("[VRF] hero status carry miss " .. sid .. " (다음 몬스터 없음)")
+						end
+					end, self.StatusCarryDelay)
+				end
+			end
+		end
 		if r.rageBurst and n > 0 then
 			local info = r
 			_TimerService:SetTimerOnce(function() self:RageBurst(info, target) end, n * (r.gap or 0.06) + 0.1)
 		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplySkillStatus(string id, Entity e, string castKey)
+		-- 상태이상 엔진: 스킬 id의 표 Status를 e에. 위력 = 칸 배율 × (1 + 별 위력%). 인사이징 돌파 4는 화상 레벨 +2(옛 '업화' 위력·시간 대신).
+		if id == "" or not isvalid(e) then return end
+		local lvAdd = 0
+		if id == "H06" and self:Has("H06", 4) then lvAdd = 2 end
+		local mul = self:LvMul(id) * (1 + self:Star(id, "StarPower") / 100)
+		_StatusLogic:ApplySkill(self.Entity, id, e, lvAdd, mul, castKey)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -3040,6 +3097,11 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void ApplyDebuff(string id, Entity target)
 		-- 지금 몬스터에 디버프를 건다 (다시 걸면 시간 갱신). 몬스터 머리 위 그림 반복. 지속 피해는 1초 뒤 첫 틱.
+		if id == "Burn" or id == "IncisingBurn" then
+			-- 화상은 상태이상 엔진으로 (옛 DebuffTable 화상 폐지)
+			if id == "IncisingBurn" then self:ApplySkillStatus("H06", target, "") else _StatusLogic:Apply(self.Entity, "DotBurn", 5, target, nil) end
+			return
+		end
 		if self:MS() ~= self then
 			self:MS():ApplyDebuff(id, target)
 			return
@@ -3103,12 +3165,6 @@ script HeroCombat extends Component
 		local mgr = self._T.mgr
 		local pct = def.value
 		local extra = 0
-		if id == "IncisingBurn" then
-			local up = self:Star("H06", "StarPower")
-			if self:Has("H06", 4) then up = up + self.IncisingBurnUpPct end
-			pct = pct * self:LvMul("H06") * (1 + up / 100)
-			-- (2026-12-09 2차: 돌파 5 옛 '업화' 현재 체력 % 추가 피해 폐지 — '흉터 파열'로 바뀜)
-		end
 		return math.max(1, math.floor((mgr:ActorAtk(self.Entity) * pct / 100 + extra) * (1 + self:AllDmgPct() / 100) * (1 + defDown / 100) + 0.5))
 	end
 
@@ -3190,6 +3246,10 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void ApplyDebuffTo(string id, Entity e)
 		-- 디버프: 맨 앞 몬스터면 기존 디버프, 줄 선 몬스터면 그 몬스터 상태에 (지속 피해는 1초 뒤 첫 틱).
+		if id == "Burn" or id == "IncisingBurn" then
+			self:ApplyDebuff(id, e)
+			return
+		end
 		if self:MS() ~= self then
 			self:MS():ApplyDebuffTo(id, e)
 			return
@@ -3889,7 +3949,7 @@ script HeroCombat extends Component
 		-- 소환검(작은 검 포함, 첫 검만) 적중 뒤: 스카링 소드 '검의 함성' 인사이징 화상, 파이널 어택 '검의 추격' 추가타 판정.
 		-- 스카링 소드 돌파 6 '검의 함성': 지속 중 소환검 적중이 인사이징 화상을 건다 (확률 굴림 없이, 갱신)
 		if self:On("H22v2") and self:Has("H22", 6) and self:Alive(target) then
-			self:ApplyDebuffTo("IncisingBurn", target)
+			self:ApplySkillStatus("H06", target, "")
 			self:LogH22B6("burn", "burn")
 		end
 		-- 파이널 어택 돌파 3 '검의 추격': 소환검 공격 뒤에도 추가타 판정 (확률 절반)

@@ -1,0 +1,947 @@
+@Logic
+script StatusLogic extends Logic
+	-- 상태이상 엔진 (2026-12-16, Docs/Plans/20261216-Status-Talent-V3.md A절).
+	-- 스킬이 상태이상을 "레벨"로 건다. 최종 레벨 = 스킬 레벨 + 종류 보너스(BurnLv 등) + 갈래 보너스(DotLv/HexLv), 상한 StatusLvCap.
+	-- 지속 피해(Dot): 화상(가장 센 것 하나)·독(중첩마다 따로 도는 시간)·출혈(가장 센 것 하나, 움직이면 2배·공격하면 1틱 더).
+	-- 디버프(Hex): 둔화·약화·취약·기절. 보스·정예는 효과 절반(HexBoss면 그대로 + 레벨 +1).
+	-- 상태는 몬스터 쪽(TowerMonster._T.st)에 둔다 → 몬스터가 사라지면 같이 사라진다. 서버 전용.
+	-- 피해는 TowerRunManager:ApplySplashDamage(맨 앞이면 FinalDouble → ApplyRolledDamage, 줄 선 몬스터면 자기 체력) 한 길로 넣는다.
+	-- TowerRunManager 쪽 연결(Tick·OnMonsterAttack·OnMonsterDeath·DmgBonusPct 등)은 2단계(구현 기록 참고).
+
+	property string TableName = "StatusTable"
+	property string ConfigTableName = "RunConfig"
+	property string SkillTableName = "JobSkillTable"
+	-- RunConfig 키와 같은 기본값 (표에 있으면 표 값)
+	property integer LvCap = 10
+	property number BleedMoveMul = 2
+	-- 아이콘 줄 위 끝 = 피해 숫자 시작 높이(NumStartY)에서 이만큼 아래 (2026-12-16 3차: 숫자가 위로 올라가며 아이콘을 덮지 않게)
+	property number IconY = 0.04
+	-- 피해 숫자 시작 높이: 몬스터 발(위치)에서 월드 단위로 위 — TowerPlayer.ShowProc*/ShowDot* 의 DamageSkin 오프셋 0.8 과 같은 값 (숫자 아래 끝 ≈ 0.85, Maker 실측)
+	property number NumStartY = 0.8
+	property number IconW = 0.34
+	-- 보스(큰 몸·이펙트 많음)는 아이콘·숫자를 이 배율만큼 더 크게 (A3, 2026-12-16 통합 테스트)
+	property number IconBossMul = 1.4
+	-- 숫자 크기·폭(NumScale·NumW)을 맞춘 기준 아이콘 폭: 아이콘이 커지면 숫자도 같은 비율로 커진다
+	property number NumBaseW = 0.22
+	property integer IconMax = 4
+	-- 스킬 아이콘을 배율 1로 붙였을 때의 월드 폭 (Maker 실측 2026-12-16: 약 0.3). 배율 = IconW / IconSrcW
+	property number IconSrcW = 0.3
+	property number IconGap = 0.03
+	-- 숫자 그림 0~9: 원본 UI/Basic.img/ItemNo 2배 (output/ui/battle_hud_orig/manifest.json itemno_0~9), 배율·한 자리 폭
+	property string NumRUIDs = "19a704ea30ee47108fafad2157f0fa77|b461091b6e964f59b68b9c1fc736dbb4|b21592a29aed4da5a28bf573216643cf|2c2c6a16daa44e2b8602c59b15b3781b|e313699f6cab4084b7e2e45d40824d8f|5c821c1397ba4f0c989a26e872d8784b|1f2cbfe1807a4804885f041fe843f472|7f7e339464b04ed494d32a976c8ef5bc|41324a4a0fa94c4eb6716c84113b39ca|d81af2e2f8b54f359094651e788b1dc4"
+	property number NumScale = 0.62
+	property number NumW = 0.075
+	-- 숫자 오른쪽 끝·높이 (아이콘 가운데 기준, 아이콘 폭 비율)
+	property number NumDX = 0.55
+	property number NumDY = -0.3
+	-- 머리 위 순서 (기절은 기존 별 표시라 여기 없음)
+	property string IconOrder = "DotBurn,DotPoison,DotBleed,DebSlow,DebWeak,DebVuln"
+	-- 2단계 연결 전 시험용: true면 이 Logic의 OnUpdate가 스스로 틱을 돈다 (연결 뒤에는 TowerRunManager.TickSkills가 Tick 호출, false 유지)
+	property boolean AutoTick = false
+
+	@ExecSpace("ServerOnly")
+	method void OnBeginPlay()
+		-- 표 캐시와 부팅 로그.
+		self:LoadTable()
+		local n = 0
+		for _, _ in pairs(self._T.defs or {}) do n = n + 1 end
+		local sk = 0
+		for _, _ in pairs(self._T.skillStatus or {}) do sk = sk + 1 end
+		log("[VRF] StatusLogic begin defs=" .. tostring(n) .. " skills=" .. tostring(sk) .. " cap=" .. tostring(self.LvCap) .. " autoTick=" .. tostring(self.AutoTick))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 시험용 자체 틱 (AutoTick). 평소에는 TowerRunManager가 Tick을 부른다.
+		if self.AutoTick then self:Tick(delta) end
+	end
+
+	-- ───────────── 표 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method void LoadTable()
+		-- StatusTable(종류별 수치)·RunConfig(Status* 키)·JobSkillTable.Status(스킬별 부여) 캐시.
+		local defs = {}
+		local ds = _DataService:GetTable(self.TableName)
+		if ds == nil then
+			log_warning("[VRF] status table missing " .. self.TableName)
+		else
+			for r = 1, ds:GetRowCount() do
+				local id = ds:GetCell(r, "Id") or ""
+				if id ~= "" then
+					defs[id] = {
+						id = id,
+						group = ds:GetCell(r, "Group") or "Dot",
+						name = ds:GetCell(r, "Name") or id,
+						base = tonumber(ds:GetCell(r, "BasePct")) or 0,
+						perLv = tonumber(ds:GetCell(r, "PerLvPct")) or 0,
+						dur = tonumber(ds:GetCell(r, "Duration")) or 0,
+						maxStack = math.floor(tonumber(ds:GetCell(r, "MaxStack")) or 1),
+						stack = ds:GetCell(r, "Stack") or "Strongest",
+						bossMul = tonumber(ds:GetCell(r, "BossMul")) or 1,
+						icon = ds:GetCell(r, "IconRUID") or "",
+						skin = ds:GetCell(r, "SkinRUID") or "",
+						color = ds:GetCell(r, "Color") or "",
+					}
+				end
+			end
+		end
+		self._T.defs = defs
+		local cfg = _DataService:GetTable(self.ConfigTableName)
+		if cfg ~= nil then
+			for r = 1, cfg:GetRowCount() do
+				local k = cfg:GetCell(r, "Key")
+				local v = tonumber(cfg:GetCell(r, "Value"))
+				if v ~= nil then
+					if k == "StatusLvCap" then self.LvCap = math.floor(v) end
+					if k == "StatusBleedMoveMul" then self.BleedMoveMul = v end
+					if k == "StatusIconY" then self.IconY = v end
+					if k == "StatusIconW" then self.IconW = v end
+					if k == "StatusIconBossMul" then self.IconBossMul = v end
+					if k == "StatusIconMax" then self.IconMax = math.floor(v) end
+				end
+			end
+		end
+		local skills = {}
+		local js = _DataService:GetTable(self.SkillTableName)
+		if js ~= nil then
+			for r = 1, js:GetRowCount() do
+				local sid = js:GetCell(r, "SkillId") or ""
+				local list = self:ParseStatus(js:GetCell(r, "Status") or "")
+				if sid ~= "" and #list > 0 then skills[sid] = list end
+			end
+		end
+		self._T.skillStatus = skills
+	end
+
+	@ExecSpace("ServerOnly")
+	method table ParseStatus(string s)
+		-- "DotBurn:2:100|DebSlow:1:50" → { {id, lv, chance}, ... }. 잘못된 칸은 건너뛴다.
+		local list = {}
+		for part in string.gmatch(s or "", "[^|]+") do
+			local f = {}
+			for x in string.gmatch(part, "[^:]+") do table.insert(f, x) end
+			local id = (string.gsub(f[1] or "", "%s", ""))
+			local lv = tonumber(f[2])
+			if id ~= "" and lv ~= nil then table.insert(list, { id = id, lv = math.floor(lv), chance = tonumber(f[3]) or 100 }) end
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Def(string id)
+		-- 종류 정의 (처음 부를 때 표를 읽는다).
+		if self._T.defs == nil then self:LoadTable() end
+		return self._T.defs[id]
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SkillStatus(string skillId)
+		-- JobSkillTable.Status 열을 읽은 목록 (없으면 빈 표).
+		if self._T.skillStatus == nil then self:LoadTable() end
+		return self._T.skillStatus[skillId] or {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean SkillHas(string skillId, string id)
+		-- 이 스킬의 표 Status에 그 종류가 있는지 (직업 코드의 옛 효과와 두 번 걸리지 않게).
+		if skillId == nil or skillId == "" then return false end
+		for _, s in ipairs(self:SkillStatus(skillId)) do
+			if s.id == id then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method string SkinOf(string id)
+		-- 지속 피해 숫자 스킨 RUID (StatusTable.SkinRUID, 없으면 "").
+		local def = self:Def(id)
+		if def == nil then return "" end
+		return def.skin
+	end
+
+	@ExecSpace("ServerOnly")
+	method string IconOf(string id)
+		-- 머리 위 아이콘 RUID (StatusTable.IconRUID).
+		local def = self:Def(id)
+		if def == nil then return "" end
+		return def.icon
+	end
+
+	-- ───────────── 공용 질의 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method Component MgrOf(Entity e)
+		-- 그 몬스터가 있는 맵의 판 진행 매니저.
+		if not isvalid(e) or not isvalid(e.CurrentMap) then return nil end
+		return e.CurrentMap:GetComponent("script.TowerRunManager")
+	end
+
+	@ExecSpace("ServerOnly")
+	method number Bonus(Component mgr, string key)
+		-- 판 밖 효과 합(특성·축복·유물·층 장비·펫이 같은 키면 자동 합산).
+		if mgr == nil then return 0 end
+		return tonumber(mgr:Bonus(key)) or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component MonOf(Entity e)
+		-- 살아 있는 몬스터 컴포넌트 (죽었거나 없으면 nil).
+		if not isvalid(e) then return nil end
+		local mc = e:GetComponent("script.TowerMonster")
+		if mc == nil or mc.IsDead then return nil end
+		return mc
+	end
+
+	@ExecSpace("ServerOnly")
+	method table St(Entity e, boolean make)
+		-- 몬스터의 상태 표 (TowerMonster._T.st). make면 없을 때 새로 만들고 틱 목록에 올린다.
+		local mc = self:MonOf(e)
+		if mc == nil then return nil end
+		local st = mc._T.st
+		if st == nil and make then
+			st = { dot = {}, poison = { stacks = {}, tick = 1 }, hex = {}, serials = {}, iconKey = "", cast = {}, castN = 0, mgr = self:MgrOf(e) }
+			mc._T.st = st
+		end
+		if st ~= nil then
+			if self._T.live == nil then self._T.live = {} end
+			self._T.live[e] = true
+		end
+		return st
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean IsBossLike(Component mgr, Entity e)
+		-- 정예·보스인지 (큰 체력바 몬스터, 또는 지금 맨 앞이 정예·보스).
+		local mc = self:MonOf(e)
+		if mc ~= nil and mc.BigBar then return true end
+		return mgr ~= nil and e == mgr:FrontMonster() and (mgr.MonsterElite or mgr.MonsterBoss)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string KindKey(string id)
+		-- 종류 보너스 키.
+		if id == "DotBurn" then return "BurnLv" end
+		if id == "DotPoison" then return "PoisonLv" end
+		if id == "DotBleed" then return "BleedLv" end
+		if id == "DebSlow" then return "SlowLv" end
+		if id == "DebWeak" then return "WeakLv" end
+		if id == "DebVuln" then return "VulnLv" end
+		if id == "DebStun" then return "StunLv" end
+		return ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer FinalLv(string id, integer baseLv, Entity target, integer lvAdd)
+		-- 최종 레벨 = min(상한, 스킬 레벨 + 종류 보너스 + 갈래 보너스 + lvAdd (+ 거인 족쇄: 보스·정예 디버프 +1)).
+		local def = self:Def(id)
+		if def == nil then return 0 end
+		local mgr = self:MgrOf(target)
+		local lv = baseLv + (lvAdd or 0)
+		local kk = self:KindKey(id)
+		if kk ~= "" then lv = lv + self:Bonus(mgr, kk) end
+		if def.group == "Dot" then lv = lv + self:Bonus(mgr, "DotLv") else lv = lv + self:Bonus(mgr, "HexLv") end
+		if def.group == "Hex" and self:Bonus(mgr, "HexBoss") > 0 and self:IsBossLike(mgr, target) then lv = lv + 1 end
+		return math.max(0, math.min(self.LvCap, math.floor(lv + 0.0001)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number DotPct(table def, integer lv)
+		-- 지속 피해 1틱 %: 기본% × (1 + 레벨당% × (레벨 − 1)).
+		return def.base * (1 + def.perLv / 100 * (math.max(1, lv) - 1))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HexVal(table def, integer lv)
+		-- 디버프 값: 기본 + 레벨당 × (레벨 − 1) (둔화·약화·취약 %, 기절 초).
+		return def.base + def.perLv * (math.max(1, lv) - 1)
+	end
+
+	-- ───────────── 부여 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean Apply(Entity actor, string id, integer baseLv, Entity target, table opt)
+		-- 상태이상 하나를 건다. opt = { mul, sec, capAdd, lvAdd, burst, vuln, heal, noSpread, fixedLv, skill } (모두 생략 가능).
+		-- 같은 종류는 같거나 높은 레벨이 덮어쓰고 시간 처음부터, 낮은 레벨은 무시(독은 중첩 추가). 걸렸으면 true.
+		local def = self:Def(id)
+		local mc = self:MonOf(target)
+		if def == nil or mc == nil then return false end
+		local mgr = self:MgrOf(target)
+		if mgr == nil then return false end
+		opt = opt or {}
+		local lv = opt.fixedLv
+		if lv == nil then lv = self:FinalLv(id, baseLv, target, opt.lvAdd or 0) end
+		if lv <= 0 then return false end
+		local st = self:St(target, true)
+		st.mgr = mgr
+		local mul = opt.mul or 1
+		local skill = opt.skill or id
+		-- 어느 스킬이 걸었는지 (전파·번짐 제외, 판마다 스킬별 60줄): 실전 부여 확인용
+		if not opt.noSpread and skill ~= id then self:Log("src" .. skill, "[VRF] status src " .. id .. " skill=" .. skill .. " lv=" .. tostring(lv) .. " target=" .. target.Name) end
+		local ok = true
+		if def.group == "Dot" then
+			local atk = mgr.PlayerAtk
+			if isvalid(actor) then atk = mgr:ActorAtk(actor) end
+			local dmg = math.max(1, math.floor(atk * self:DotPct(def, lv) / 100 * mul + 0.5))
+			local sec = opt.sec or def.dur * (1 + self:Bonus(mgr, "DotTimePct") / 100)
+			local rec = { lv = lv, t = sec, full = sec, dmg = dmg, actor = actor, skill = skill, mul = mul,
+				burst = opt.burst or 0, vuln = opt.vuln or 0, heal = opt.heal or 0, noSpread = opt.noSpread == true }
+			if def.stack == "Independent" then
+				local p = st.poison
+				local cap = def.maxStack + math.floor(self:Bonus(mgr, "PoisonMax")) + (opt.capAdd or 0)
+				if #p.stacks == 0 then p.tick = 1 end
+				table.insert(p.stacks, rec)
+				while #p.stacks > math.max(1, cap) do table.remove(p.stacks, 1) end
+				self:Log("apply", "[VRF] status apply " .. id .. " lv=" .. tostring(lv) .. " target=" .. target.Name .. " stacks=" .. tostring(#p.stacks) .. " cap=" .. tostring(cap) .. " dmg=" .. tostring(dmg))
+			else
+				local cur = st.dot[id]
+				if cur ~= nil and cur.lv > lv then
+					ok = false
+					self:Log("apply", "[VRF] status ignore " .. id .. " lv=" .. tostring(lv) .. " cur=" .. tostring(cur.lv) .. " target=" .. target.Name)
+				else
+					rec.tick = 1
+					st.dot[id] = rec
+					self:Log("apply", "[VRF] status apply " .. id .. " lv=" .. tostring(lv) .. " target=" .. target.Name .. " stacks=1 dmg=" .. tostring(dmg) .. " sec=" .. string.format("%.1f", sec))
+				end
+			end
+		else
+			local now = _UtilLogic.ElapsedSeconds
+			local cur = st.hex[id]
+			if cur ~= nil and cur.till > now and cur.lv > lv then
+				ok = false
+				self:Log("apply", "[VRF] status ignore " .. id .. " lv=" .. tostring(lv) .. " cur=" .. tostring(cur.lv) .. " target=" .. target.Name)
+			else
+				local boss = self:IsBossLike(mgr, target)
+				local bmul = 1
+				if boss and self:Bonus(mgr, "HexBoss") <= 0 then bmul = def.bossMul end
+				local val = self:HexVal(def, lv) * bmul
+				local sec = val
+				if id ~= "DebStun" then sec = opt.sec or def.dur * (1 + self:Bonus(mgr, "HexTimePct") / 100) end
+				if id == "DebSlow" then mc:SetSlow(val, sec) end
+				if id == "DebWeak" then mc:SetAtkDown(val, sec) end
+				if id == "DebVuln" then mgr:AddVuln(target, "hex", val, sec) end
+				if id == "DebStun" then self:StunOn(mgr, target, sec) end
+				st.hex[id] = { lv = lv, till = now + sec, val = val, actor = actor }
+				self:Log("apply", "[VRF] status apply " .. id .. " lv=" .. tostring(lv) .. " target=" .. target.Name .. " val=" .. string.format("%.2f", val) .. " sec=" .. string.format("%.2f", sec) .. " boss=" .. tostring(boss))
+			end
+		end
+		if ok then self:RefreshIcons(target) end
+		return ok
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ApplySkill(Entity actor, string skillId, Entity target, integer lvAdd, number mul, string castKey)
+		-- 스킬 적중: JobSkillTable.Status를 읽어 종류마다 확률을 굴려 건다. castKey가 있으면 같은 시전·같은 대상에 한 번만(다단 히트 중복 방지).
+		-- lvAdd = 돌파 등 "이 스킬의 상태이상 레벨 +n", mul = 위력 배율(스킬 레벨·별 위력, 없으면 1). 걸린 개수를 돌려준다.
+		local list = self:SkillStatus(skillId)
+		if #list == 0 then return 0 end
+		local st = self:St(target, true)
+		if st == nil then return 0 end
+		if castKey ~= nil and castKey ~= "" then
+			if st.cast[castKey] then return 0 end
+			if st.castN > 40 then
+				st.cast = {}
+				st.castN = 0
+			end
+			st.cast[castKey] = true
+			st.castN = st.castN + 1
+		end
+		local n = 0
+		for _, s in ipairs(list) do
+			if s.chance >= 100 or _UtilLogic:RandomDouble() * 100 < s.chance then
+				if self:Apply(actor, s.id, s.lv, target, { lvAdd = lvAdd or 0, mul = mul or 1, skill = skillId }) then n = n + 1 end
+			end
+		end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method void StunOn(Component mgr, Entity e, number sec)
+		-- 기절: 맨 앞이면 몬스터 다음 공격 지연 + 기존 기절 별(상태 담당 히어로), 줄 선 몬스터면 그 몬스터 StunUntil.
+		local mc = self:MonOf(e)
+		if mc == nil or sec <= 0 then return end
+		local sh = mgr:StatusHero()
+		if e == mgr:FrontMonster() then
+			if sh ~= nil then sh:StunTarget(mgr, sec, e) else mgr:HeroSetStun(sec) end
+			mc.StunUntil = math.max(mc.StunUntil, _UtilLogic.ElapsedSeconds + sec)
+		elseif sh ~= nil then
+			sh:StunQueued(e, sec)
+		else
+			mc.StunUntil = math.max(mc.StunUntil, _UtilLogic.ElapsedSeconds + sec)
+		end
+	end
+
+	-- ───────────── 틱 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method void Tick(number delta)
+		-- 매 프레임(TowerRunManager.TickSkills): 상태가 있는 모든 몬스터의 지속 피해 1초 틱·시간 끝 처리.
+		local live = self._T.live
+		if live == nil then return end
+		local list = {}
+		for e, _ in pairs(live) do table.insert(list, e) end
+		for _, e in ipairs(list) do
+			local mc = self:MonOf(e)
+			if mc == nil then
+				self:Clear(e)
+			elseif mc._T.st == nil then
+				live[e] = nil
+			else
+				self:TickOne(e, mc._T.st, delta)
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickOne(Entity e, table st, number delta)
+		-- 한 몬스터: 화상·출혈(하나만) / 독(중첩마다 시간) / 디버프 시간 끝.
+		local mgr = st.mgr
+		local fight = mgr ~= nil and mgr.RunState == "FIGHT"
+		local changed = false
+		local mc = self:MonOf(e)
+		if mc == nil then return end
+		for _, id in ipairs({ "DotBurn", "DotBleed" }) do
+			local d = st.dot[id]
+			if d ~= nil then
+				d.t = d.t - delta
+				d.tick = d.tick - delta
+				if d.tick <= 0 then
+					d.tick = d.tick + 1
+					if fight then
+						local m = 1
+						if id == "DotBleed" and (mc.Moving or mc.KnockBack) then m = self.BleedMoveMul end
+						self:Deal(e, id, math.floor(d.dmg * m + 0.5), d.actor, d.skill, d.lv, "")
+						if d.heal > 0 then mgr:HealPlayer(mgr.PlayerMaxHp * d.heal / 100) end
+						if self:MonOf(e) == nil then return end
+					end
+				end
+				if d.t <= 0 then
+					st.dot[id] = nil
+					changed = true
+					if fight and d.burst > 0 then
+						local atk = mgr.PlayerAtk
+						if isvalid(d.actor) then atk = mgr:ActorAtk(d.actor) end
+						self:Deal(e, id, math.floor(atk * d.burst / 100 + 0.5), d.actor, d.skill, d.lv, " burst")
+						if self:MonOf(e) == nil then return end
+					end
+					if id == "DotBurn" and not d.noSpread then self:BurnNova(e, d) end
+				end
+			end
+		end
+		local p = st.poison
+		if #p.stacks > 0 then
+			p.tick = p.tick - delta
+			local sum = 0
+			local lvMax = 0
+			local actor = nil
+			local skill = "DotPoison"
+			for _, s in ipairs(p.stacks) do
+				s.t = s.t - delta
+				sum = sum + s.dmg
+				if s.lv > lvMax then
+					lvMax = s.lv
+					actor = s.actor
+					skill = s.skill
+				end
+			end
+			if p.tick <= 0 then
+				p.tick = p.tick + 1
+				if fight and sum > 0 then
+					self:Deal(e, "DotPoison", sum, actor, skill, lvMax, " stacks=" .. tostring(#p.stacks))
+					if self:MonOf(e) == nil then return end
+				end
+			end
+			for i = #p.stacks, 1, -1 do
+				if p.stacks[i].t <= 0 then
+					table.remove(p.stacks, i)
+					changed = true
+				end
+			end
+		end
+		local now = _UtilLogic.ElapsedSeconds
+		for id, h in pairs(st.hex) do
+			if h.till <= now then
+				st.hex[id] = nil
+				changed = true
+			end
+		end
+		if changed then self:RefreshIcons(e) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Deal(Entity e, string id, integer dmg, Entity actor, string skill, integer lv, string note)
+		-- 지속 피해 1회: 타격 주인(직업 배율)·지속 피해 표시(유물 DotDmg)·화상은 불 속성으로 ApplySplashDamage에 넣는다.
+		local mgr = self:MgrOf(e)
+		if mgr == nil or dmg <= 0 then return end
+		local burn = id == "DotBurn"
+		local prevSrc = mgr:SetHitSrc(actor, skill or id, true)
+		if burn and mgr._T.hitSrc ~= nil then mgr._T.hitSrc.elemId = "Fire" end
+		local elemId = "None"
+		if burn then elemId = "Fire" end
+		local prevCtx = mgr:SwapDmgCtx({ dot = true, elem = burn, elemId = elemId, noAoeBonus = true, statusId = id, skin = self:SkinOf(id) })
+		mgr:ApplySplashDamage(e, math.max(1, dmg), false, 0)
+		mgr:SwapDmgCtx(prevCtx)
+		mgr:ClearHitSrc(prevSrc)
+		self:Log("tick", "[VRF] status tick " .. id .. " lv=" .. tostring(lv) .. " dmg=" .. tostring(dmg) .. (note or ""))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnMonsterAttack(Entity e)
+		-- 몬스터가 공격할 때(TowerRunManager.DoMonsterAttack): 출혈이 걸려 있으면 그 순간 1틱 더.
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return end
+		local d = mc._T.st.dot.DotBleed
+		if d == nil then return end
+		local mgr = self:MgrOf(e)
+		if mgr == nil or mgr.RunState ~= "FIGHT" then return end
+		self:Deal(e, "DotBleed", d.dmg, d.actor, d.skill, d.lv, " attack")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnMonsterDeath(Entity e)
+		-- 몬스터가 쓰러질 때: 역병 전이(PoisonSpread)면 남은 독 중첩을 가장 가까운 적에게 옮기고(시간 새로), 상태·그림을 정리한다.
+		local mc = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+		local st = mc ~= nil and mc._T.st or nil
+		if st ~= nil and #st.poison.stacks > 0 then
+			local mgr = self:MgrOf(e)
+			if self:Bonus(mgr, "PoisonSpread") > 0 then
+				local spread = {}
+				for _, s in ipairs(st.poison.stacks) do
+					if not s.noSpread then table.insert(spread, s) end
+				end
+				local to = self:Nearest(mgr, e, 1)[1]
+				if to ~= nil and #spread > 0 then
+					local def = self:Def("DotPoison")
+					for _, s in ipairs(spread) do
+						self:Apply(s.actor, "DotPoison", 0, to, { fixedLv = s.lv, mul = s.mul, skill = s.skill, noSpread = true, sec = s.full })
+					end
+					log("[VRF] status poison spread n=" .. tostring(#spread) .. " from=" .. e.Name .. " to=" .. to.Name)
+				end
+			end
+		end
+		self:Clear(e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BurnNova(Entity e, table d)
+		-- 업화 번짐(BurnNova): 화상이 끝나면 가까운 적 v명에게 같은 레벨 화상 (번진 화상은 다시 번지지 않음).
+		local mgr = self:MgrOf(e)
+		local n = math.floor(self:Bonus(mgr, "BurnNova"))
+		if n <= 0 then return end
+		local list = self:Nearest(mgr, e, n)
+		for _, t in ipairs(list) do
+			self:Apply(d.actor, "DotBurn", 0, t, { fixedLv = d.lv, mul = d.mul, skill = d.skill, noSpread = true })
+		end
+		log("[VRF] status burn nova lv=" .. tostring(d.lv) .. " n=" .. tostring(#list) .. " from=" .. e.Name)
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Nearest(Component mgr, Entity e, integer n)
+		-- e 말고 살아 있고 피해 구역 안의 몬스터(맨 앞 + 줄 선 몬스터)를 e와 가까운 순으로 n마리.
+		local out = {}
+		if mgr == nil or not isvalid(e) or n <= 0 then return out end
+		local cands = {}
+		local front = mgr:FrontMonster()
+		local pool = {}
+		if isvalid(front) then table.insert(pool, front) end
+		for _, q in ipairs(mgr._T.queue or {}) do table.insert(pool, q) end
+		local x0 = e.TransformComponent.WorldPosition.x
+		for _, q in ipairs(pool) do
+			if q ~= e and self:MonOf(q) ~= nil and mgr:InHitZone(q) then
+				table.insert(cands, { e = q, d = math.abs(q.TransformComponent.WorldPosition.x - x0) })
+			end
+		end
+		table.sort(cands, function(a, b) return a.d < b.d end)
+		for i = 1, math.min(n, #cands) do table.insert(out, cands[i].e) end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer Detonate(Entity e, string id)
+		-- 남은 틱 피해를 한 번에 (블리딩 톡신 돌파 5). 그 상태는 없어진다. 넣은 피해를 돌려준다.
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return 0 end
+		local st = mc._T.st
+		local total = 0
+		local actor = nil
+		local skill = id
+		local lv = 0
+		if id == "DotPoison" then
+			for _, s in ipairs(st.poison.stacks) do
+				total = total + s.dmg * math.max(0, math.ceil(s.t - 0.01))
+				if s.lv > lv then
+					lv = s.lv
+					actor = s.actor
+					skill = s.skill
+				end
+			end
+			st.poison.stacks = {}
+		else
+			local d = st.dot[id]
+			if d == nil then return 0 end
+			total = d.dmg * math.max(0, math.ceil(d.t - 0.01))
+			actor = d.actor
+			skill = d.skill
+			lv = d.lv
+			st.dot[id] = nil
+		end
+		self:RefreshIcons(e)
+		if total > 0 then self:Deal(e, id, total, actor, skill, lv, " detonate") end
+		return total
+	end
+
+	-- ───────────── 판정 (TowerRunManager가 부름) ─────────────
+
+	@ExecSpace("ServerOnly")
+	method boolean HasDot(Entity e)
+		-- 지속 피해(화상·독·출혈) 1종 이상.
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return false end
+		local st = mc._T.st
+		return st.dot.DotBurn ~= nil or st.dot.DotBleed ~= nil or #st.poison.stacks > 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer HexCount(Entity e)
+		-- 걸린 디버프 종류 수: 엔진 디버프(둔화·약화·취약·기절) + 기존 고유 표식(자상·암흑·흉터·표식·쇼다운·낙인 약점).
+		-- 같은 효과(엔진 둔화와 기존 둔화 등)는 한 종류로 센다.
+		local mc = self:MonOf(e)
+		if mc == nil then return 0 end
+		local now = _UtilLogic.ElapsedSeconds
+		local mgr = self:MgrOf(e)
+		local kinds = {}
+		local st = mc._T.st
+		if st ~= nil then
+			for id, h in pairs(st.hex) do
+				if h.till > now then kinds[id] = true end
+			end
+		end
+		if now < mc.SlowUntil then kinds.DebSlow = true end
+		if now < mc.AtkDownUntil then kinds.DebWeak = true end
+		if now < mc.StunUntil then kinds.DebStun = true end
+		if mgr ~= nil then
+			local front = e == mgr:FrontMonster()
+			if front and mgr:IsStunned() then kinds.DebStun = true end
+			-- 스킬 V2 받는 피해 증가 (흉터 scar·표식 mark·쇼다운 showdown, 엔진 취약 hex)
+			local vv = (mgr._T.v2vuln or {})[e.Id]
+			if vv ~= nil then
+				for kind, v in pairs(vv) do
+					if v.till > now then
+						if kind == "hex" then kinds.DebVuln = true else kinds["v2_" .. kind] = true end
+					end
+				end
+			end
+			-- 비숍 낙인·스킬 약점 (맨 앞 _T.vulnUntil, 줄 선 몬스터 mstat.vulnUntil)
+			if front and now < (mgr._T.vulnUntil or 0) then kinds.markVuln = true end
+			local rec = (mgr._T.mstat or {})[e]
+			if rec ~= nil and now < (rec.vulnUntil or 0) then kinds.markVuln = true end
+			-- 히어로 자상·암흑 (상태 담당 히어로)
+			local sh = mgr:StatusHero()
+			if sh ~= nil then
+				local ms = sh:MS()
+				if ms ~= nil then
+					if front then
+						if #(ms._T.bleed or {}) > 0 and now < (ms._T.bleedUntil or 0) then kinds.heroBleed = true end
+						if now < ((ms._T.debuff or {}).Darkness or 0) then kinds.darkness = true end
+					else
+						local q = (ms._T.qstat or {})[e]
+						if q ~= nil then
+							if #(q.bleed or {}) > 0 and now < (q.bleedUntil or 0) then kinds.heroBleed = true end
+							if now < ((q.debuff or {}).Darkness or 0) then kinds.darkness = true end
+						end
+					end
+				end
+			end
+		end
+		local n = 0
+		for _, _ in pairs(kinds) do n = n + 1 end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean HasHex(Entity e)
+		-- 디버프 1종 이상 (기존 고유 표식 포함).
+		return self:HexCount(e) > 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean HasStatus(Entity e)
+		-- 상태 이상 적 (유물 StatusDmg 판정): 지속 피해 또는 디버프.
+		return self:HasDot(e) or self:HasHex(e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number DmgBonusPct(Entity e)
+		-- 이 몬스터에게 주는 피해 증가 %: 약자 사냥 HexDmg(디버프 1종 이상) + 약점 간파 HexMulti(2종 이상). RelicDamageBonus에 더한다.
+		local mgr = self:MgrOf(e)
+		if mgr == nil then return 0 end
+		local hexDmg = self:Bonus(mgr, "HexDmg")
+		local hexMulti = self:Bonus(mgr, "HexMulti")
+		if hexDmg <= 0 and hexMulti <= 0 then return 0 end
+		local n = self:HexCount(e)
+		local total = 0
+		if n >= 1 then total = total + hexDmg end
+		if n >= 2 then total = total + hexMulti end
+		return total
+	end
+
+	@ExecSpace("ServerOnly")
+	method number TakenPct(Entity e)
+		-- 화상에 붙은 옵션 '받는 피해 +%' (옛 공용 화상 b.vuln, 스킬 별 개조 BurnVuln).
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return 0 end
+		local d = mc._T.st.dot.DotBurn
+		if d == nil then return 0 end
+		return d.vuln or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number DamageTakenMul(Entity e)
+		-- 편의: 1 + (DmgBonusPct + TakenPct) / 100.
+		return 1 + (self:DmgBonusPct(e) + self:TakenPct(e)) / 100
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer LevelOf(Entity e, string id)
+		-- 지금 걸린 레벨 (독은 중첩 중 가장 높은 레벨, 없으면 0).
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return 0 end
+		local st = mc._T.st
+		if id == "DotPoison" then
+			local lv = 0
+			for _, s in ipairs(st.poison.stacks) do lv = math.max(lv, s.lv) end
+			return lv
+		end
+		if st.dot[id] ~= nil then return st.dot[id].lv end
+		local h = st.hex[id]
+		if h ~= nil and h.till > _UtilLogic.ElapsedSeconds then return h.lv end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer PoisonStacks(Entity e)
+		-- 독 중첩 수.
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return 0 end
+		return #mc._T.st.poison.stacks
+	end
+
+	-- 옛 코드 값 → 레벨 환산 (2단계 연결 때 같은 자리에서 쓴다, 설계 A-4 표)
+	@ExecSpace("ServerOnly")
+	method integer LegacyBurnLv(number pct, number sec)
+		-- 화상 pct%×sec초 총합 → 레벨 (인사이징 20×5 → 1, 공용 40×5 → 5).
+		return math.max(1, math.floor((pct * sec / 100 - 1) / 0.25 + 1 + 0.5))
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer LegacyWeakLv(number pct)
+		-- 공격력 감소 % → 약화 레벨 (10 → 1, 15 → 3, 20 → 5).
+		return math.max(1, math.floor((pct - 10) / 2.5 + 0.5) + 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer LegacyStunLv(number sec)
+		-- 기절 초 → 기절 레벨 (1 → 3, 1.5 → 6, 2 → 8).
+		return math.max(1, math.floor((sec - 0.6) / 0.2 + 0.5) + 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer LegacySlowLv(number pct)
+		-- 둔화 % → 둔화 레벨 (20 → 1, 30 → 3).
+		return math.max(1, math.floor((pct - 20) / 5 + 0.5) + 1)
+	end
+
+	-- ───────────── 표시 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method void RefreshIcons(Entity e)
+		-- 머리 위 새 줄(히어로 표시 줄보다 IconY 위): 화상·독·출혈·둔화·약화·취약 아이콘 + 오른쪽 아래 숫자(레벨, 독은 중첩 수). 최대 IconMax개(지속 피해 먼저).
+		local mc = self:MonOf(e)
+		if mc == nil or mc._T.st == nil then return end
+		local st = mc._T.st
+		local now = _UtilLogic.ElapsedSeconds
+		local items = {}
+		for id in string.gmatch(self.IconOrder, "[^,]+") do
+			if #items >= self.IconMax then break end
+			local num = 0
+			if id == "DotPoison" then
+				num = #st.poison.stacks
+			elseif st.dot[id] ~= nil then
+				num = st.dot[id].lv
+			elseif st.hex[id] ~= nil and st.hex[id].till > now then
+				num = st.hex[id].lv
+			end
+			local icon = self:IconOf(id)
+			if num > 0 and icon ~= "" then table.insert(items, { id = id, num = num, icon = icon }) end
+		end
+		local parts = {}
+		for _, it in ipairs(items) do table.insert(parts, it.id .. ":" .. tostring(it.num)) end
+		local key = table.concat(parts, ",")
+		if key == st.iconKey then return end
+		st.iconKey = key
+		for _, serial in ipairs(st.serials) do
+			if serial ~= nil and serial ~= 0 then _EffectService:RemoveEffect(serial) end
+		end
+		st.serials = {}
+		if #items == 0 then return end
+		local mgr = st.mgr or self:MgrOf(e)
+		local hx = 0
+		local hy = 1.0
+		if mgr ~= nil then
+			hx = mgr:MonHeadX(e)
+			hy = mgr:MonHeadY(e, 1.0)
+		end
+		local nums = {}
+		for ruid in string.gmatch(self.NumRUIDs, "[^|]+") do table.insert(nums, ruid) end
+		local w = self.IconW
+		if mgr ~= nil and self:IsBossLike(mgr, e) then w = w * self.IconBossMul end
+		local sc = w / self.IconSrcW
+		-- 숫자는 아이콘 폭에 비례 (기준 폭 NumBaseW일 때 NumScale·NumW)
+		local nk = w / self.NumBaseW
+		local numScale = self.NumScale * nk
+		local numW = self.NumW * nk
+		local gap = self.IconGap * nk
+		local total = #items * w + (#items - 1) * gap
+		-- 붙인 그림은 몬스터 Scale(보스 1.5배 등)·좌우 반전을 따라가므로, 줄 배치·크기는 화면 기준으로 계산한 뒤 몬스터 Scale로 나눠 넣는다
+		-- (2026-12-16 2차 회귀: 보스 아이콘이 ×1.4에 몸 크기 1.5배까지 곱해져 지나치게 컸다). 머리 위치 hx·hy는 원래 로컬 값이라 그대로.
+		local sx, sy = 1, 1
+		local tr = e.TransformComponent
+		if tr ~= nil then
+			sx = tr.Scale.x
+			sy = tr.Scale.y
+		end
+		if math.abs(sx) < 0.01 then sx = 1 end
+		if math.abs(sy) < 0.01 then sy = 1 end
+		local x = -total / 2
+		-- 2026-12-16 3차: 피해 숫자는 몬스터 발에서 NumStartY(월드) 위에서 생겨 위로 올라간다(몸 크기와 무관). 예전처럼 머리 위에 두면 올라가는 숫자가 아이콘을 덮었다.
+		-- → 줄 위 끝을 숫자 시작 높이 바로 아래에 둔다: 큰 몬스터(보스)는 몸 윗부분에 걸치고, 작은 몬스터는 머리와 숫자 사이에 뜬다.
+		-- 줄 가운데 y(월드, 발 기준). 붙인 그림 위치는 로컬이라 아래에서 몬스터 Scale로 나눈다. 머리 높이 hy는 더 이상 쓰지 않는다.
+		local y = self.NumStartY - self.IconY - w / 2
+		hy = 0
+		for _, it in ipairs(items) do
+			local cx = x + w / 2
+			-- 스킬 아이콘 그림은 기준점이 왼쪽 아래 (Maker 실측) → 가운데가 (cx, y)가 되게 반 폭만큼 당긴다
+			table.insert(st.serials, _EffectService:PlayEffectAttached(it.icon, e, Vector3(hx + (cx - w / 2) / sx, hy + (y - w / 2) / sy, 0), 0, Vector3(sc / sx, sc / sy, 1), true))
+			-- 숫자(레벨·독 중첩): 원본 Basic.img/ItemNo 0~9 (두 자리면 두 장), 아이콘 오른쪽 아래 모서리에 오른쪽 맞춤
+			local digits = tostring(math.min(99, it.num))
+			local dx = cx + w * self.NumDX
+			for k = string.len(digits), 1, -1 do
+				local nr = nums[tonumber(string.sub(digits, k, k)) + 1]
+				if nr ~= nil then
+					table.insert(st.serials, _EffectService:PlayEffectAttached(nr, e, Vector3(hx + (dx - numW / 2) / sx, hy + (y + w * self.NumDY) / sy, 0), 0, Vector3(numScale / sx, numScale / sy, 1), true))
+				end
+				dx = dx - numW
+			end
+			x = x + w + gap
+		end
+		self:Log("icon", "[VRF] status icons " .. e.Name .. " " .. key .. " w=" .. string.format("%.2f", w) .. " es=" .. string.format("%.2f", sx) .. " rowTop=" .. string.format("%.2f", self.NumStartY - self.IconY))
+	end
+
+	-- ───────────── 정리 ─────────────
+
+	@ExecSpace("ServerOnly")
+	method void Clear(Entity e)
+		-- 한 몬스터의 상태·머리 위 그림 정리 (몬스터 죽음·사라짐).
+		if self._T.live ~= nil then self._T.live[e] = nil end
+		if not isvalid(e) then return end
+		local mc = e:GetComponent("script.TowerMonster")
+		if mc == nil or mc._T.st == nil then return end
+		for _, serial in ipairs(mc._T.st.serials or {}) do
+			if serial ~= nil and serial ~= 0 then _EffectService:RemoveEffect(serial) end
+		end
+		mc._T.st = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ClearAll()
+		-- 판 끝·층 이동: 모든 몬스터 상태 정리.
+		local list = {}
+		for e, _ in pairs(self._T.live or {}) do table.insert(list, e) end
+		for _, e in ipairs(list) do self:Clear(e) end
+		self._T.live = {}
+		self._T.logN = {}
+		log("[VRF] status clear all n=" .. tostring(#list))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Log(string kind, string msg)
+		-- 같은 종류 로그는 판마다 60줄까지 (틱 로그 넘침 방지).
+		if self._T.logN == nil then self._T.logN = {} end
+		local n = (self._T.logN[kind] or 0) + 1
+		self._T.logN[kind] = n
+		if n <= 60 then log(msg) end
+	end
+
+	-- ───────────── 디버그 (maker_execute_script로 서버에서) ─────────────
+
+	@ExecSpace("ServerOnly")
+	method Component DebugMgr()
+		-- 첫 플레이어가 있는 맵의 판 진행 매니저.
+		for _, user in ipairs(_UserService.UserEntities.Values) do
+			if isvalid(user) and isvalid(user.CurrentMap) then
+				local mgr = user.CurrentMap:GetComponent("script.TowerRunManager")
+				if mgr ~= nil then return mgr end
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStatusApply(string id, integer lv)
+		-- 테스트: 맨 앞 몬스터에 상태이상 id를 스킬 레벨 lv로 건다 (보너스 합산 포함, 건 캐릭터 = 메인 플레이어).
+		local mgr = self:DebugMgr()
+		if mgr == nil then
+			log("[VRF] status debug no mgr")
+			return
+		end
+		self._T.logN = {}
+		local front = mgr:FrontMonster()
+		local ok = self:Apply(mgr:HeroPlayer(), id, lv, front, { skill = "debug" })
+		log("[VRF] status debug apply " .. id .. " lv=" .. tostring(lv) .. " ok=" .. tostring(ok) .. " final=" .. tostring(self:LevelOf(front, id)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugApply(string id, integer lv)
+		-- 설계 문서 C-3 이름 (DebugStatusApply와 같음).
+		self:DebugStatusApply(id, lv)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStatusSkill(string skillId)
+		-- 테스트: 맨 앞 몬스터에 그 스킬의 JobSkillTable.Status 부여를 굴린다.
+		local mgr = self:DebugMgr()
+		if mgr == nil then return end
+		local n = self:ApplySkill(mgr:HeroPlayer(), skillId, mgr:FrontMonster(), 0, 1, "")
+		log("[VRF] status debug skill " .. skillId .. " applied=" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStatusDump()
+		-- 테스트: 상태가 걸린 모든 몬스터의 상태를 한 줄씩.
+		local mgr = self:DebugMgr()
+		local n = 0
+		for e, _ in pairs(self._T.live or {}) do
+			local mc = self:MonOf(e)
+			if mc ~= nil and mc._T.st ~= nil then
+				local st = mc._T.st
+				local parts = {}
+				for id, d in pairs(st.dot) do table.insert(parts, id .. "=lv" .. tostring(d.lv) .. "/t" .. string.format("%.1f", d.t) .. "/dmg" .. tostring(d.dmg)) end
+				if #st.poison.stacks > 0 then table.insert(parts, "DotPoison=x" .. tostring(#st.poison.stacks)) end
+				for id, h in pairs(st.hex) do table.insert(parts, id .. "=lv" .. tostring(h.lv) .. "/v" .. string.format("%.2f", h.val)) end
+				log("[VRF] status dump " .. e.Name .. " front=" .. tostring(mgr ~= nil and e == mgr:FrontMonster()) .. " " .. table.concat(parts, " ") .. " hex=" .. tostring(self:HexCount(e)) .. " bonus%=" .. tostring(self:DmgBonusPct(e)))
+				n = n + 1
+			end
+		end
+		log("[VRF] status dump n=" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStatusLv(string id, integer baseLv)
+		-- 테스트: 지금 보너스로 계산한 최종 레벨만 (맨 앞 몬스터 기준).
+		local mgr = self:DebugMgr()
+		if mgr == nil then return end
+		local front = mgr:FrontMonster()
+		log("[VRF] status debug lv " .. id .. " base=" .. tostring(baseLv) .. " final=" .. tostring(self:FinalLv(id, baseLv, front, 0)))
+	end
+
+end

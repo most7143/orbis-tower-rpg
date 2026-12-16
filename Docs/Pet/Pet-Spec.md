@@ -102,3 +102,9 @@
 1. 펫 장착: 칸을 먼저 고르고 상세에서 장착, 칸을 안 고르면 첫 빈 칸 — 유지.
 2. 등급 색: ~~옛 펫 전용 색~~ → 2026-12-12 공통 등급 사다리(일반 회색·레어 파랑 #3A9CDD·에픽 보라 #9A5CD0·유니크 금 #E0AA1E·레전더리 초록 #6CC04A). 일반은 등급 테두리 없음.
 3. 메이커 확인(펫 탭 화면·뽑기·장착·따라오기·효과, PetUILogic 빌드 오류 해소)은 메이커가 비었을 때 한 번에.
+
+## 펫 스킬 (2026-12-16)
+- 유니크 펫은 액티브 1개, 레전더리 펫은 고유 패시브(기존 특수 효과)와 액티브 1개를 가진다. 장착한 펫만 판 안에서 자동으로 발동한다.
+- 표: `Data/PetSkillTable.csv`. 설정: `PetConfig.csv`의 `PetSkill*`·`PetHeal*`·`PetExecute*`·`PetIcon*`.
+- 코드: `TowerRunManager`의 `PetSkill*` 함수 묶음, 펫 화면 `DetailBg/SkillA`·`SkillB` 칸.
+- 설계·구현 기록·확인 결과: [Plans/20261216-Pet-Skills.md](../Plans/20261216-Pet-Skills.md).

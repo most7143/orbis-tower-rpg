@@ -75,8 +75,11 @@
 | ★ [Potential-Maple-Like-Design.md](Potential-Maple-Like-Design.md) | 잠재능력·큐브 |
 | [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
-| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 루트 구조·칸 수치, 규칙 칸(광기·재물·운명, `TalentTable`) |
+| [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 3차: 탭 3 × 길 4 × 4단, 계정 2레벨마다 1점, 맞수 길, 규칙 칸(`TalentTable`) |
 | [Plans/20261215-Talent-Build.md](Plans/20261215-Talent-Build.md) | 특성 빌드 개편 1차(축복 다시 뽑기·덤·축복의 손·아슬아슬·복리·금빛 축복 등 14칸) — 구현·확인 완료 |
+| [Plans/20261216-Status-Talent-V3.md](Plans/20261216-Status-Talent-V3.md) | 상태이상 시스템(화상·독·출혈 / 둔화·약화·취약·기절, 레벨제) + 특성 3차(계정 2레벨마다 1점, 12길×4단×2칸, 맞수 길) — 구현·Maker 통합 테스트 완료(결과 [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md)) |
+| [Plans/20261216-Pet-Skills.md](Plans/20261216-Pet-Skills.md) | 펫 유니크·레전더리 스킬(장착 시 판 안 자동 발동 8종 + 레전더리 고유 패시브, 머리 위 아이콘·원본 이펙트·배너, 펫 화면 스킬 칸·툴팁) — 구현·Maker 통합 테스트 완료 |
+| [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md) | 특성 3차·상태이상·펫 스킬 통합 테스트와 1~4차 수정 기록 — 완료 |
 
 ## 6. 퀘스트·해금·계정
 | 문서 | 내용 |
