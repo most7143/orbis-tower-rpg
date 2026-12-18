@@ -1,6 +1,6 @@
 # 특성 4차 개편 — 공격·방어·특수 3길 × 길 안 상반되는 두 갈래 설계
 
-> 최신 기준: 2026-12-16 · 상태: **구현 완료 · Maker 확인 완료**(아래 "구현 기록") · 작성: 기획자 에이전트, 구현: 개발자 에이전트
+> 최신 기준: 2026-12-17 · 상태: **구현 완료 · Maker 확인 완료**(아래 "구현 기록") · **⚠ 2026-12-17 탭마다 길 2개(6길)로 줄였다 — 맨 끝 "6길로 줄이기" 변경 기록이 현재 기준이고, 본문의 9길·72칸·동료·탐험·타격·사냥감 길 내용은 이력이다. 현재 전체 기준은 [../Engrave/Engrave-Redesign-Spec.md](../Engrave/Engrave-Redesign-Spec.md).** · 작성: 기획자 에이전트, 구현: 개발자 에이전트
 > 대체: [20261216-Status-Talent-V3.md](20261216-Status-Talent-V3.md) **B절(특성 12길·맞수 길)만** 대체한다. A절(상태이상 엔진·`StatusTable`·직업 스킬 부여)은 그대로 유효하다.
 > 이 문서가 구현되면 [../Engrave/Engrave-Redesign-Spec.md](../Engrave/Engrave-Redesign-Spec.md)를 4차 기준으로 다시 쓴다.
 
@@ -443,3 +443,31 @@
   - `DmgCtxOf` 결과에 `tg`(대상 수)·`halfAoe`를 넣고, `RelicDamageBonus`가 `HalfTargets`·`FewTargetDmg`를 더한다. 기본 공격(맥락 없음)은 1마리로 본다.
   - 일반 몬스터 피해: 맨 앞 몬스터는 공격 피해 계산 두 곳(`MonsterElite`가 아니면 `NormalDmg`), 줄 선 몬스터는 `RelicDamageBonus`(정예·보스가 아니면).
   - `BasicSplash`: `TowerPlayer.ResolveHit`가 기본 공격 타격 직후 부른다. 줄 선 몬스터 중 가까운 순으로 (총 대상 − 1)마리에게 같은 피해, 치명타는 마리마다 따로, 범위 피해로 친다.
+
+### 변경 기록 (2026-12-17, 사용자 요청) — 6길로 줄이기 (현재 기준)
+사용자: "음 게속 보니까 너무 많고 복잡한거같아 타입별로 두덩이만 두면될거같음" → 초안 확인 뒤 "이 초안대로 진행".
+
+| 탭 | 길 | 왼쪽 갈래 | 오른쪽 갈래 |
+|---|---|---|---|
+| 공격 | 상태이상 `Status` (그대로) | 지속 피해 | 디버프 |
+| 공격 | **전투 `Combat`** (타격+사냥감 합침) | 휩쓸기 | 일점 집중 |
+| 방어 | 생존 `Guard` (그대로) | 버티기 | 피하기 |
+| 방어 | 회복 `Recover` (그대로) | 흡혈 | 방벽 |
+| 특수 | 재물 `Wealth` (그대로) | 모으기 | 걸기 |
+| 특수 | 운명 `Fate` (그대로) | 풍요 | 안목 |
+
+전투 길 8칸 (사용자가 직접 정한 타격 4단·사냥감 2~4단을 모두 살림):
+
+| 단 | 왼쪽: 휩쓸기 | 오른쪽: 일점 집중 |
+|---|---|---|
+| 1 | 잡몹 사냥 `NormalDmg` 8%/Lv ×3 | 거인 사냥 `EliteDmg` 8%/Lv ×3 |
+| 2 | 넓게 휩쓸기 `ExtraTargets` +1마리/Lv ×3 | 고독한 사냥 `FewTargetDmg` 10%/Lv ×3 |
+| 3 | 회오리 일격 `BasicAoe` 주변 +1마리/Lv ×3 (규칙) | 반토막 범위 `HalfTargets` 17%/Lv ×3 (규칙) |
+| 4 | 되감기 `CastRefund` 25% (핵심) | 넘치는 급소 `CritOverflow` (핵심) |
+
+- 길 보너스 4·7·10점: 공격 속도 +4% `Speed` / 치명타 확률 +4%p `Crit` / 공격력 +3% `AtkPct`.
+- 3단 두 칸은 초안에서 1레벨이었으나, 단 해금(4단 = 아래 9점)을 채우려면 1~3단이 각 3레벨이어야 해서 3레벨로 바꿨다. 회오리 일격은 레벨마다 주변 대상 +1(`BasicAoeCount` = `TalentAoeCount(1 + BasicAoe)`, 3레벨이면 총 4마리), 반토막 범위는 레벨마다 범위 피해 +17%(3레벨 51%).
+- 없앤 길: 동료 `Party`, 탐험 `Explore`. 옛 타격 `Strike`·사냥감 `Prey` Id도 없음. 키 코드는 지우지 않음.
+- 저장 키 `OrbisTalentV4`(새 키) → 모든 플레이어 0점부터. 6길 다 찍기 60점 > 포인트 최대 48점.
+- 표 생성 `.builder-work/talent_v5/gen_tables.cjs --write`(48칸·6길 검사), 화면 `.builder-work/talent_v5/build.cjs --write`(Route1·2 너비 440, x −586.32 / −106.32, Route3 끔), `EngraveUILogic.RouteCount = 2`.
+

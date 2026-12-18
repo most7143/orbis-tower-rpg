@@ -98,7 +98,12 @@ M1 GDD·코드·데이터·맵 구조를 조사해 위 현재 상태를 작성. 
   - 랭킹 등 다른 시스템은 `player:GetComponent("script.PlayerNickname").Nick` 또는 서버 `_NicknameLogic:GetNameAndWait(ProfileCode)`/`GetNamesAndWait(목록)`만 쓴다.
   - 실행 중 `[LWA-3048] DuplicateComponent`('PlayerQuest'가 있는데 'PlayerNickname' 추가) 경고가 play마다 1번 나오지만 두 컴포넌트 모두 정상 동작(원인 미확인).
 
-### 2026-12-16 특성 4차 개편 — 9길 × 두 갈래 ([Docs/Plans/20261216-Talent-V4-Branch.md](../Docs/Plans/20261216-Talent-V4-Branch.md), Maker 확인 완료)
+### 2026-12-17 특성 6길로 줄이기 ([Docs/Plans/20261216-Talent-V4-Branch.md](../Docs/Plans/20261216-Talent-V4-Branch.md) 끝 변경 기록, 현재 기준 [Docs/Engrave/Engrave-Redesign-Spec.md](../Docs/Engrave/Engrave-Redesign-Spec.md))
+  - 구조: 탭 3 × 길 2(공격 상태이상·전투 / 방어 생존·회복 / 특수 재물·운명) × 4단 × 2칸 = 48칸. 전투 `Combat` = 옛 타격+사냥감(휩쓸기 / 일점 집중). 동료·탐험 길 삭제.
+  - 저장 키 `OrbisTalentV4`(모두 0점부터). 표 생성 `.builder-work/talent_v5/gen_tables.cjs --write`, 화면 `.builder-work/talent_v5/build.cjs --write`(Route1·2 너비 440, Route3 끔), `EngraveUILogic.RouteCount = 2`.
+  - 회오리 일격 `BasicAoe`가 3레벨 칸이 되어 기본 공격 총 대상 = 1 + 레벨(`BasicAoeCount`).
+
+### 2026-12-16 특성 4차 개편 — 9길 × 두 갈래 (6길로 대체됨, 아래는 기록용) ([Docs/Plans/20261216-Talent-V4-Branch.md](../Docs/Plans/20261216-Talent-V4-Branch.md), Maker 확인 완료)
   - 구조: 탭 3 × 길 3(공격 상태이상·타격·사냥감 / 방어 생존·회복·동료 / 특수 재물·운명·탐험) × 4단 × 2칸 = 72칸. 길 안 왼쪽 열 = 갈래 A, 오른쪽 열 = 갈래 B(상반, 예 상태이상 = 지속 피해 / 디버프). 짝 규칙·단 해금 0·3·6·9·길 보너스 4·7·10 그대로, 맞수 규칙 삭제.
   - `PlayerTalent`: 저장 키 `OrbisTalentV3`(머리 `v=3`, V2는 읽지도 지우지도 않음 → 모두 0점부터), 4단 핵심은 같은 열 1~3단 중 `BranchNeed` 2칸 이상(`err_branch`, 불러오기 때 `refund locked node`로 환급), `BranchCount`.
   - 표: `TalentTable` 72칸(Id `길_단_칸`)·`TalentRouteTable` 9길(`Rival` 열 삭제, `BranchA,BranchB,DescA,DescB` 추가), 생성 `.builder-work/talent_v4/gen_tables.cjs --write`(아이콘 RUID 직접 기입).
