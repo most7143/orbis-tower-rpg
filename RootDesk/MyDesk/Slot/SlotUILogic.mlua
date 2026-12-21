@@ -515,9 +515,11 @@ script SlotUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method table PartItems(Component gear, string part, string job)
 		-- 그 부위 보유 장비: 장착할 수 있는 것 먼저, 높은 단계 순(같으면 번호 순).
+		-- 2026-12-18 사용자 확정: 편성 칸 누구든 장착 중인 장비는 보유 격자에 보이지 않는다(해제는 왼쪽 장착 칸에서).
+		local where = self:EquipWhere(gear)
 		local list = {}
 		for _, it in pairs(gear:ParseInv(gear.InvData)) do
-			if it.part == part then table.insert(list, it) end
+			if it.part == part and where[it.id] == nil then table.insert(list, it) end
 		end
 		table.sort(list, function(a, b)
 			local wa = gear:CanWear(a, job)
@@ -549,6 +551,32 @@ script SlotUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string WearerName(string job, string part)
+		-- 장비를 낄 수 있는 캐릭터 표시. 2026-12-18 사용자 확정:
+		-- 무기 = 직업 이름(CharJobTable.Name4, 예: 히어로), 나머지 부위 = 직업 계열(JobGroup: 전사·마법사·궁수·도적·해적). 공용("Any") = "공용".
+		if job == nil or job == "" then return "" end
+		if job == "Any" then return "공용" end
+		if self._T.jobGroups == nil then
+			self._T.jobGroups = {}
+			self._T.jobNames = {}
+			local jt = _DataService:GetTable("CharJobTable")
+			if jt ~= nil then
+				for r = 1, jt:GetRowCount() do
+					local id = jt:GetCell(r, "JobId")
+					if id ~= nil and id ~= "" then
+						self._T.jobGroups[id] = jt:GetCell(r, "JobGroup") or ""
+						self._T.jobNames[id] = jt:GetCell(r, "Name4") or ""
+					end
+				end
+			end
+		end
+		local out = self._T.jobGroups[job]
+		if part == "Weapon" then out = self._T.jobNames[job] end
+		if out == nil or out == "" then return job end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
 	method void PaintEqCard(Component gear, string slot, table eqItem)
 		-- 오른쪽 장착 장비 카드: 이름(굵게) → 단계·등급 칩 → 능력치 이름(작게) → 수치(크게) + 잠재 칩.
 		local L = 45
@@ -564,6 +592,7 @@ script SlotUILogic extends Logic
 			self:SetChip("/EqCard/Tier", "", "")
 			self:SetChip("/EqCard/Grade", "", "")
 			self:SetChip("/EqCard/Pot", "", "")
+			self:SetChip("/EqCard/Who", "", "")
 			if isvalid(statName) then statName.TextGUIRendererComponent.Text = "" end
 			if isvalid(statVal) then statVal.TextGUIRendererComponent.Text = "" end
 			return
@@ -580,6 +609,12 @@ script SlotUILogic extends Logic
 		local grade = self:Get("/EqCard/Grade")
 		if isvalid(tier) and isvalid(grade) then
 			grade.UITransformComponent.anchoredPosition = Vector2(L + tier.UITransformComponent.RectSize.x + 6, grade.UITransformComponent.anchoredPosition.y)
+		end
+		-- 낄 수 있는 캐릭터 이름 칩(어두운 회색 알약, 2026-12-18 사용자 확정). 공용 장비는 "공용".
+		self:SetChip("/EqCard/Who", self:WearerName(eqItem.job, slot), "")
+		local who = self:Get("/EqCard/Who")
+		if isvalid(who) and isvalid(grade) then
+			who.UITransformComponent.anchoredPosition = Vector2(grade.UITransformComponent.anchoredPosition.x + grade.UITransformComponent.RectSize.x + 6, who.UITransformComponent.anchoredPosition.y)
 		end
 		if isvalid(statName) then statName.TextGUIRendererComponent.Text = _EquipUILogic:StatName(slot) end
 		local val = "+" .. _EquipUILogic:Num(_EquipUILogic:StatPct(gear, eqItem.tier)) .. "%"
