@@ -5,6 +5,7 @@ script UnlockRules extends Logic
 	-- UnlockTable.csv(Id,Name,Floor,Quest)가 원본: Quest = 끝내면 열리는 퀘스트 Id, Floor = 그 퀘스트의 목표 층(잠금 글자용).
 	-- 해금 전에는 그 콘텐츠 재화도 나오지 않는다(드롭하는 쪽에서 IsOpen 검사).
 	-- 계정 레벨업 보상: 레벨마다 금색 메소 MesoPerLevel × 새 레벨, 다이아 DiaPerLevel (해금 연동 보너스 없음).
+	-- At = accept 이면 그 퀘스트를 받는 순간 열린다(비우면 보상까지 받아야 열림). Floor = 0 은 시작 튜토리얼 해금(잠금 글자 = 퀘스트 제목). (2026-12-22)
 	property integer MesoPerLevel = 100
 	property integer DiaPerLevel = 50
 
@@ -17,7 +18,7 @@ script UnlockRules extends Logic
 			for i = 1, t:GetRowCount() do
 				local id = t:GetCell(i, "Id")
 				if id ~= nil and id ~= "" then
-					table.insert(list, { id = id, name = t:GetCell(i, "Name") or id, floor = math.max(0, math.floor(tonumber(t:GetCell(i, "Floor")) or 0)), quest = t:GetCell(i, "Quest") or "" })
+					table.insert(list, { id = id, name = t:GetCell(i, "Name") or id, floor = math.max(0, math.floor(tonumber(t:GetCell(i, "Floor")) or 0)), quest = t:GetCell(i, "Quest") or "", accept = t:GetCell(i, "At") == "accept" })
 				end
 			end
 		else
@@ -30,16 +31,21 @@ script UnlockRules extends Logic
 		self._T.map = map
 		-- 퀘스트 순서 (QuestTable Order)
 		local qo = {}
+		local qn = {}
 		local qt = _DataService:GetTable("QuestTable")
 		if qt ~= nil then
 			for i = 1, qt:GetRowCount() do
 				local qid = qt:GetCell(i, "Id") or ""
-				if qid ~= "" then qo[qid] = math.floor(tonumber(qt:GetCell(i, "Order")) or i) end
+				if qid ~= "" then
+					qo[qid] = math.floor(tonumber(qt:GetCell(i, "Order")) or i)
+					qn[qid] = qt:GetCell(i, "Title") or ""
+				end
 			end
 		else
 			log_warning("[VRF] unlock QuestTable missing")
 		end
 		self._T.qorder = qo
+		self._T.qtitle = qn
 	end
 
 	method integer Floor(string id)
@@ -98,6 +104,15 @@ script UnlockRules extends Logic
 		self:EnsureTable()
 		local r = self._T.map[id]
 		if r == nil or r.quest == "" then return true end
+		if isvalid(player) then
+			---@type PlayerQuest
+			local pq = player:GetComponent("script.PlayerQuest")
+			if pq ~= nil and pq.QuestLoaded then
+				-- 새 시작 순서(2026-12-22) 전부터 하던 유저: 튜토리얼 해금은 모두 열린 채로 둔다
+				if pq.QuestLegacy and r.floor == 0 then return true end
+				if r.accept and pq.QuestCur == r.quest and pq.QuestState >= 1 then return true end
+			end
+		end
 		return self:QuestPassed(player, r.quest)
 	end
 
@@ -116,7 +131,10 @@ script UnlockRules extends Logic
 
 	method string LockText(string id)
 		-- 잠긴 버튼 글자 "N층 퀘스트" (그 층 클리어 퀘스트를 끝내면 열림).
-		return tostring(self:Floor(id)) .. "층 퀘스트"
+		local f = self:Floor(id)
+		local r = self._T.map[id]
+		if f <= 0 and r ~= nil then return "퀘스트 '" .. tostring((self._T.qtitle or {})[r.quest] or "") .. "'" end
+		return tostring(f) .. "층 퀘스트"
 	end
 
 	method table RewardFor(integer level)

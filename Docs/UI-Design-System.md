@@ -243,6 +243,7 @@ RUID는 manifest를 조회한다. 공통 상태 처리는 `UIButtonLogic.ThemeSk
 ### 중앙 정렬
 
 - **아이콘 그림은 반드시 `_IconLogic:Set(entity, ruid)`로 넣는다**(2026-12-05 사용자 확정). `ImageRUID`를 직접 바꾸면 원본 아이콘의 모서리 피벗 때문에 칸에서 어긋난다. 이 함수가 피벗·PreserveSprite·LocalPosition·LocalScale 보정을 같이 한다.
+- **메이플 아이콘(스킬·아이템·펫 등)은 MSW 공용 RUID를 쓰지 않는다**(2026-12-22). MSW에 공용으로 등록된 작은 그림은 4×4 압축으로 색이 뭉개져 있다. 외장 SSD 원본 `icon.png`를 `upload_sprites`(filter 0, 피벗 0.5)로 직접 올려 쓴다. 교체 목록·원본 경로: `output/ui/skill_icons_clean/manifest.json`(52개)·`output/ui/icons_clean_all/manifest.json`(164개). 원본을 못 찾아 손상된 채인 스킬 아이콘 15개: 직업 스킬 쇼다운 챌린지·포 시즌, 특성 처치 회복·역병 전이·그림자 반격·약자 사냥·알뜰 저축·넓은 시야·덤 한 번·반토막 범위·축복의 방벽, 펫 스킬 사신의 낫·눈송이 방패, 상태이상 화상, 옛 표(EngraveTable·SkillTable)의 정밀·처형·메소 사냥꾼.
 - UI 아이콘의 피벗은 (0.5, 0.5), 렌더러 LocalPosition은 (0, 0), LocalScale은 (1, 1)을 기본으로 한다.
 - 현재 스킬 아이콘은 **PreserveSpriteType.None**으로 표시한다. 원본 리소스의 피벗·위치를 따라가는 AspectOnly를 일괄 적용하지 않는다.
 - 정사각형 스킬 아이콘은 고정된 UI 사각형 중앙에 표시한다.

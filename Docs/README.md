@@ -90,7 +90,7 @@
 | ★ [Quest-System-Design.md](Quest-System-Design.md) | 퀘스트·미션 구조 |
 | [Account-System-UI-Implementation-Handoff.md](Account-System-UI-Implementation-Handoff.md) | 계정 레벨·계정 정보 UI 구현 기록 |
 
-콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 슬롯 3 · 각인 5 · 유물 8 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김.
+콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 시작 튜토리얼(슬롯·유물·출석·파견 보상·상점, 순서는 Quest-System-Design.md) · 특성 5 · 심연 6 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김.
 
 ## 7. UI 기준
 | 문서 | 내용 |

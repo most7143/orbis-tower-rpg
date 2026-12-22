@@ -5,7 +5,9 @@ script PlayerQuest extends Component
 	-- 상태: 0 받기 전 / 1 진행 중 / 2 달성(보상 대기). 모든 퀘스트를 끝내면 QuestCur = "".
 	-- 목표 종류:
 	--   도달형 floor(클리어 층) / level(계정 레벨) / boss(보스 1단계 이상 처치) — 현재 값을 읽어 판단 (수락 즉시 완료될 수 있음)
-	--   누적형 kill / draw / fuse / attend — 수락한 뒤 AddCount 로 센다 (디버그 판은 부르는 쪽에서 막음)
+	--   누적형 kill / fuse / enter(판 시작) / geared(장비를 낀 채 판 시작) / shop(상점 열기) 등 — 수락한 뒤 AddCount 로 센다 (디버그 판은 부르는 쪽에서 막음)
+	--   attend 는 누적형이지만 오늘 이미 받았으면 바로 달성 (하루 막히지 않게)
+	-- 시작 튜토리얼(2026-12-22): 입장 → 합성(+장착 강제, TutEquip) → 장비 끼고 입장 → 유물 → 파견 보상 → 상점 → 출석. 저장 v2.
 	-- 모든 판단·지급은 서버. 보상 받기 순서: 검사 → 다음 상태 먼저 저장(SetAndWait) → 지급 → Sync (출석과 같은 방식, 중복 지급 방지).
 	property string QuestKey = "OrbisQuestV1"
 	property string TableName = "QuestTable"
@@ -23,6 +25,12 @@ script PlayerQuest extends Component
 	-- 진행값 (목표 수 Count 까지)
 	@Sync
 	property integer QuestProg = 0
+	-- 장착 튜토리얼 대상 장비 번호 (0 = 없음). 퀘스트로 합성한 장비를 낄 때까지 유지, 저장됨
+	@Sync
+	property integer TutEquip = 0
+	-- 새 시작 순서 전부터 하던 유저 (튜토리얼 해금은 모두 열림)
+	@Sync
+	property boolean QuestLegacy = false
 	-- 요청 처리마다 +1 (클라이언트는 이 변화로 Msg·Result 를 읽는다)
 	@Sync
 	property integer QuestSeq = 0
@@ -82,6 +90,7 @@ script PlayerQuest extends Component
 			if self.RetryTimer <= 0 then self:LoadQuest() end
 			return
 		end
+		self:TutTick(delta)
 		self.EvalTimer = self.EvalTimer - delta
 		if self.EvalTimer <= 0 then
 			self.EvalTimer = 2
@@ -151,7 +160,7 @@ script PlayerQuest extends Component
 
 	@ExecSpace("ServerOnly")
 	method string Encode(string cur, integer state, integer prog)
-		return _HttpService:JSONEncode({ cur = cur, st = state, p = prog, v = 1 })
+		return _HttpService:JSONEncode({ cur = cur, st = state, p = prog, te = self.TutEquip, old = self.QuestLegacy and 1 or 0, v = 2 })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -177,6 +186,17 @@ script PlayerQuest extends Component
 			cur = tostring(t["cur"] or "")
 			state = math.max(0, math.min(2, math.floor(tonumber(t["st"]) or 0)))
 			prog = math.max(0, math.floor(tonumber(t["p"]) or 0))
+			self.TutEquip = math.max(0, math.floor(tonumber(t["te"]) or 0))
+			self.QuestLegacy = tonumber(t["old"]) == 1
+			if math.floor(tonumber(t["v"]) or 1) < 2 and cur ~= "Q001" then
+				-- 옛 순서 저장 → 새 순서: 1층을 깬 유저는 튜토리얼을 건너뛰고, 순서가 앞으로 간 퀘스트는 원래 위치 다음으로 옮긴다
+				self.QuestLegacy = true
+				local move = { Q004 = "Q016", Q011 = "Q016", Q012 = "Q016", Q015 = "Q016", Q010 = "Q022" }
+				if move[cur] ~= nil then cur, state, prog = move[cur], 0, 0 end
+				self._T.dirty = true
+				self.SaveTimer = self.SaveDelay
+				log("[VRF] quest migrate v2 cur=" .. cur)
+			end
 			-- 표에서 사라진 퀘스트면 다음 퀘스트 받기 전으로
 			if cur ~= "" and (self._T.byId or {})[cur] == nil then cur, state, prog = self:NextId(""), 0, 0 end
 		end
@@ -231,7 +251,49 @@ script PlayerQuest extends Component
 			if pb:BestStep(q.target) >= 1 then return 1 end
 			return 0
 		end
+		if q.type == "attend" then
+			---@type PlayerAttendance
+			local att = self.Entity:GetComponent("script.PlayerAttendance")
+			if att ~= nil and att.AttendLoaded and not att.AttendCanClaim then return q.count end
+		end
 		return -1
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean IsActive(string kind)
+		-- 지금 진행 중인 퀘스트가 그 종류인지.
+		local q = (self._T.byId or {})[self.QuestCur]
+		return self.QuestLoaded and self.QuestState == 1 and q ~= nil and q.type == kind
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetTutEquip(integer id)
+		-- 장착 튜토리얼 시작·끝 (바로 저장 예약).
+		if self.TutEquip == id then return end
+		self.TutEquip = id
+		self._T.dirty = true
+		self.SaveTimer = 0.5
+		log("[VRF] quest tutorial equip id=" .. tostring(id))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TutTick(number delta)
+		-- 0.2초마다: 대상 장비를 꼈거나 더는 낄 필요가 없으면 튜토리얼을 끝낸다.
+		if self.TutEquip <= 0 then return end
+		self._T.tutT = (self._T.tutT or 0) - delta
+		if self._T.tutT > 0 then return end
+		self._T.tutT = 0.2
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		if gear == nil or not gear.GearLoaded or gear:SlotJob(1) == "" then return end
+		if not gear:TutorialNeed(self.TutEquip) then self:SetTutEquip(0) end
+	end
+
+	@ExecSpace("Server")
+	method void RequestVisit(string kind)
+		-- 화면 구경 퀘스트 (지금은 상점만).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId or kind ~= "shop" then return end
+		if self:IsActive(kind) then self:AddCount(kind, 1) end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -299,6 +361,12 @@ script PlayerQuest extends Component
 		self.QuestState = 1
 		self.QuestProg = 0
 		self._T.dirty = false
+		-- 상점이 열리는 순간: 잠긴 동안 뽑아 둔 진열을 지금 해금 기준으로 다시 뽑는다
+		if self:IsActive("shop") then
+			---@type PlayerRoster
+			local rs = self.Entity:GetComponent("script.PlayerRoster")
+			if rs ~= nil then rs:ShopFirstOpen() end
+		end
 		self:Evaluate()
 		return self:Reply("ok", "accept:" .. self.QuestCur)
 	end
@@ -323,6 +391,8 @@ script PlayerQuest extends Component
 		for _, rw in ipairs(q.rewards) do
 			if rw.type == "meso" and (gear == nil or not gear.GearLoaded) then return self:Reply("notready", "") end
 			if rw.type == "dia" and (roster == nil or not roster.RosterLoaded) then return self:Reply("notready", "") end
+			if rw.type == "gear" and (gear == nil or not gear.GearLoaded or gear:SlotJob(1) == "") then return self:Reply("notready", "") end
+			if rw.type == "key" and (eng == nil or not eng.RelicLoaded) then return self:Reply("notready", "") end
 			if rw.type == "energy" then
 				if eng == nil or not eng.EnergyLoaded or att == nil then return self:Reply("notready", "") end
 				if eng._T.energyBusy == true then return self:Reply("busy", "") end
@@ -346,6 +416,11 @@ script PlayerQuest extends Component
 				gear:Flush()
 			elseif rw.type == "dia" then
 				roster:GiveDiamonds(rw.amount)
+			elseif rw.type == "gear" then
+				gear:GiveQuestWeapon(rw.amount)
+			elseif rw.type == "key" then
+				eng:AddTowerKeys(rw.amount)
+				eng:FlushRelics()
 			elseif rw.type == "energy" then
 				amount = att:GiveEnergy(eng, rw.amount, ds)
 				if amount < 0 then

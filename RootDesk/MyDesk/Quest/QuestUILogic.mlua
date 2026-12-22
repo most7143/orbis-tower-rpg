@@ -53,9 +53,10 @@ script QuestUILogic extends Logic
 	-- 2026-12-02 가이드 퀘스트 NPC 7명 (오르비스 원본, 웡키 제외): 키=이름|클립|원본 너비|원본 높이 (; 로 구분)
 	property string NpcList = "ifp=이프|9668cd0cf8744136a6024cbd5679b503|44|64;lisa=리사|84b13217f06346519d3db509b78ea8ef|52|72;neri=요정 네리|db06b62ac5aa44859709634931d5f626|72|88;edel=요정 에델|05e19af0768447a993058ab623d640da|72|88;shuri=슈리|daf8761ead8e4a2f87da3343d3993446|40|72;ick=시종 이크|b0142f946722461a8e1ad09a92a11350|72|48;minerva=여신 미네르바|3106f34872d04de58da29a4e7efb8e8e|76|92"
 	-- 보상 아이콘 (출석·로비 재화와 같은 그림)
-	property string MesoIcon = "02a489cccff24a139a6c3582a5871f58"
-	property string DiaIcon = "81462aeb825b4660991cef05651271cf"
+	property string MesoIcon = "7306f177114a4e76a9a172ee5ca61ca5"
+	property string DiaIcon = "87abc3c422b547a7bccbfdf2eae4154e"
 	property string EnergyIcon = "3d5c35546d4944598ed6e1be129ff12b"
+	property string KeyIcon = "d9880d123b7b439fb5e706ebb98ae2bc"
 	property number TypeSpeed = 40
 	property number GaugeWidth = 432
 	property number LobbyGaugeWidth = 76
@@ -173,6 +174,9 @@ script QuestUILogic extends Logic
 		if q.type == "level" then return "계정 레벨 " .. n end
 		if q.type == "draw" then return "장신구 뽑기 " .. n .. "회" end
 		if q.type == "fuse" then return "장비 합성 " .. n .. "회" end
+		if q.type == "enter" then return "탑 입장 " .. n .. "회" end
+		if q.type == "geared" then return "장비를 끼고 탑 입장" end
+		if q.type == "shop" then return "일일 상점 구경" end
 		if q.type == "attend" then return "출석 " .. n .. "회" end
 		if q.type == "offline" then return "파견 보상 받기" end
 		if q.type == "engrave" then return "특성 " .. n .. "회" end
@@ -199,6 +203,8 @@ script QuestUILogic extends Logic
 	method string IconOf(string kind)
 		if kind == "meso" then return self.MesoIcon end
 		if kind == "energy" then return self.EnergyIcon end
+		if kind == "key" then return self.KeyIcon end
+		if kind == "gear" then return self:RewardWeapon().ruid or self.DiaIcon end
 		return self.DiaIcon
 	end
 
@@ -206,7 +212,20 @@ script QuestUILogic extends Logic
 	method string NameOf(string kind)
 		if kind == "meso" then return "금색 메소" end
 		if kind == "energy" then return "입장 에너지" end
+		if kind == "key" then return "탑의 열쇠" end
+		if kind == "gear" then return self:RewardWeapon().name or "무기" end
 		return "다이아"
+	end
+
+	@ExecSpace("ClientOnly")
+	method table RewardWeapon()
+		-- 무기 보상 그림·이름: 1번 칸 직업의 1단계 무기 (서버 PlayerGear.GiveQuestWeapon 과 같은 장비).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return {} end
+		---@type PlayerGear
+		local gear = player:GetComponent("script.PlayerGear")
+		if gear == nil then return {} end
+		return gear:ItemInfo(_SlotUILogic:SlotJob(1), "Weapon", 1) or {}
 	end
 
 	@ExecSpace("ClientOnly")
@@ -547,7 +566,7 @@ script QuestUILogic extends Logic
 		local coin = false
 		if q ~= nil then
 			for _, rw in ipairs(q.rewards) do
-				if rw.type ~= "energy" then coin = true end
+				if rw.type == "meso" or rw.type == "dia" then coin = true end
 			end
 		end
 		if coin then _UISoundLogic:Play("meso_get") else _UISoundLogic:Play("reward_get") end
@@ -576,29 +595,31 @@ script QuestUILogic extends Logic
 		self:Close()
 		local ok, err = pcall(function()
 			if go == "stage" or go == "boss" then _LobbyUILogic:OpenStageSelect()
-			elseif go == "equip" then
-				-- 장비 뽑기: 하단 '뽑기' 탭의 [장비] 탭
-				_MainNavUILogic:SelectTab(4)
-				_EquipGachaUILogic:SetTab(1)
-			elseif go == "fuse" then _SlotUILogic:Open()
-			elseif go == "chargacha" then
-				-- 2026-12-03 캐릭터 뽑기 폐지: 뽑기 화면 [장비] 탭으로
-				_MainNavUILogic:SelectTab(4)
-				_EquipGachaUILogic:SetTab(1)
-			elseif go == "engrave" then _EngraveUILogic:Open()
-			elseif go == "relic" then
-				-- 2026-12-03 유물 뽑기는 뽑기 화면 [유물] 탭으로 옮김
-				_MainNavUILogic:SelectTab(4)
-				_EquipGachaUILogic:SetTab(3)
-			elseif go == "pet" then
-				_MainNavUILogic:SelectTab(4)
-				_EquipGachaUILogic:SetTab(2)
-			elseif go == "grace" then _GraceUILogic:Open()
-			elseif go == "cube" then _SlotUILogic:Open()
+			-- 성장 화면은 하단 메뉴로 성장 창을 먼저 연 뒤 탭을 고른다 (안쪽 화면만 켜면 창이 꺼져 있어 안 보인다, 2026-12-22)
+			elseif go == "equip" or go == "fuse" or go == "cube" then self:GoGrowth(1)
+			elseif go == "engrave" then self:GoGrowth(2)
+			elseif go == "grace" then self:GoGrowth(5)
+			elseif go == "pet" then self:GoShop(2)
+			elseif go == "relic" then self:GoShop(3)
+			elseif go == "shop" then self:GoShop(5)
 			elseif go == "offline" then _OfflineUILogic:Open()
 			elseif go == "attend" then _AttendanceUILogic:Open() end
 		end)
 		log("[VRF] quest go " .. go .. " ok=" .. tostring(ok) .. " " .. tostring(err))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GoGrowth(integer tab)
+		-- 성장 창을 열고 탭 고르기 (1 장비 2 특성 3 유물 4 펫 5 축복).
+		_MainNavUILogic:SelectTab(3)
+		_GrowthUILogic:SelectTab(tab)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void GoShop(integer tab)
+		-- 재화 창을 열고 탭 고르기 (2 펫 뽑기 3 유물 뽑기).
+		_MainNavUILogic:SelectTab(4)
+		_EquipGachaUILogic:SetTab(tab)
 	end
 
 	@ExecSpace("ClientOnly")

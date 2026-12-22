@@ -2003,7 +2003,46 @@ script PlayerGear extends Component
 		local ids = self:FuseIds(part, tier)
 		if #ids < need then return nil end
 		for i = 1, need do self._T.einv[ids[i]] = nil end
-		return self:NewItem(self:RandomJobFor(part), part, tier + 1)
+		-- 합성 퀘스트 중에는 바로 낄 수 있게 1번 칸 직업 장비로 만든다
+		local job = self:RandomJobFor(part)
+		---@type PlayerQuest
+		local quest = self.Entity:GetComponent("script.PlayerQuest")
+		if part ~= "Cape" and quest ~= nil and quest:IsActive("fuse") and self:SlotJob(1) ~= "" then job = self:SlotJob(1) end
+		return self:NewItem(job, part, tier + 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean TutorialNeed(integer id)
+		-- 그 장비가 아직 안 꼈고, 끼면 지금보다 좋은 칸이 있는지.
+		local it = (self._T.einv or {})[id]
+		if it == nil or self:EquippedSet()[id] ~= nil then return false end
+		for no = 1, self:SlotCount() do
+			if self:CanWear(it, self:SlotJob(no)) and self:EquippedTier(no, it.part) < it.tier then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TutorialMade(table ids)
+		-- 합성 퀘스트로 만든 장비 중 가장 높은 단계 하나를 장착 튜토리얼 대상으로 (QuestAdd 보다 먼저 부른다).
+		---@type PlayerQuest
+		local quest = self.Entity:GetComponent("script.PlayerQuest")
+		if quest == nil or not quest:IsActive("fuse") then return end
+		local best = nil
+		for _, id in ipairs(ids) do
+			local it = self._T.einv[id]
+			if it ~= nil and self:TutorialNeed(id) and (best == nil or it.tier > best.tier) then best = it end
+		end
+		if best ~= nil then quest:SetTutEquip(best.id) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void GiveQuestWeapon(integer n)
+		-- 퀘스트 보상: 1번 칸 직업의 1단계 무기 n개 (장착하지 않고 보유 칸으로).
+		local job = self:SlotJob(1)
+		for i = 1, n do self:NewItem(job, "Weapon", 1) end
+		self:SaveGear()
+		log("[VRF] quest weapon " .. job .. " x" .. tostring(n) .. " hold=" .. tostring(self:InvCount()))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2016,6 +2055,7 @@ script PlayerGear extends Component
 		if it == nil then return self:Reply("err_fuse", "efuse:" .. part .. ":" .. tostring(tier)) end
 		self:SaveGear()
 		log("[VRF] equip fuse " .. part .. " t" .. tostring(tier) .. "->" .. tostring(it.tier) .. " job=" .. it.job .. " id=" .. tostring(it.id) .. " hold=" .. tostring(self:InvCount()))
+		self:TutorialMade({ it.id })
 		self:QuestAdd("fuse", 1)
 		return self:Reply("ok", "efuse:" .. part .. ":" .. tostring(tier) .. ":" .. tostring(it.id))
 	end
@@ -2050,6 +2090,7 @@ script PlayerGear extends Component
 		local sl = {}
 		for k, v in pairs(sum) do table.insert(sl, k .. "x" .. tostring(v)) end
 		log("[VRF] equip autofuse n=" .. tostring(n) .. " result=" .. table.concat(idText, ".") .. " made=" .. table.concat(sl, ",") .. " hold=" .. tostring(self:InvCount()))
+		self:TutorialMade(ids)
 		self:QuestAdd("fuse", n)
 		return self:Reply("ok", "eauto:" .. tostring(n) .. ":" .. table.concat(idText, "."))
 	end

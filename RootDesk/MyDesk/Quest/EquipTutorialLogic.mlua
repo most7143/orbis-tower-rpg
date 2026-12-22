@@ -1,0 +1,201 @@
+@Logic
+script EquipTutorialLogic extends Logic
+
+	-- 장착 튜토리얼 (2026-12-22): 합성 퀘스트로 만든 장비를 낄 때까지 성장 > 장비 화면에서 누를 곳만 남기고 막는다.
+	-- 시작·끝은 서버 PlayerQuest.TutEquip(장비 번호, 0 = 없음)만 본다. 나갔다 들어와도 이어진다.
+	-- 두 걸음: 보유 칸의 그 장비 → [장착] 버튼. 화면은 ui/EquipTutorialUI (.builder-work/equip_tutorial/build.cjs).
+	property string RootPath = "/ui/EquipTutorialUI/Root"
+	property string LobbyMapName = "Lobby"
+	-- 합성 성공 연출을 보여 준 뒤 시작
+	property number StartDelay = 1.4
+	property number FadeTime = 0.2
+	-- 이만큼 지나도 끝나지 않으면 이번 접속에서는 풀어 준다 (화면이 갇히지 않게)
+	property number GiveUpTime = 90
+	property number HolePad = 8
+	property number LineWidth = 4
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 닫힌 상태로 시작.
+		self._T.on = false
+		self._T.alpha = 0
+		self._T.wait = 0
+		self._T.time = 0
+		self._T.gaveUp = 0
+		self._T.step = 0
+		self._T.resort = 0
+		local root = self:E("")
+		if isvalid(root) then root:SetEnable(false) end
+		log("[VRF] equip tutorial begin root=" .. tostring(isvalid(root)))
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string rel)
+		-- 화면 안 엔티티.
+		return _EntityService:GetEntityByPath(self.RootPath .. rel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOn()
+		-- 튜토리얼이 화면을 막고 있는지.
+		return self._T.on == true
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Target()
+		-- 지금 끼워야 할 장비 { id, part, no }. 없으면 nil.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) or player.CurrentMap.Name ~= self.LobbyMapName then return nil end
+		---@type PlayerQuest
+		local pq = player:GetComponent("script.PlayerQuest")
+		---@type PlayerGear
+		local gear = player:GetComponent("script.PlayerGear")
+		if pq == nil or not pq.QuestLoaded or pq.TutEquip <= 0 or gear == nil or not gear.GearLoaded then return nil end
+		if self._T.gaveUp == pq.TutEquip then return nil end
+		local it = gear:ParseInv(gear.InvData)[pq.TutEquip]
+		if it == nil then return nil end
+		for no = 1, _SlotUILogic.PartySlots do
+			if gear:CanWear(it, _SlotUILogic:SlotJob(no)) and gear:EquippedTier(no, it.part) < it.tier then
+				return { id = it.id, part = it.part, no = no }
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ToFront()
+		-- 가림막 그룹을 맨 뒤로 뺐다가 맨 앞으로 (전체 그리기 순서를 다시 매김, MainPanelLogic.PopupResort 와 같은 방법).
+		local g = _EntityService:GetEntityByPath("/ui/EquipTutorialUI")
+		if isvalid(g) then _UILogic:SetSiblingIndex(g.UITransformComponent, 0) end
+		_MainPanelLogic:PopupPinTop()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowGear(table t)
+		-- 성장 > 장비 화면을 열고 그 부위·편성 칸을 고른다.
+		_EquipFusionUILogic:Close()
+		_QuestUILogic:Close()
+		_MainNavUILogic:SelectTab(3)
+		_GrowthUILogic:SelectTab(1)
+		_SlotUILogic._T.slotNo = t.no
+		_SlotUILogic._T.slot = t.part
+		_SlotUILogic._T.selId = 0
+		_SlotUILogic:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity CellFor(integer id)
+		-- 보유 격자에서 그 장비 칸 (안 보이는 줄이면 그 줄로 옮긴다).
+		for i, it in ipairs(_SlotUILogic._T.gridList or {}) do
+			if it.id == id then
+				local cols = _SlotUILogic.GridCols
+				local row = math.floor((i - 1) / cols)
+				local top = _SlotUILogic._T.gridTop or 0
+				if row < top or row >= top + _SlotUILogic.GridRows then
+					top = math.min(row, _SlotUILogic:GridMaxTop())
+					_SlotUILogic._T.gridTop = top
+					_SlotUILogic:PaintGrid()
+				end
+				return _SlotUILogic:Get("/Equip/GridArea/C" .. tostring(i - top * cols))
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Box(string name, number x0, number y0, number x1, number y1)
+		-- 네 변 좌표로 판 하나 놓기.
+		local e = self:E(name)
+		if not isvalid(e) then return end
+		local tr = e.UITransformComponent
+		tr.RectSize = Vector2(math.max(0, x1 - x0), math.max(0, y1 - y0))
+		tr.anchoredPosition = Vector2((x0 + x1) / 2, (y0 + y1) / 2)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PointAt(Entity target, integer step, string text)
+		-- 대상만 뚫린 가림막 + 노란 테두리 + 안내 한 줄.
+		local r = _TooltipLogic:TargetRect(target)
+		if r == nil then return end
+		local p = self.HolePad
+		local x0, y0, x1, y1 = r.minX - p, r.minY - p, r.maxX + p, r.maxY + p
+		local far = 2400
+		self:Box("/DimT", -far, y1, far, far)
+		self:Box("/DimB", -far, -far, far, y0)
+		self:Box("/DimL", -far, y0, x0, y1)
+		self:Box("/DimR", x1, y0, far, y1)
+		local w = self.LineWidth
+		self:Box("/LineT", x0 - w, y1, x1 + w, y1 + w)
+		self:Box("/LineB", x0 - w, y0 - w, x1 + w, y0)
+		self:Box("/LineL", x0 - w, y0, x0, y1)
+		self:Box("/LineR", x1, y0, x1 + w, y1)
+		if self._T.step ~= step then
+			self._T.step = step
+			local tip = self:E("/Tip")
+			if isvalid(tip) then
+				local tr = tip.UITransformComponent
+				local half = tr.RectSize.x / 2
+				local x = math.max(-940 + half, math.min(940 - half, (x0 + x1) / 2))
+				tr.anchoredPosition = Vector2(x, y1 + w + 12 + tr.RectSize.y / 2)
+				tip:GetChildByName("Text").TextGUIRendererComponent.Text = text
+				_MainPanelLogic:UiRiseIn(tip, 0, 24, 0.25)
+			end
+			log("[VRF] equip tutorial step=" .. tostring(step) .. " rect=" .. tostring(math.floor(x0)) .. "," .. tostring(math.floor(y0)) .. "," .. tostring(math.floor(x1)) .. "," .. tostring(math.floor(y1)))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 시작 대기 → 걸음 표시 → 끝나면 서서히 사라짐.
+		local root = self:E("")
+		if not isvalid(root) then return end
+		local t = self:Target()
+		if t == nil then
+			self._T.on = false
+			self._T.wait = 0
+			self._T.time = 0
+		elseif not self._T.on then
+			local lv = _LevelUpUILogic.root
+			if _NicknameUILogic:IsBlocking() or (isvalid(lv) and lv.Enable) then self._T.wait = 0 end
+			self._T.wait = self._T.wait + delta
+			if self._T.wait >= self.StartDelay then
+				self:ShowGear(t)
+				self._T.on = true
+				self._T.step = 0
+				root:SetEnable(true)
+				self._T.resort = 0.35
+				self:ToFront()
+				log("[VRF] equip tutorial start id=" .. tostring(t.id) .. " part=" .. t.part .. " no=" .. tostring(t.no))
+			end
+		else
+			self._T.time = self._T.time + delta
+			-- 막 켜진 아래 화면(전투력 판 등)이 가림막 위에 그려지는 엔진 현상 → 잠시 뒤 한 번 더 맨 앞으로
+			if self._T.resort > 0 then
+				self._T.resort = self._T.resort - delta
+				if self._T.resort <= 0 then self:ToFront() end
+			end
+			if self._T.time > self.GiveUpTime then
+				self._T.gaveUp = t.id
+				log_warning("[VRF] equip tutorial give up id=" .. tostring(t.id))
+				return
+			end
+			if not _SlotUILogic._T.open or _SlotUILogic._T.slot ~= t.part or _SlotUILogic._T.slotNo ~= t.no then self:ShowGear(t) end
+			if _SlotUILogic._T.selId == t.id then
+				self:PointAt(_SlotUILogic:Get("/Equip/BtnWear"), 2, "장착을 누르세요")
+			elseif _SlotUILogic._T.busy <= 0 then
+				local cell = self:CellFor(t.id)
+				if isvalid(cell) then self:PointAt(cell, 1, "합성한 장비를 고르세요") end
+			end
+		end
+		local want = self._T.on and 1 or 0
+		if self._T.alpha ~= want then
+			local d = delta / math.max(0.01, self.FadeTime)
+			if want == 1 then self._T.alpha = math.min(1, self._T.alpha + d) else self._T.alpha = math.max(0, self._T.alpha - d) end
+			root.CanvasGroupComponent.GroupAlpha = self._T.alpha
+			if self._T.alpha <= 0 then
+				root:SetEnable(false)
+				log("[VRF] equip tutorial closed")
+			end
+		end
+	end
+end

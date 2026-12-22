@@ -154,13 +154,27 @@ script EquipGachaUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method boolean TabAllowed(integer tab)
+		-- 그 탭의 콘텐츠가 열렸는지 (1 심연 2 펫 3 유물 5 상점 6 패키지).
+		local ids = { "Abyss", "Pet", "Relic", "", "Shop", "Shop" }
+		local id = ids[tab] or ""
+		return id ~= "" and _UnlockRules:IsOpenLocal(id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer FirstTab()
+		-- 열린 첫 탭 (상점 우선, 없으면 0 = 재화 메뉴 잠김).
+		for _, t in ipairs({ 5, 3, 2, 1 }) do
+			if self:TabAllowed(t) then return t end
+		end
+		return 0
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetTab(integer tab)
 		-- 탭 바꾸기 (연출 중에도 허용). 펫·유물은 층수 해금 전이면 잠금 글자만 툴팁으로.
 		if self._T.tab == tab then return end
-		local lockId = ""
-		if tab == 1 then lockId = "Abyss" elseif tab == 2 then lockId = "Pet" elseif tab == 3 then lockId = "Relic" end
-		if lockId ~= "" and not _UnlockRules:IsOpenLocal(lockId) then return end
-		if tab == 4 then return end
+		if not self:TabAllowed(tab) then return end
 		self._T.tab = tab
 		self:ApplyTab()
 		log("[VRF] gacha tab=" .. tostring(tab))
@@ -174,16 +188,20 @@ script EquipGachaUILogic extends Logic
 		-- 2026-12-12: 장신구 뽑기 폐지(장신구는 심연에서 얻는다) → [장신구] 탭은 늘 숨김 (심연 상점 탭으로 바뀔 자리)
 		-- 2026-12-12: 탭 1 = [심연] 심연 상점 (AbyssShopUILogic, 해금 Abyss)
 		local tabs = { { self.tab1, "Abyss" }, { self.tab2, "Pet" }, { self.tab3, "Relic" }, { self.tab4, "Closed" } }
+		-- 2026-12-22: [상점]·[패키지]는 일일 상점 퀘스트를 받으면 열린다
+		local shopOn = self:TabAllowed(5)
 		local key = ""
 		for _, t in ipairs(tabs) do
 			local on = t[2] == "" or (t[2] ~= "Closed" and _UnlockRules:IsOpenLocal(t[2]))
 			key = key .. (on and "1" or "0")
 		end
-		if self._T.tabVisKey == key then return end
-		self._T.tabVisKey = key
+		local visKey = key .. (shopOn and "S" or "")
+		if self._T.tabVisKey == visKey then return end
+		self._T.tabVisKey = visKey
 		local k = 0
 		for _, fixed in ipairs({ self.tab0, self._T.tab6 }) do
-			if isvalid(fixed) then
+			if isvalid(fixed) and fixed.Enable ~= shopOn then fixed:SetEnable(shopOn) end
+			if isvalid(fixed) and shopOn then
 				fixed.UITransformComponent.anchoredPosition = Vector2(self.TabX0 + k * self.TabGap, fixed.UITransformComponent.anchoredPosition.y)
 				k = k + 1
 			end
@@ -201,7 +219,7 @@ script EquipGachaUILogic extends Logic
 		end
 		-- 지금 탭이 숨겨졌으면 첫 탭으로
 		local cur = self._T.tab or 5
-		if cur >= 1 and cur <= 4 and string.sub(key, cur, cur) == "0" and self._T.open then self:SetTab(5) end
+		if cur >= 1 and cur <= 4 and string.sub(key, cur, cur) == "0" and self._T.open then self:SetTab(self:FirstTab()) end
 		log("[VRF] gacha tabs visible=" .. key)
 	end
 
@@ -210,6 +228,10 @@ script EquipGachaUILogic extends Logic
 		-- [장비] = 장비 패널, [펫]·[유물] = PetRelicGachaUILogic 패널. 캐릭터 배너·결과·창은 항상 끈다.
 		local tab = self._T.tab
 		if tab < 1 or tab > 6 then tab = 5 end
+		if not self:TabAllowed(tab) then
+			local first = self:FirstTab()
+			if first > 0 then tab = first end
+		end
 		self._T.tab = tab
 		_UIButtonLogic:SetSelected(self.tab0, tab == 5)
 		if isvalid(self._T.tab6) then _UIButtonLogic:SetSelected(self._T.tab6, tab == 6) end
