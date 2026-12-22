@@ -115,6 +115,24 @@ script PlayerRoster extends Component
 	@Sync
 	property integer PkgLevel = 0
 
+	-- 성장 체감 개편 A(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 4-3): 파티 전투력 (판 밖 성장만, _PowerCalc:Calc). 저장 안 함, 로비에서만 PowerRecalcSec마다 다시 계산
+	@Sync
+	property integer PartyPower = 0
+	-- "직업:판밖공격력|…" 3명 (툴팁 구성원 순서)
+	@Sync
+	property string PowerData = ""
+	-- 전투력 판 툴팁용(A 4-4): "공격점수1,공격점수2,공격점수3|축=배율평균,…" (축 7개 Gear·Acc·Relic·Grace·Talent·Pet·Level)
+	@Sync
+	property string PowerTipData = ""
+	@HideFromInspector
+	property number PowerTimer = 0
+	-- 성장 체감 C(2026-12-22, 6-3): 전직(차수 오름) 연출 대기열. 저장 안 함.
+	-- TierUpData = "번호#직업:옛차수:새차수:옛전투력:새전투력;…" (최근 4개), 클라이언트는 본 번호보다 큰 것만 띄운다
+	@Sync
+	property integer TierUpSeq = 0
+	@Sync
+	property string TierUpData = ""
+
 	@HideFromInspector
 	property boolean RosterDirty = false
 	@HideFromInspector
@@ -162,6 +180,47 @@ script PlayerRoster extends Component
 			self:RefreshEnergyBuy()
 			self:RefreshShop()
 		end
+		self.PowerTimer = self.PowerTimer - delta
+		if self.PowerTimer <= 0 then
+			self.PowerTimer = _PowerCalc:Cfg("PowerRecalcSec", _PowerCalc.PowerRecalcSec)
+			self:RefreshPower()
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void RefreshPower()
+		-- 파티 전투력 다시 계산 (로비에서만, 판 안 탑 맵은 건너뜀). 값이 바뀌었을 때만 대입한다.
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) or map.Name ~= self.LobbyMapName then return end
+		local r = _PowerCalc:Calc(self.Entity)
+		if r == nil then return end
+		if r.power == self.PartyPower and r.data == self.PowerData then return end
+		self.PowerData = r.data
+		self.PartyPower = r.power
+		self._T.tierBase = nil
+		local scores, axisParts = {}, {}
+		for _, m in ipairs(r.members or {}) do table.insert(scores, tostring(math.floor(m.atkOut * m.skMul * m.jobMul + 0.5))) end
+		for _, k in ipairs(_PowerCalc:AxisKeys()) do
+			local sum, n = 0, 0
+			for _, m in ipairs(r.members or {}) do
+				sum = sum + _PowerCalc:AxisMul(k, (m.axes or {})[k] or 0)
+				n = n + 1
+			end
+			table.insert(axisParts, k .. "=" .. string.format("%.3f", n > 0 and sum / n or 1))
+		end
+		self.PowerTipData = table.concat(scores, ",") .. "|" .. table.concat(axisParts, ",")
+		log("[VRF] power total=" .. tostring(r.power) .. " " .. r.logText)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugPowerDump()
+		-- 테스트: 지금 편성의 파티 전투력 계산 내역을 로그로 (로비·탑 어디서나).
+		local r = _PowerCalc:Calc(self.Entity)
+		if r == nil then
+			log("[VRF] power dump not ready")
+			return
+		end
+		log("[VRF] power dump total=" .. tostring(r.power) .. " " .. r.logText .. " data=" .. r.data)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -220,6 +279,8 @@ script PlayerRoster extends Component
 					promoteCards = math.floor(tonumber(tt:GetCell(i, "PromoteCards")) or 0),
 					statPct = tonumber(tt:GetCell(i, "StatPct")) or 0,
 				}
+				-- 성장 체감 개편 C(2026-12-22): 공격력 전용 차수 보너스. 칸이 비면 StatPct (옛 식)
+				self._T.tiers[t].atkPct = tonumber(tt:GetCell(i, "AtkPct")) or self._T.tiers[t].statPct
 			end
 		end
 		local lt = _DataService:GetTable("CharLevelTable")
@@ -401,6 +462,23 @@ script PlayerRoster extends Component
 		return j.names[tier] or ""
 	end
 
+	method number TierAtkMul(integer oldTier, integer newTier)
+		-- 성장 체감 C: 전직으로 공격력이 몇 배가 되는지 = (1 + 새 차수 AtkPct) / (1 + 옛 차수 AtkPct). 전직 창·다음 전직 눈금 툴팁이 쓴다.
+		self:EnsureTables()
+		local a = self._T.tiers[oldTier]
+		local b = self._T.tiers[newTier]
+		if a == nil or b == nil then return 1 end
+		return (1 + b.atkPct / 100) / (1 + a.atkPct / 100)
+	end
+
+	method integer TierStartLevel(integer tier)
+		-- 그 차수가 시작되는 레벨 (없으면 0).
+		self:EnsureTables()
+		local t = self._T.tiers[tier]
+		if t == nil then return 0 end
+		return t.startLevel
+	end
+
 	method table SlotsFor(string jobId, integer tier)
 		-- 그 차수에서 칸별 스킬 Id. { slots = {키=Id}, skills = {빈 값 제외, 칸 순서} }
 		return self:SlotsForAwk(jobId, tier, 0)
@@ -426,14 +504,19 @@ script PlayerRoster extends Component
 	end
 
 	method table CharStat(string jobId, integer level, integer tier)
-		-- 능력치: round((기본 + 레벨당 × (레벨-1)) × (1 + 차수보너스/100)). UI도 같은 값을 쓴다.
+		-- 능력치: 체력·방어 = round((기본 + 레벨당 × (레벨-1)) × (1 + 차수 StatPct/100)). UI도 같은 값을 쓴다.
+		-- 성장 체감 개편 C(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 6-2): 공격력만 레벨업은 작게·전직 때 크게.
+		--   공격력 = round((기본 + 레벨당 × (min(Lv-1, 5) + LvAtkRateAfter × max(0, Lv-6))) × (1 + 차수 AtkPct/100)). LvAtkRateAfter 1 + AtkPct = StatPct 이면 옛 식과 같다.
 		self:EnsureTables()
 		local j = self._T.jobs[jobId]
 		if j == nil then return { atk = 0, hp = 0, def = 0 } end
 		local mul = 1 + self:StatPct(tier) / 100
 		local lv1 = level - 1
+		local tr = self._T.tiers[tier]
+		local atkMul = 1 + ((tr ~= nil and tr.atkPct) or self:StatPct(tier)) / 100
+		local atkLv = math.min(lv1, 5) + self:Cfg("LvAtkRateAfter", 1) * math.max(0, level - 6)
 		return {
-			atk = math.floor((j.baseAtk + j.atkPerLv * lv1) * mul + 0.5),
+			atk = math.floor((j.baseAtk + j.atkPerLv * atkLv) * atkMul + 0.5),
 			hp = math.floor((j.baseHp + j.hpPerLv * lv1) * mul + 0.5),
 			def = math.floor((j.baseDef + j.defPerLv * lv1) * mul + 0.5),
 		}
@@ -1393,8 +1476,46 @@ script PlayerRoster extends Component
 		-- 전직 개편: 레벨 구간에 닿으면 차수(외형)가 자동으로 오른다
 		local oldTier = c.tier
 		c.tier = self:TierForLevel(c.level)
-		if c.tier ~= oldTier then log("[VRF] roster auto tier job=" .. jobId .. " lv=" .. tostring(c.level) .. " tier " .. tostring(oldTier) .. "->" .. tostring(c.tier)) end
+		if c.tier ~= oldTier then
+			log("[VRF] roster auto tier job=" .. jobId .. " lv=" .. tostring(c.level) .. " tier " .. tostring(oldTier) .. "->" .. tostring(c.tier))
+			if c.tier > oldTier then
+				-- 한 번에 전직을 여러 번 넘으면 한 단계씩 따로 넣는다(창 차례로). 중간 단계 전투력은 그 차수 시작 레벨 기준으로 잠깐 계산한다.
+				local finalLv, finalTier = c.level, c.tier
+				for t = oldTier + 1, finalTier do
+					if t < finalTier then
+						c.tier = t
+						c.level = math.max(1, self:TierStartLevel(t))
+					else
+						c.tier = finalTier
+						c.level = finalLv
+					end
+					self:PushTierUp(jobId, t - 1, t)
+				end
+				c.tier = finalTier
+				c.level = finalLv
+			end
+		end
 		return math.floor(new - cur)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PushTierUp(string jobId, integer oldTier, integer newTier)
+		-- 전직 연출 대기열에 한 건 넣는다(성장 체감 C). 옛 전투력 = 직전 전직의 새 값(같은 순간 2번 넘을 때) 또는 지금 PartyPower, 새 전투력 = 지금 바로 계산.
+		local oldP = self.PartyPower
+		if self._T.tierBase ~= nil and _UtilLogic.ElapsedSeconds - (self._T.tierBaseAt or 0) < 0.3 then oldP = self._T.tierBase end
+		local newP = oldP
+		local r = _PowerCalc:Calc(self.Entity)
+		if r ~= nil then newP = r.power end
+		self._T.tierBase = newP
+		self._T.tierBaseAt = _UtilLogic.ElapsedSeconds
+		self.TierUpSeq = self.TierUpSeq + 1
+		local entry = tostring(self.TierUpSeq) .. "#" .. jobId .. ":" .. tostring(oldTier) .. ":" .. tostring(newTier) .. ":" .. tostring(oldP) .. ":" .. tostring(newP)
+		local list = {}
+		for part in string.gmatch(self.TierUpData or "", "[^;]+") do table.insert(list, part) end
+		table.insert(list, entry)
+		while #list > 4 do table.remove(list, 1) end
+		self.TierUpData = table.concat(list, ";")
+		log("[VRF] tierup push " .. entry)
 	end
 
 	@ExecSpace("ServerOnly")

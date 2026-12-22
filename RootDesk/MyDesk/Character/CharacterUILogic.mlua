@@ -187,6 +187,13 @@ script CharacterUILogic extends Logic
 				end
 			end
 		end
+		-- 다음 전직 눈금: 툴팁 "Lv13 전직 · 공격력 ×1.11"
+		local ntBtn = self:E("Detail/LvGauge/NextTier")
+		self:Bind(ntBtn, function() self:ShowNextTierTip() end)
+		if isvalid(ntBtn) then
+			_TooltipLogic:Register(ntBtn, function() self:ShowNextTierTip() end)
+			table.insert(self._T.tipTargets, ntBtn)
+		end
 		-- 경험의 서 (1종): 툴팁으로 권당 경험치
 		local book = self:E("Detail/LvGauge/Icon")
 		self:Bind(book, function() self:ShowBookTip() end)
@@ -233,6 +240,7 @@ script CharacterUILogic extends Logic
 		self:TickBurst(delta)
 		self:TickUpFail(delta)
 		self:TickUpFx(delta)
+		self:TickMulFloat(delta)
 		if self._T.msgUntil ~= nil and self._T.clock >= self._T.msgUntil then
 			self._T.msgUntil = nil
 			self:SetText("Detail/Msg", "", nil)
@@ -790,6 +798,22 @@ script CharacterUILogic extends Logic
 			self:SetText("Detail/LvGauge/Text", "MAX", nil)
 		else
 			self:SetText("Detail/LvGauge/Text", self:Comma(have) .. " / " .. self:Comma(needBooks), nil)
+		end
+		-- 성장 체감 C(2026-12-22): 비약 게이지 위 다음 전직 눈금 (차수 아이콘, 누르면 "Lv13 전직 · 공격력 ×1.11")
+		local nte = self:E("Detail/LvGauge/NextTier")
+		if isvalid(nte) then
+			local nt = (tier or 1) + 1
+			local showNt = c.unlocked and nt <= 5 and self._T.tierIcons ~= nil and self._T.tierIcons[nt] ~= nil
+			if nte.Enable ~= showNt then nte:SetEnable(showNt) end
+			if showNt then
+				if self._T.nextTierShown ~= nt then
+					self._T.nextTierShown = nt
+					_IconLogic:Set(nte, self._T.tierIcons[nt])
+				end
+				self._T.nextTierTip = { lv = roster:TierStartLevel(nt), mul = roster:TierAtkMul(nt - 1, nt) }
+			else
+				self._T.nextTierTip = nil
+			end
 		end
 		self:SetText("Detail/BtnLv1/Cost/Text", self:Comma(needMeso), mesoHave >= needMeso and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
 		self:SetShown("Detail/BtnLv1/Cost", not maxed)
@@ -1532,6 +1556,57 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ShowNextTierTip()
+		-- 다음 전직 눈금 툴팁: 시작 레벨과 공격력 배율 한 줄 (2026-12-22 성장 체감 C).
+		local t = self._T.nextTierTip
+		local e = self:E("Detail/LvGauge/NextTier")
+		if t == nil or not isvalid(e) then return end
+		_TooltipLogic:ShowText(e, "Lv" .. tostring(t.lv) .. " 전직", "공격력 ×" .. string.format("%.2f", t.mul))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowMulFloat(string txt)
+		-- 스킬 큰 아이콘 오른쪽 위에 초록 배율 글자: 0.25초 위로+페이드 등장 → 0.6초 머묾 → 0.35초 위로+페이드 사라짐.
+		local e = self:E("Detail/SkillInfo/MulFloat")
+		if not isvalid(e) then return end
+		e.TextGUIRendererComponent.Text = txt
+		e.UITransformComponent.anchoredPosition = Vector2(-250, 108)
+		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = 0 end
+		e:SetEnable(true)
+		self._T.mulFloat = { t = 0 }
+		log("[VRF] charui skill mul float " .. txt)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickMulFloat(number delta)
+		-- ShowMulFloat 진행: y 108 → 132(등장) → 150(사라짐), 알파 0 → 1 → 0.
+		local f = self._T.mulFloat
+		if f == nil then return end
+		local e = self:E("Detail/SkillInfo/MulFloat")
+		if not isvalid(e) then self._T.mulFloat = nil return end
+		f.t = f.t + delta
+		local t = f.t
+		local y = 132
+		local a = 1
+		if t < 0.25 then
+			local p = t / 0.25
+			p = 1 - (1 - p) * (1 - p)
+			y = 108 + 24 * p
+			a = p
+		elseif t > 0.85 then
+			local p = math.min(1, (t - 0.85) / 0.35)
+			y = 132 + 18 * p
+			a = 1 - p
+		end
+		e.UITransformComponent.anchoredPosition = Vector2(-250, y)
+		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = a end
+		if t >= 1.2 then
+			e:SetEnable(false)
+			self._T.mulFloat = nil
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void PlayUpFx(boolean ok)
 		-- 강화 결과 이펙트: 큰 아이콘 위에서 프레임 그림을 차례로 바꿔 재생 (성공 = 빛나는 나무·단풍잎, 실패 = 검게 타며 흩어짐).
 		local e = self:E("Detail/SkillInfo/UpFx")
@@ -1636,6 +1711,12 @@ script CharacterUILogic extends Logic
 			_UISoundLogic:Play("success")
 			-- 2026-12-10: 성공 글자 알림 없음 → 큰 아이콘 위 성공 이펙트 (끝 무렵 화면 반영)
 			if show then self:PlayUpFx(true) end
+			-- 성장 체감 C(2026-12-22): 돌파가 열리는 Lv3·5·7은 레벨 배율 상승폭을 초록 "×1.20"으로 띄운다
+			local nlv = math.floor(tonumber(lv) or 0)
+			if nlv == 3 or nlv == 5 or nlv == 7 then
+				local m = deck:LvMulOf(nlv) / math.max(0.0001, deck:LvMulOf(nlv - 1))
+				self:ShowMulFloat("×" .. string.format("%.2f", m))
+			end
 			log("[VRF] charui skill up success id=" .. id .. " lv=" .. lv)
 		elseif failId ~= nil then
 			_UISoundLogic:Play("fail")

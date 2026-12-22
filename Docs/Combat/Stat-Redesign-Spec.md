@@ -1,4 +1,4 @@
-> 최신 기준: 2026-12-08 · 상태: 일부 유효 — 물리/마법·속성·명중/회피 능력치 설계(구현됨). 스킬 칸·스킬 개편 관련 언급은 옛 기록이며 스킬은 `../Character-Skill-System.md`
+> 최신 기준: 2026-12-22 · 상태: 일부 유효 — 물리/마법·속성·명중/회피 능력치 설계(구현됨). 스킬 칸·스킬 개편 관련 언급은 옛 기록이며 스킬은 `../Character-Skill-System.md`
 
 # 전투 능력치 개편 명세 — 물리/마법 · 속성 · 명중/회피
 
@@ -38,7 +38,7 @@
 
 | 항목 | 지금 | 위치 |
 |---|---|---|
-| 캐릭터 기본 능력치 | 공격력·체력·방어력. `(기본 + 레벨당×(Lv-1)) × (1+차수 보너스%)` | `Character/PlayerRoster.mlua` `CharStat`, `StatPct` / `Data/CharJobTable.csv`(BaseAtk·BaseHp·BaseDef·…PerLv), `CharTierTable.csv`(StatPct) |
+| 캐릭터 기본 능력치 | 체력·방어력 = `(기본 + 레벨당×(Lv-1)) × (1+차수 StatPct%)`. 공격력 = `(기본 + 레벨당×(min(Lv-1,5) + LvAtkRateAfter×max(0,Lv-6))) × (1+차수 AtkPct%)`(2026-12-22, 레벨업은 작게·전직 때 크게, `../Character-Skill-System.md`) | `Character/PlayerRoster.mlua` `CharStat` / `Data/CharJobTable.csv`(BaseAtk·BaseHp·BaseDef·…PerLv), `CharTierTable.csv`(StatPct·AtkPct), `CharConfig.csv`(LvAtkRateAfter 0.32) |
 | 판 시작 능력치 | 구성원별 `actorBase` = 캐릭터 값 × 계정 % + 편성 칸 장비(무기→공격, 투구→체력, 갑옷→방어) | `Tower/TowerRunManager.mlua` 약 3380~3425행 (`RecalcStats` 부근) |
 | 공격력 | `ActorAtk` = 기본 × (1 + AtkPct + 무기 강화 + 여신)% | `TowerRunManager.ActorAtk` |
 | 주는 피해 | 공격력(숙련도 최소~최대) × `1 - 몬스터방어/(몬스터방어+DefConstant 100)` × 여러 % | `ActorHitDamage`, `PlayerHitDamage`(2574행) |

@@ -1,0 +1,274 @@
+@Logic
+script PowerCalc extends Logic
+
+	-- 성장 체감 개편 A·B (2026-12-22, Docs/Plans/20261222-Growth-Feel.md 4·5절)
+	-- 1) 판 밖 공격력 축 곱 계층: OutMul = Π 축k (1 + R_k × 축k 공격력 % 합 / 100). 축 = Gear·Acc·Relic·Grace·Talent·Pet·Level.
+	--    축 안에서는 더하고(증가), 축끼리는 곱한다(추가). TowerRunManager.ActorAtk 도 이 함수(OutMulOf)를 쓴다.
+	-- 2) 파티 전투력 Calc(player): 판 밖 성장만으로 구성원 3명의 공격·체력·방어 점수를 합친 숫자 (로비 PlayerRoster.PartyPower).
+	-- 수치는 RunConfig 같은 이름 줄이 덮어쓴다(아래 기본값과 같게 둔다).
+
+	property string RunConfigTableName = "RunConfig"
+	-- 모든 축 공통 환산 계수 R (5-4절 환산으로 확정)
+	property number OutAxisRate = 0.42
+	-- 축별 덮어쓰기 "Relic=0.45|Grace=0.4" (| 또는 , 구분). 비면 공통 값
+	property string OutAxisRateList = "Level=1"
+	-- 0이면 옛 합산 식 (되돌리기·비교용)
+	property integer OutAxisOn = 1
+	property number PowerAtkW = 10
+	property number PowerHpW = 1
+	property number PowerDefW = 5
+	property number PowerRecalcSec = 0.5
+	-- 판 시작 장비 1단계 기본값 계산용 (TowerRunManager 와 같은 키)
+	property number SlotStatStep = 0.1
+
+	method void LoadCfg()
+		-- RunConfig 를 한 번 읽어 숫자 키는 _T.cfg 에, OutAxisRateList 는 글자 그대로 둔다. 없으면 속성 기본값.
+		if self._T.cfg ~= nil then return end
+		self._T.cfg = {}
+		local ds = _DataService:GetTable(self.RunConfigTableName)
+		if ds ~= nil then
+			for i = 1, ds:GetRowCount() do
+				local k = ds:GetCell(i, "Key")
+				local raw = ds:GetCell(i, "Value")
+				if k ~= nil and k ~= "" then
+					if k == "OutAxisRateList" then
+						self.OutAxisRateList = raw or ""
+					else
+						local v = tonumber(raw)
+						if v ~= nil then self._T.cfg[k] = v end
+					end
+				end
+			end
+		end
+		self.OutAxisRate = self:Cfg("OutAxisRate", self.OutAxisRate)
+		self.OutAxisOn = math.floor(self:Cfg("OutAxisOn", self.OutAxisOn))
+		self.SlotStatStep = self:Cfg("SlotStatStep", self.SlotStatStep)
+		self._T.rates = {}
+		for entry in string.gmatch(self.OutAxisRateList or "", "[^,|]+") do
+			local k, v = string.match(entry, "^%s*([%a]+)%s*=%s*([%d%.]+)%s*$")
+			if k ~= nil and tonumber(v) ~= nil then self._T.rates[k] = tonumber(v) end
+		end
+		log("[VRF] power cfg R=" .. tostring(self.OutAxisRate) .. " list=" .. tostring(self.OutAxisRateList) .. " on=" .. tostring(self.OutAxisOn))
+	end
+
+	method number Cfg(string key, number fallback)
+		-- RunConfig 숫자 값 (없으면 fallback).
+		self:LoadCfg()
+		local v = self._T.cfg[key]
+		if v == nil then return fallback end
+		return v
+	end
+
+	method boolean AxisOn()
+		-- 곱 계층을 쓰는지 (RunConfig OutAxisOn).
+		self:LoadCfg()
+		return self.OutAxisOn == 1
+	end
+
+	method table AxisKeys()
+		-- 판 밖 공격력 축 순서 (로그·툴팁 순서).
+		return { "Gear", "Acc", "Relic", "Grace", "Talent", "Pet", "Level" }
+	end
+
+	method number AxisRate(string k)
+		-- 축 k 의 환산 계수 R_k (OutAxisRateList 덮어쓰기 > OutAxisRate).
+		self:LoadCfg()
+		local v = (self._T.rates or {})[k]
+		if v ~= nil then return v end
+		return self.OutAxisRate
+	end
+
+	method number AxisMul(string k, number pct)
+		-- 축 하나의 배율 = 1 + R_k × 합 / 100 (0.01 아래로 내려가지 않게).
+		return math.max(0.01, 1 + self:AxisRate(k) * (pct or 0) / 100)
+	end
+
+	method number OutMulOf(table axes)
+		-- 축별 곱 OutMul. OutAxisOn = 0 이면 1 + Σ/100 (옛 합산과 같은 뜻의 값).
+		local sum = 0
+		local mul = 1
+		for _, k in ipairs(self:AxisKeys()) do
+			local v = (axes or {})[k] or 0
+			sum = sum + v
+			mul = mul * self:AxisMul(k, v)
+		end
+		if not self:AxisOn() then return math.max(0.01, 1 + sum / 100) end
+		return mul
+	end
+
+	method number AxisSum(table axes)
+		-- 축 값 합 (옛 식에서 한 바구니에 더해지던 몫).
+		local sum = 0
+		for _, k in ipairs(self:AxisKeys()) do sum = sum + ((axes or {})[k] or 0) end
+		return sum
+	end
+
+	method string AxisText(table axes)
+		-- 로그용 "Gear:12,Acc:0,..."
+		local parts = {}
+		for _, k in ipairs(self:AxisKeys()) do table.insert(parts, k .. ":" .. string.format("%.1f", (axes or {})[k] or 0)) end
+		return table.concat(parts, ",")
+	end
+
+	-- ───────────────────────── 파티 전투력 (서버) ─────────────────────────
+
+	method void LoadTables()
+		-- 직업 피해 배율(CharJobTable DmgMul), 장비 1단계 값(EquipTable), 레벨 효과(CharLevelEffectTable)를 한 번 읽는다.
+		if self._T.jobMul ~= nil then return end
+		self._T.jobMul = {}
+		local jt = _DataService:GetTable("CharJobTable")
+		if jt ~= nil then
+			for i = 1, jt:GetRowCount() do
+				local id = jt:GetCell(i, "JobId")
+				if id ~= nil and id ~= "" then self._T.jobMul[id] = tonumber(jt:GetCell(i, "DmgMul")) or 1 end
+			end
+		end
+		self._T.equip1 = {}
+		local et = _DataService:GetTable("EquipTable")
+		if et ~= nil then
+			for i = 1, et:GetRowCount() do
+				local slot = et:GetCell(i, "Slot")
+				local job = et:GetCell(i, "Job") or ""
+				if job == "" and (tonumber(et:GetCell(i, "Tier")) or 0) == 1 and slot ~= nil then
+					self._T.equip1[slot] = tonumber(et:GetCell(i, "StatValue")) or 0
+				end
+			end
+		end
+		self._T.lvRows = {}
+		local lt = _DataService:GetTable("CharLevelEffectTable")
+		if lt ~= nil then
+			for i = 1, lt:GetRowCount() do
+				table.insert(self._T.lvRows, { job = lt:GetCell(i, "JobId") or "", lv = tonumber(lt:GetCell(i, "Level")) or 999, eff = lt:GetCell(i, "Effect") or "", v = tonumber(lt:GetCell(i, "Value")) or 0, sid = lt:GetCell(i, "SkillId") or "" })
+			end
+		end
+	end
+
+	method any Calc(Entity player)
+		-- 파티 전투력 = 반올림(Σ 구성원 (공격 점수 × PowerAtkW + 체력 점수 × PowerHpW + 방어 점수 × PowerDefW)).
+		-- 공격 점수 = A0 × OutMul × SkMul × JobMul. 판 안 상점·돌파·버프는 넣지 않는다. 불러오기 전이면 nil.
+		-- 반환 { power, data = "직업:판밖공격력|…", members = { {job, a0, outMul, axes, skMul, jobMul, atkOut, hp, def} ×3 }, logText }
+		if not isvalid(player) then return nil end
+		---@type PlayerRoster
+		local roster = player:GetComponent("script.PlayerRoster")
+		if roster == nil or not roster.RosterLoaded then return nil end
+		self:LoadTables()
+		---@type PlayerEngrave
+		local eng = player:GetComponent("script.PlayerEngrave")
+		---@type PlayerGear
+		local gear = player:GetComponent("script.PlayerGear")
+		---@type PlayerTalent
+		local talentC = player:GetComponent("script.PlayerTalent")
+		---@type PlayerPet
+		local petC = player:GetComponent("script.PlayerPet")
+		---@type PlayerSkillDeck
+		local deck = player:GetComponent("script.PlayerSkillDeck")
+		local party = roster:RunPartyData()
+		if party == nil then return nil end
+		local account = {}
+		local relic, grace = {}, {}
+		if eng ~= nil and eng.AccountLoaded then
+			account = eng:AccountBonuses()
+			relic = eng:RelicValues()
+			grace = eng:GraceValues()
+		end
+		local talent = {}
+		-- 로비에서 0.5초마다 다시 계산하므로 특성·장비의 판 시작용 [VRF] 로그는 이 계산 동안 끈다(_T.quiet)
+		self._T.quiet = true
+		if talentC ~= nil then talent = talentC:TalentRunData().values or {} end
+		local gr = { slots = {}, party = { slots = {}, bonus = {} } }
+		if gear ~= nil and gear.GearLoaded then gr = gear:GearRunData() end
+		self._T.quiet = false
+		local slotBonus = gr.party.bonus or {}
+		local pr = { atkPct = 0, eff = {} }
+		if petC ~= nil and petC.PetLoaded then pr = petC:PetRunData() end
+		-- 판 시작 Bonus 의 판 밖 몫 (계정 레벨·특성·축복·유물·장비 단계). 계정 몫은 TowerRunManager.Bonus 의 accountBonus 와 같다.
+		local function outBonus(key)
+			return (account[key] or 0) + (talent[key] or 0) + (grace[key] or 0) + (relic[key] or 0) + (slotBonus[key] or 0)
+		end
+		local slotLv = {}
+		for kv in string.gmatch(deck ~= nil and deck.SlotLevels or "", "[^,]+") do
+			local k, v = string.match(kv, "([^=]+)=(%d+)")
+			if k ~= nil then slotLv[k] = tonumber(v) end
+		end
+		local members = {}
+		local dataParts, logParts = {}, {}
+		local power = 0
+		for no, d in ipairs(party.list or {}) do
+			local job = d.jobId or ""
+			local s = (gr.slots or {})[no] or {}
+			local pot = s.pot or {}
+			local lvs = s.lv or {}
+			-- 장신구 3칸 + 세트 (TowerRunManager.LoadAccountAccessories 와 같은 규칙)
+			local accFx = {}
+			if gear ~= nil and gear.GearLoaded and job ~= "" then
+				local sets = {}
+				for _, it in pairs(gear:AccEquippedFor(job)) do
+					for _, o in ipairs(it.opts or {}) do accFx[o[1]] = (accFx[o[1]] or 0) + (tonumber(o[2]) or 0) end
+					if it.setId ~= nil and it.setId ~= "" then
+						local cur = sets[it.setId]
+						if cur == nil then sets[it.setId] = { n = 1, minStar = it.star or 0 } else
+							cur.n = cur.n + 1
+							if (it.star or 0) < cur.minStar then cur.minStar = it.star or 0 end
+						end
+					end
+				end
+				for setId, v in pairs(sets) do
+					if v.n >= 2 then
+						for _, e in ipairs(gear:AccSetEffects(setId, v.n, v.minStar)) do
+							if string.sub(e[1], 1, 3) ~= "Set" then accFx[e[1]] = (accFx[e[1]] or 0) + e[2] end
+						end
+					end
+				end
+			end
+			-- 캐릭터 레벨 효과
+			local lvFx = {}
+			for _, r in ipairs(self._T.lvRows) do
+				if r.job == job and r.lv <= (d.level or 0) and r.eff ~= "" and r.eff ~= "PassiveUp" and r.eff ~= "SkillPct" then lvFx[r.eff] = (lvFx[r.eff] or 0) + r.v end
+			end
+			local petAtk = tonumber(pr.atkPct) or 0
+			local petEff = pr.eff or {}
+			local axes = {
+				Gear = (slotBonus.AtkPct or 0) + (tonumber(pot.AtkPct) or 0),
+				Acc = accFx.AtkPct or 0,
+				Relic = relic.AtkPct or 0,
+				Grace = grace.AtkPct or 0,
+				Talent = talent.AtkPct or 0,
+				Pet = petAtk,
+				Level = lvFx.AtkPct or 0,
+			}
+			local outMul = self:OutMulOf(axes)
+			local weapon = (self._T.equip1.Weapon or 0) * (1 + self.SlotStatStep * (lvs.Weapon or 0)) * (1 + outBonus("WeaponPct") / 100)
+			local armorMul = 1 + outBonus("ArmorPct") / 100
+			local a0 = (d.atk or 0) * (1 + (account.AccountAtk or 0) / 100) + weapon
+			-- 판에 실제로 들고 가는 칸 스킬 (TowerRunManager 가 판 시작 때 쓰는 PlayerSkillDeck:RunSlots 와 같은 값).
+			-- 덱을 아직 못 불러왔으면 명단 값(d.slots)으로 대신한다.
+			local rs = nil
+			if deck ~= nil then rs = deck:RunSlots(job, math.floor(d.level or 1)) end
+			local runSlots = (rs ~= nil and rs.slots) or d.slots or {}
+			-- 스킬 배율: 열린 액티브 3칸(Main·Sub·Tech) 레벨 배율 평균
+			local skSum, skN = 0, 0
+			for _, key in ipairs({ "Main", "Sub", "Tech" }) do
+				local id = runSlots[key] or ""
+				if id ~= "" and (d.level or 1) >= (slotLv[key] or 1) and deck ~= nil then
+					local m = deck:LvMulOf(deck:SkillLevel(job, id))
+					skSum = skSum + m
+					skN = skN + 1
+				end
+			end
+			local skMul = skN > 0 and skSum / skN or 1
+			local jobMul = self._T.jobMul[job] or 1
+			local atkOut = a0 * outMul
+			local function outPct(key)
+				return outBonus(key) + (tonumber(pot[key]) or 0) + (accFx[key] or 0) + (lvFx[key] or 0) + (tonumber(petEff[key]) or 0)
+			end
+			local hp = ((d.hp or 0) * (1 + (account.AccountHp or 0) / 100) + (self._T.equip1.Cap or 0) * (1 + self.SlotStatStep * (lvs.Cap or 0)) * armorMul + (tonumber(pot.HpFlat) or 0)) * math.max(0.01, 1 + outPct("HpPct") / 100)
+			local def = ((d.def or 0) * (1 + (account.AccountDef or 0) / 100) + (self._T.equip1.Coat or 0) * (1 + self.SlotStatStep * (lvs.Coat or 0)) * armorMul + (tonumber(pot.DefFlat) or 0)) * math.max(0, 1 + outPct("DefPct") / 100)
+			local atkScore = atkOut * skMul * jobMul
+			power = power + atkScore * self:Cfg("PowerAtkW", self.PowerAtkW) + hp * self:Cfg("PowerHpW", self.PowerHpW) + def * self:Cfg("PowerDefW", self.PowerDefW)
+			table.insert(members, { job = job, a0 = a0, outMul = outMul, axes = axes, skMul = skMul, jobMul = jobMul, atkOut = atkOut, hp = hp, def = def })
+			table.insert(dataParts, job .. ":" .. tostring(math.floor(atkOut + 0.5)))
+			table.insert(logParts, "m" .. tostring(no) .. "=" .. job .. ":a0=" .. string.format("%.1f", a0) .. ",mul=" .. string.format("%.4f", outMul) .. ",sk=" .. string.format("%.3f", skMul) .. ",job=" .. tostring(jobMul) .. ",hp=" .. string.format("%.0f", hp) .. ",def=" .. string.format("%.1f", def) .. ",axes=" .. self:AxisText(axes))
+		end
+		return { power = math.floor(power + 0.5), data = table.concat(dataParts, "|"), members = members, logText = table.concat(logParts, " ") }
+	end
+end

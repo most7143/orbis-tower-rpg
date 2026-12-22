@@ -1,4 +1,4 @@
-> 최신 기준: 2026-12-12 · 상태: **현재 유효 — 효과 키 기준표** · 작성: 개발자 에이전트
+> 최신 기준: 2026-12-22 · 상태: **현재 유효 — 효과 키 기준표** · 작성: 개발자 에이전트
 > 새 표·코드에 효과 키를 넣을 때 이 표의 "남긴 키"만 쓴다. 아래 "없앤 키"는 표·코드 어디에도 남아 있지 않다.
 
 # 효과 키 통일 (같은 뜻 = 한 키)
@@ -66,3 +66,18 @@
 - `m._T.petRun = { eff = { EliteDmg = 20, MesoPct = 20, ClearHeal = 12 }, pets = {}, atkPct = 0 }` → `m:AccessoryBonus(u,"EliteDmg")`, `m:Bonus("MesoPct")`, `m:Bonus("ClearHeal")`.
 - `m._T.relic = { CdReduce = 4 }` → `m:AccessoryBonus(u,"CdReduce")`(각인 값 포함).
 - 클리어 회복 실측: `DebugStartFloor(1)` 뒤 `[VRF] stage clear heal pct= base= bonus=`.
+
+## 3. 출처에 따라 계산 자리가 다른 키 — `AtkPct` (2026-12-22 성장 체감 개편 B)
+
+키 이름·표 값·툴팁 문구("공격력 +N%")는 그대로다. 바뀐 것은 **더해지는 자리**다(`TowerRunManager.ActorAtk`, 축 공용 식 `Account/PowerCalc.mlua`).
+
+| 출처 | 뜻 | 계산 |
+|---|---|---|
+| 판 밖 7축: 장비(슬롯 단계 보상 `_T.slotBonus` + 잠재 `PotBonus`) · 장신구(3칸 + 세트) · 유물 · 축복 · 특성(판 시작 `TalentRunData` 값 `_T.talentOutAtk`) · 펫 · 캐릭터 레벨 효과(`CharLevelEffectTable`) | **축 안 증가** | 같은 축끼리 더한 뒤 축 배율 = 1 + R × 합/100, 축끼리 곱한다(`OutMul`). R = `RunConfig.OutAxisRate` 0.42, 레벨 효과 축만 `OutAxisRateList` `Level=1` |
+| 판 안: 직업 스킬·층 장비·거래·저주·층의 기운·판 안 축복 카드·탐욕·여신·상점 능력치 카드·버프·`WeaponEnhAtk`·판 중 조건부 특성(`TalentPartyApply` 등)·디버그 | **판 안 증가**(옛 뜻 그대로) | 한 바구니로 더해 (1 + 합/100) |
+| 계정 `AccountAtk`, 캐릭터 차수 `CharTierTable.AtkPct` | 이미 곱(추가) | 판 밖 기본 공격력 `A0`에 곱해져 있음 |
+
+- 구성원 공격력 = `A0` × (1 + 판 안 % 합/100) × `OutMul` + 체력→공격 전환(`HpToAtk`). 판 안 % = 옛 합(`Bonus("AtkPct")` + `GoddessBonus`) − 7축 몫이라 빠짐·이중 합산이 없다(`OutAxes(actor)`).
+- `OutAxisOn` 0이면 옛 합산 식(되돌리기·비교용).
+- 새 판 밖 공격력 효과를 만들 때: 위 7축 중 하나의 출처면 그 축에 들어가고, 새 축은 `PowerCalc.AxisKeys`·`TowerRunManager.OutAxes`에 같이 추가해야 로비 전투력과 판 안 피해가 같은 식이 된다.
+- `AtkPct` 외 키(Crit·HpPct·DefPct 등)는 바뀌지 않았다(축별 곱 없음).

@@ -1,0 +1,391 @@
+@Logic
+script PowerUILogic extends Logic
+
+	-- 파티 전투력 판 (2026-12-22, Docs/Plans/20261222-Growth-Feel.md 4절 · "전투력 UI C안 교체")
+	-- 로비·캐릭터·성장 화면에 PlayerRoster.PartyPower 를 띄운다. 받침 = 원본 강화창 '전투력 증가량' 칸(글자 지움, 초록 빛 판).
+	-- 왼쪽 작은 글자 "전투력" + 흰 숫자(쉼표). 바뀌면 숫자 굴림 + 숫자 오른쪽에 ▲N(초록)/▼N(빨강)이 위로 오르며 나타났다가 위로 사라짐 + 판 빛(알파만) + 소리.
+	-- 재화 탭·판 안(탑 맵)·팝업·모달·지역 선택 중에는 끈다. 로비 첫 불러오기 몇 초 동안의 변화는 연출 없이 바로 맞춘다.
+	-- 빌드: .builder-work/power_ui_c/build_PowerUI.cjs --write (아래 엔티티 속성은 빌더가 주입)
+
+	property Entity root = "34e722c7-af50-4b3b-8369-5cbba369b587"
+	property Entity plate = "0c6f4533-78ca-4bfb-b0c5-9719dc30f252"
+	property Entity glow = "af551e17-a3bd-4f9f-9a22-c1b3410e185d"
+	property TextGUIRendererComponent caption = "6b6b35b2-8525-411e-84d3-93bc9c44e621"
+	property TextGUIRendererComponent valueText = "e2230a8c-0a13-4d41-a609-41f9baa0333d"
+	property Entity delta = "ee2ff9bd-2f47-489d-a978-0277280a1761"
+	property Entity deltaArrow = "601668ad-3719-43e9-9bed-112c9838cfc7"
+	property TextGUIRendererComponent deltaText = "8718c45a-1fca-40c4-be70-55e4d44c5441"
+
+	-- 증가·감소 삼각형: 원본 Enchant.img/fullScreen_bonusStat/choiceBox/atkPow/highlight/animation_highlight/0 2배, 감소는 뒤집어 빨강 (output/ui/power_plate_c)
+	property string TriUpRUID = "37fc15ed86d647e1a5cbbd4a637f721d"
+	property string TriDownRUID = "1555569a4f3d42599dd90c867b213225"
+	-- 판 자리·크기 "x,y,폭,높이" (화면별). 로비는 가운데 기준(플레이 버튼 바로 위), 캐릭터·성장은 화면 위 가장자리 기준
+	property string LobbyPlate = "0,-137,416,60"
+	property string CharPlate = "453,-83,400,60"
+	property string GrowthPlate = "583,-83,298,60"
+	-- 연출
+	property number CountSec = 0.8
+	property number SettleSec = 4
+	property number GlowSec = 0.6
+	property number DeltaHoldSec = 1.5
+	property Color UpColor = Color(0.431, 0.878, 0.431, 1)
+	property Color DownColor = Color(0.95, 0.36, 0.36, 1)
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 처음엔 판 끔. 판 클릭(툴팁) 연결.
+		self._T.mode = ""
+		self._T.shown = nil
+		self._T.target = 0
+		self._T.count = nil
+		self._T.dl = nil
+		self._T.glowT = -1
+		self._T.settle = -1
+		self._T.handlers = {}
+		if isvalid(self.root) then self.root:SetEnable(false) end
+		if isvalid(self.delta) then self.delta:SetEnable(false) end
+		if isvalid(self.glow) then self:SetCg(self.glow, 0) end
+		if isvalid(self.deltaArrow) then _IconLogic:Set(self.deltaArrow, self.TriUpRUID) end
+		self:On(self.plate, function() self:ToggleTip() end)
+		log("[VRF] PowerUILogic begin (client)")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void On(Entity e, any fn)
+		-- 버튼 클릭 연결(끝날 때 해제하려고 기록).
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(ButtonClickEvent, fn)
+		table.insert(self._T.handlers, { e = e, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 연결 해제.
+		for _, r in ipairs(self._T.handlers or {}) do
+			if isvalid(r.e) then r.e:DisconnectEvent(ButtonClickEvent, r.h) end
+		end
+		self._T.handlers = {}
+	end
+
+	-- ───────────────────────── 공용 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method any Roster()
+		-- 내 PlayerRoster (불러오기 전이면 nil).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return nil end
+		---@type PlayerRoster
+		local r = player:GetComponent("script.PlayerRoster")
+		if r == nil or not r.RosterLoaded then return nil end
+		return r
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Comma(integer n)
+		-- 1234567 → "1,234,567" (음수 지원).
+		local neg = n < 0
+		local s = tostring(math.floor(math.abs(n)))
+		local out = ""
+		while string.len(s) > 3 do
+			out = "," .. string.sub(s, -3) .. out
+			s = string.sub(s, 1, string.len(s) - 3)
+		end
+		if neg then return "-" .. s .. out end
+		return s .. out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetCg(Entity e, number a)
+		-- CanvasGroup 알파 (없으면 붙인다).
+		if not isvalid(e) then return end
+		if not isvalid(e.CanvasGroupComponent) then e:AddComponent(CanvasGroupComponent) end
+		e.CanvasGroupComponent.GroupAlpha = a
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Nums(string csv)
+		-- "a,b,c,d" → 숫자 배열.
+		local out = {}
+		for v in string.gmatch(csv, "[^,]+") do table.insert(out, tonumber(v) or 0) end
+		return out
+	end
+
+	-- ───────────────────────── 판 표시 조건·자리 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method string WantMode()
+		-- 지금 판을 둘 화면: "lobby" / "char" / "growth" / "" (끔).
+		if not _MainNavUILogic:InLobby() then return "" end
+		if _MainNavUILogic:ModalBlocked() then return "" end
+		if _MainPanelLogic:PopupOpenName("") ~= "" then return "" end
+		if _RegionSelectLogic:IsOpen() then return "" end
+		local tab = _MainNavUILogic:VisibleTab()
+		if tab == 1 then return "lobby" end
+		if tab == 2 then return "char" end
+		if tab == 3 then return "growth" end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplyMode(string mode)
+		-- 화면별 판 자리·크기와 안쪽 배치. 로비 = 가운데 기준, 캐릭터·성장 = 위 가장자리 기준.
+		-- 안쪽: 왼쪽 "전투력"(56) · 숫자(왼쪽 정렬) · 숫자 끝 오른쪽에 ▲N/▼N.
+		local src = self.LobbyPlate
+		if mode == "char" then src = self.CharPlate elseif mode == "growth" then src = self.GrowthPlate end
+		local v = self:Nums(src)
+		local x, y, w, h = v[1] or 0, v[2] or 0, v[3] or 416, v[4] or 60
+		local rt = self.root.UITransformComponent
+		if mode == "lobby" then
+			rt.AnchorsMin = Vector2(0.5, 0.5)
+			rt.AnchorsMax = Vector2(0.5, 0.5)
+		else
+			rt.AnchorsMin = Vector2(0.5, 1)
+			rt.AnchorsMax = Vector2(0.5, 1)
+		end
+		rt.anchoredPosition = Vector2(x, y)
+		rt.RectSize = Vector2(w, h)
+		self.plate.UITransformComponent.RectSize = Vector2(w, h)
+		if isvalid(self.glow) then self.glow.UITransformComponent.RectSize = Vector2(w - 24, h - 20) end
+		if isvalid(self.caption) then self.caption.Entity.UITransformComponent.anchoredPosition = Vector2(-w / 2 + 18 + 28, 0) end
+		local left = -w / 2 + 82
+		local right = w / 2 - 14
+		local vt = self.valueText.Entity.UITransformComponent
+		vt.RectSize = Vector2(right - left, h - 8)
+		vt.anchoredPosition = Vector2((left + right) / 2, 0)
+		-- 좁은 판(성장 화면 298)은 숫자 28, 넓은 판은 32 (▲N 자리 확보)
+		self._T.numSize = 32
+		if w < 360 then self._T.numSize = 28 end
+		self.valueText.FontSize = self._T.numSize
+		self._T.numLeft = left
+		self._T.plateRight = right
+		self:PlaceDelta(0)
+		log("[VRF] power plate mode=" .. mode .. " pos=" .. tostring(x) .. "," .. tostring(y) .. " size=" .. tostring(w) .. "x" .. tostring(h) .. " right=" .. tostring(x + w / 2))
+	end
+
+	@ExecSpace("ClientOnly")
+	method number TextW(string s, number size)
+		-- 글자 폭 어림(Maple 숫자: 숫자 0.66·쉼표 0.3 × 크기).
+		local n = 0
+		for i = 1, string.len(s) do
+			local ch = string.sub(s, i, i)
+			if ch == "," then n = n + 0.3 else n = n + 0.66 end
+		end
+		return n * size
+	end
+
+	-- ───────────────────────── 매 프레임 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 판 표시·숫자 따라가기·연출 진행.
+		if not isvalid(self.root) or not isvalid(self.plate) or not isvalid(self.valueText) then return end
+		if not self._T.ordered then
+			-- 그리기 순서: PowerUI 그룹을 성장 화면(GrowthUI) 바로 위로 (팝업·딤·레벨업·툴팁보다 아래)
+			self._T.ordered = true
+			local g = _EntityService:GetEntityByPath("/ui/PowerUI")
+			local gr = _EntityService:GetEntityByPath("/ui/GrowthUI")
+			if isvalid(g) and isvalid(gr) then
+				local gi = _UILogic:GetSiblingIndex(gr.UITransformComponent)
+				_UILogic:SetSiblingIndex(g.UITransformComponent, gi + 1)
+				log("[VRF] power plate order growth=" .. tostring(gi) .. " power=" .. tostring(_UILogic:GetSiblingIndex(g.UITransformComponent)))
+			end
+		end
+		local roster = self:Roster()
+		local mode = ""
+		if roster ~= nil then mode = self:WantMode() end
+		if mode ~= self._T.mode then
+			local was = self._T.mode
+			self._T.mode = mode
+			if mode == "" then
+				if was ~= "" then
+					_TooltipLogic:Unregister(self.plate)
+					_MainPanelLogic:UiRiseOut(self.root, 0, 12, 0.15, true, nil)
+				end
+			else
+				-- 직전 화면의 등장·사라짐 연출이 남아 있으면 그 제자리(옛 화면 자리)를 이어받으므로 먼저 지운다
+				_MainPanelLogic:UiTakeBase(self.root)
+				self:ApplyMode(mode)
+				self.root:SetEnable(true)
+				_MainPanelLogic:UiRiseIn(self.root, 0, 16, 0.2)
+			end
+		end
+		if roster == nil then return end
+		local power = roster.PartyPower
+		-- 첫 값: 로스터가 불러와지고 전투력이 처음 들어온 순간을 기준으로 삼고 SettleSec 동안은 연출 없이 맞춘다(장비·펫이 차례로 불러와짐)
+		if self._T.shown == nil then
+			if power <= 0 then return end
+			self._T.shown = power
+			self._T.target = power
+			self._T.settle = self.SettleSec
+			self.valueText.Text = self:Comma(power)
+			log("[VRF] power plate first=" .. tostring(power))
+			return
+		end
+		if self._T.settle > 0 then
+			self._T.settle = self._T.settle - delta
+			if power ~= self._T.target then
+				log("[VRF] power plate settle " .. tostring(self._T.target) .. "->" .. tostring(power))
+				self._T.target = power
+				self._T.shown = power
+				self.valueText.Text = self:Comma(power)
+			end
+		elseif power ~= self._T.target then
+			self:OnPowerChanged(self._T.target, power)
+		end
+		self:UpdateCount(delta)
+		self:UpdateDelta(delta)
+		self:UpdateGlow(delta)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPowerChanged(integer old, integer new)
+		-- 값 변화 → 굴림(진행 중이면 목표만 바꿈) + ▲N/▼N(떠 있는 동안 연속이면 누적 합) + 증가면 빛·소리.
+		local diff = new - old
+		self._T.target = new
+		local from = self._T.shown or old
+		if self._T.count ~= nil then from = self._T.count.cur end
+		self._T.count = { from = from, to = new, t = 0, cur = from }
+		local sum = diff
+		if self._T.dl ~= nil and self._T.dl.t < 0.25 + self.DeltaHoldSec then sum = self._T.dl.sum + diff end
+		self:StartDelta(sum)
+		if diff > 0 then
+			self._T.glowT = 0
+			_UISoundLogic:Play("success")
+		end
+		log("[VRF] power plate change " .. tostring(old) .. "->" .. tostring(new) .. " diff=" .. tostring(diff) .. " delta=" .. tostring(sum) .. " mode=" .. self._T.mode)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateCount(number delta)
+		-- 숫자 굴리기: CountSec 동안 감속(1-(1-p)²), 매 프레임 정수.
+		local c = self._T.count
+		if c == nil then return end
+		c.t = c.t + delta
+		local p = math.min(1, c.t / self.CountSec)
+		local e = 1 - (1 - p) * (1 - p)
+		c.cur = c.from + (c.to - c.from) * e
+		local v = math.floor(c.cur + 0.5)
+		if p >= 1 then v = c.to end
+		self._T.shown = v
+		self.valueText.Text = self:Comma(v)
+		if p >= 1 then self._T.count = nil end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StartDelta(integer sum)
+		-- ▲N(초록 삼각형 + 초록 숫자) / ▼N(빨강) 띄우기. 하나만 표시(연속이면 누적 값으로 다시 시작). 0이면 바로 숨김.
+		if not isvalid(self.delta) or not isvalid(self.deltaText) then return end
+		if sum == 0 then
+			self._T.dl = nil
+			self.delta:SetEnable(false)
+			return
+		end
+		local up = sum > 0
+		self.deltaText.Text = self:Comma(math.abs(sum))
+		if up then self.deltaText.FontColor = self.UpColor else self.deltaText.FontColor = self.DownColor end
+		if isvalid(self.deltaArrow) then
+			if up then _IconLogic:Set(self.deltaArrow, self.TriUpRUID) else _IconLogic:Set(self.deltaArrow, self.TriDownRUID) end
+		end
+		self._T.dl = { t = 0, sum = sum }
+		self.delta:SetEnable(true)
+		self:PlaceDelta(-8)
+		self:SetCg(self.delta, 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlaceDelta(number dy)
+		-- ▲N 자리: 목표 숫자 끝 + 14 에서 시작(묶음 왼쪽 끝 = 삼각형 왼쪽). 판 오른쪽 안을 넘으면 안으로 당긴다.
+		if not isvalid(self.delta) or not isvalid(self.deltaText) then return end
+		local numEnd = (self._T.numLeft or 0) + self:TextW(self:Comma(self._T.target or 0), self._T.numSize or 32)
+		local amtW = self:TextW(self.deltaText.Text or "", 22)
+		-- Delta(140 폭) 안: 삼각형 왼쪽 끝 −70, 숫자 왼쪽 끝 −48
+		local cx = numEnd + 14 + 70
+		local maxCx = (self._T.plateRight or 200) + 48 - amtW
+		if cx > maxCx then cx = maxCx end
+		self.delta.UITransformComponent.anchoredPosition = Vector2(cx, dy)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateDelta(number delta)
+		-- 0~0.25초: 아래 8px → 제자리, 알파 0→1(감속) / DeltaHoldSec 머묾 / 0.25초: 위로 8px, 알파 1→0(가속). 크기 변화 없음.
+		local f = self._T.dl
+		if f == nil then return end
+		f.t = f.t + delta
+		local t = f.t
+		local hold = self.DeltaHoldSec
+		if t < 0.25 then
+			local p = t / 0.25
+			local e = 1 - (1 - p) * (1 - p)
+			self:PlaceDelta(-8 * (1 - e))
+			self:SetCg(self.delta, e)
+		elseif t < 0.25 + hold then
+			self:PlaceDelta(0)
+			self:SetCg(self.delta, 1)
+		elseif t < 0.5 + hold then
+			local p = (t - 0.25 - hold) / 0.25
+			self:PlaceDelta(8 * p * p)
+			self:SetCg(self.delta, 1 - p)
+		else
+			self._T.dl = nil
+			self.delta:SetEnable(false)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateGlow(number delta)
+		-- 판 빛: GlowSec 동안 알파 0→0.8→0 (크기 변화 없음).
+		if self._T.glowT < 0 or not isvalid(self.glow) then return end
+		self._T.glowT = self._T.glowT + delta
+		local p = math.min(1, self._T.glowT / self.GlowSec)
+		self:SetCg(self.glow, 0.8 * math.sin(p * math.pi))
+		if p >= 1 then
+			self._T.glowT = -1
+			self:SetCg(self.glow, 0)
+		end
+	end
+
+	-- ───────────────────────── 툴팁 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method void ToggleTip()
+		-- 판을 누르면 구성원 3줄(공격 점수) + 축 7줄(평균 배율) + "판 안 성장 제외".
+		if _TooltipLogic:IsShowing(self.plate) then
+			_TooltipLogic:Hide()
+			return
+		end
+		self:ShowTip()
+		_TooltipLogic:Register(self.plate, function() self:ShowTip() end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTip()
+		-- 툴팁 본문 만들기.
+		local roster = self:Roster()
+		if roster == nil then return end
+		local lines = {}
+		local jobs = {}
+		for part in string.gmatch(roster.PowerData or "", "[^|]+") do
+			local j = string.match(part, "^([^:]*)")
+			table.insert(jobs, j or "")
+		end
+		local tip = roster.PowerTipData or ""
+		local scorePart, axisPart = string.match(tip, "^([^|]*)|(.*)$")
+		local scores = self:Nums(scorePart or "")
+		local chars = roster:ParseCharData(roster.CharData)
+		for i, j in ipairs(jobs) do
+			local c = chars[j]
+			local name = roster:TierName(j, (c ~= nil and c.tier) or 1)
+			if name == "" then name = j end
+			table.insert(lines, name .. "   " .. self:Comma(math.floor(scores[i] or 0)))
+		end
+		local names = { Gear = "장비", Acc = "장신구", Relic = "유물", Grace = "축복", Talent = "특성", Pet = "펫", Level = "레벨" }
+		local axisLines = {}
+		for kv in string.gmatch(axisPart or "", "[^,]+") do
+			local k, v = string.match(kv, "([^=]+)=(.+)")
+			if k ~= nil then table.insert(axisLines, (names[k] or k) .. "  ×" .. string.format("%.2f", tonumber(v) or 1)) end
+		end
+		local body = table.concat(lines, "\n") .. "\n\n" .. table.concat(axisLines, "\n") .. "\n\n판 안 성장 제외"
+		_TooltipLogic:ShowText(self.plate, "전투력 " .. self:Comma(roster.PartyPower), body)
+	end
+
+end

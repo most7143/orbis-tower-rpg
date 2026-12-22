@@ -1,4 +1,4 @@
-> 최신 기준: 2026-12-10 · 상태: 현재 유효 (Docs 색인)
+> 최신 기준: 2026-12-22 · 상태: 현재 유효 (Docs 색인)
 
 # 오르비스탑 RPG 문서 색인
 
@@ -15,7 +15,7 @@
 ### 설계·구현 기록 (`Plans/`) — **이력 문서**
 `Plans/<날짜>-<주제>.md`는 기획 → 구현 기록 → 테스트 결과를 남긴 **이력**이다. 본문 수치는 계획 당시 값이라 최종 구현과 다를 수 있다. **현재 규칙은 ★ 기준 문서**(판 안 경제 = [Run-Shop-Redesign.md](Run-Shop-Redesign.md) 2-1절)를 본다. 디버그 방법·주의점을 찾을 때 쓴다.
 
-| 문서 (2026-12-10 밤) | 내용 | 상태 |
+| 문서 | 내용 | 상태 |
 |---|---|---|
 | [Plans/20261210-Save-Spend-Jackpot.md](Plans/20261210-Save-Spend-Jackpot.md) | 1단계: 이자 보이기 + 황금 진열(행운 리롤)·행운 막대·금테 연출 | 구현·테스트 완료 |
 | [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 |
@@ -26,6 +26,7 @@
 | [Plans/20261212-Abyss-Accessory-Set.md](Plans/20261212-Abyss-Accessory-Set.md) | 장신구 63종·별 합성·세트 10개, 심연 모드(지역 선택 [심연] 탭·깊이 14·구역 맵), 심연 전투 화면(6-8 A안), 재화 탭 심연 상점, 장신구 뽑기 폐지 | 구현 완료, 일부 수치 확인은 tester 차례 |
 | [Plans/20261212-Grade-Unify.md](Plans/20261212-Grade-Unify.md) | 등급 5단계 통일(일반·레어·에픽·유니크·레전더리) | 구현·확인 완료 |
 | [Plans/20261215-Nickname.md](Plans/20261215-Nickname.md) | 닉네임: 첫 입장 이프 대화창(이름 입력·검사·중복 금지), 저장 키·랭킹이 읽는 함수(5-6절), 이름 없으면 판 입장 거절 | 구현·Maker 확인 완료(한글 입력은 사람 확인 필요) |
+| [Plans/20261222-Growth-Feel.md](Plans/20261222-Growth-Feel.md) | 판 밖 성장 체감 개편: A 파티 전투력 판(`PowerCalc`·`PowerUI`, 강화창 초록 빛 판 C안, 오를 때 굴림·▲N/▼N) · B 판 밖 공격력 % 축별 곱(`OutAxisRate` 0.42, 레벨 효과 축 1.0) · C 레벨업은 작게·전직 때 크게(`LvAtkRateAfter` 0.32, 차수 `AtkPct` 10/44/57/82/101, 전직 띠) + 스킬 레벨 위력 표 `LvDmgList` (D 소탕·E 허수아비는 사용자 결정으로 삭제). 환산 표·디버그 방법 | 구현·통합 테스트 완료, 소탕·허수아비 삭제 |
 
 ## 1. 게임 개요·로드맵
 | 문서 | 내용 |
@@ -38,7 +39,7 @@
 ## 2. 판(런)·전투·층
 | 문서 | 내용 |
 |---|---|
-| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
+| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
 | ★ [Floor/Region-Floor-Redesign.md](Floor/Region-Floor-Redesign.md) | 층 = 지역, 층별 맵 선택 |
 | [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·갈림길(붉은 길 포탈 수정본)·미스터리(도박꾼 두 갈래)·연출 (4절 스킬 뽑기는 폐지) |
 | [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 포탈 RUID·마법의 서 참고 (정비소 규칙 폐지) |
@@ -52,7 +53,7 @@
 ## 3. 재화·상점·밸런스
 | 문서 | 내용 |
 |---|---|
-| ★ [Economy-Balance-Year.md](Economy-Balance-Year.md) | 1년 25층 밸런스: 층 난이도 표, 판 보상, 재화 수급(7절 적용 완료) |
+| ★ [Economy-Balance-Year.md](Economy-Balance-Year.md) | 1년 25층 밸런스: 층 난이도 표, 판 보상, 재화 수급(7절 적용 완료), 캐릭터 공격력 식(0-6), 전투력 정의(3-1, 화면 전투력 = `PowerCalc`) |
 | ★ [Currency-Shop-Design.md](Currency-Shop-Design.md) | 재화 탭 [상점][패키지][심연][펫][유물], 일일 상점·메소/다이아 구매·레드 다이아(월드샵)·3배/5배 패키지 |
 | [Offline/Offline-Reward-Spec.md](Offline/Offline-Reward-Spec.md) | 파견(오프라인) 보상 |
 
@@ -61,7 +62,7 @@
 ## 4. 캐릭터·스킬
 | 문서 | 내용 |
 |---|---|
-| ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +10%p), 돌파 해금 Lv 1·3·5·7 |
+| ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +5%p), 스킬 레벨 위력 표 `LvDmgList`(Lv3·5·7에 몰림), 돌파 해금 Lv 1·3·5·7, 캐릭터 공격력·전직 점프 |
 | ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 5개, 돌파 빌드 태그·빌드 가중치·카드 빌드 색 (2026-12-09) |
 | [Skills/V2/Jobs-Hero-Bishop-NightLord.md](Skills/V2/Jobs-Hero-Bishop-NightLord.md) · [Jobs-Bowmaster-Viper.md](Skills/V2/Jobs-Bowmaster-Viper.md) | 직업별 스킬 효과·원본 근거(참고) |
 | [Skills/V2/Skill-FX-Tech.md](Skills/V2/Skill-FX-Tech.md) | 스킬 이펙트 기술(참고) |
@@ -85,6 +86,7 @@
 ## 6. 퀘스트·해금·계정
 | 문서 | 내용 |
 |---|---|
+| [Plans/20261222-Growth-Feel.md](Plans/20261222-Growth-Feel.md) A절 | **파티 전투력**(로비·캐릭터·성장 화면 판, 판 밖 성장만, `PlayerRoster.PartyPower`). 식은 4절, 현재 화면 모양·위치는 맨 아래 "허수아비 삭제·전투력 UI C안 교체" 절 |
 | ★ [Quest-System-Design.md](Quest-System-Design.md) | 퀘스트·미션 구조 |
 | [Account-System-UI-Implementation-Handoff.md](Account-System-UI-Implementation-Handoff.md) | 계정 레벨·계정 정보 UI 구현 기록 |
 

@@ -5450,6 +5450,7 @@ script TowerRunManager extends Component
         self.ResultAccountAfterLevel = accountPlayer.AccountLevel
 		-- 각인 효과는 판 시작 시점 값으로 고정 (각인은 로비에서만 바뀜). 옛 각인(PlayerEngrave.BuildValues) 대신 새 각인(PlayerTalent)
 		self._T.talent = {}
+		self._T.talentOutAtk = 0
 		self._T.talentCores = {}
 		self._T.talentCoreIds = {}
 		self._T.talentShieldReady = {}
@@ -5458,6 +5459,8 @@ script TowerRunManager extends Component
 			local td = talentComp:TalentRunData()
 			self._T.talent = td.values or {}
 			self._T.talentCores = td.cores or {}
+			-- 성장 체감 개편 B: 판 시작 특성 공격력 % (판 밖 Talent 축). TalentPartyApply·판 중 조건부로 더해지는 값은 판 안 몫
+			self._T.talentOutAtk = tonumber((td.values or {}).AtkPct) or 0
 			self._T.talentCoreIds = td.coreIds or {}
 		end
 		-- 특성 2차 협공: 파티 직업 구성 규칙 칸 → 효과 키
@@ -5688,6 +5691,7 @@ script TowerRunManager extends Component
 		-- 동료가 생긴 뒤 구성원별 캐릭터 스탯으로 다시 계산
 		self:RecalcStats()
 		self:FullHealParty()
+		self:LogPowerRun()
 		self._T.needEntry = true
 		self.SkillStone = math.floor(self:Bonus("StartStone") + 0.5)
 		self.BookRerollCost = self.BookRerollStart
@@ -11094,7 +11098,75 @@ script TowerRunManager extends Component
 		local base = ((self._T.actorBase or {})[actor] or {}).atk or self._T.goddessAtkBase
 		if base == nil then return self.PlayerAtk end
 		local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(actor, "AtkPct")
-		return math.max(1, math.floor(base * math.max(0.01, 1 + pct / 100) + self:ActorMaxHp(actor) * self:Bonus("HpToAtk") / 100 + 0.5))
+		local hpToAtk = self:ActorMaxHp(actor) * self:Bonus("HpToAtk") / 100
+		-- 성장 체감 개편 B(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 5-2): 판 밖 7축은 축마다 따로 곱한다.
+		-- 공격력 = A0 × (1 + 판 안 증가 %/100) × OutMul + 체력→공격. 판 안 % = 옛 합 − 판 밖 7축 몫. OutAxisOn = 0 이면 옛 식 그대로.
+		if _PowerCalc:AxisOn() then
+			local axes = self:OutAxes(actor)
+			local inPct = pct - _PowerCalc:AxisSum(axes)
+			return math.max(1, math.floor(base * math.max(0.01, 1 + inPct / 100) * _PowerCalc:OutMulOf(axes) + hpToAtk + 0.5))
+		end
+		return math.max(1, math.floor(base * math.max(0.01, 1 + pct / 100) + hpToAtk + 0.5))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table OutAxes(Entity actor)
+		-- 구성원의 판 밖 공격력 % 7축 (Bonus·AccessoryBonus 에 더해지는 바로 그 값). Gear = 장비 단계 보상 + 그 칸 잠재, Acc = 장신구 3칸 + 세트,
+		-- Relic·Grace = 유물·축복, Talent = 판 시작 특성 값, Pet = 보유 펫 공격력, Level = 캐릭터 레벨 효과.
+		local hasActor = isvalid(actor)
+		local accOn = self._T.acc ~= nil and self._T.accDefs ~= nil and hasActor
+		local no = self:ActorSlotNo(actor)
+		return {
+			Gear = ((self._T.slotBonus or {}).AtkPct or 0) + (hasActor and self:PotBonus(actor, "AtkPct") or 0),
+			Acc = accOn and self:AccOnlyBonus(actor, "AtkPct") or 0,
+			Relic = (self._T.relic or {}).AtkPct or 0,
+			Grace = (self._T.grace or {}).AtkPct or 0,
+			Talent = self._T.talentOutAtk or 0,
+			Pet = hasActor and self:PetActorBonus("AtkPct") or 0,
+			Level = accOn and ((((self._T.lvFx or {})[no] or {}).AtkPct) or 0) or 0,
+		}
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LogPowerRun()
+		-- 판 시작: 로비 전투력 계산(_PowerCalc:Calc)과 탑의 구성원 판 밖 공격력(A0 × OutMul)을 나란히 남긴다 (B 완료 조건 비교용).
+		local r = _PowerCalc:Calc(self._T.player)
+		local parts = {}
+		for idx, e in ipairs(self:Actors()) do
+			local base = ((self._T.actorBase or {})[e] or {}).atk or 0
+			local axes = self:OutAxes(e)
+			local m = r ~= nil and r.members[self:ActorSlotNo(e)] or nil
+			table.insert(parts, "m" .. tostring(self:ActorSlotNo(e)) .. "=" .. self:MemberJob(self:ActorSlotNo(e)) .. ":run=" .. string.format("%.1f", base * _PowerCalc:OutMulOf(axes))
+				.. ",lobby=" .. (m ~= nil and string.format("%.1f", m.atkOut) or "?") .. ",a0=" .. string.format("%.1f", base) .. "/" .. (m ~= nil and string.format("%.1f", m.a0) or "?")
+				.. ",mul=" .. string.format("%.4f", _PowerCalc:OutMulOf(axes)) .. "/" .. (m ~= nil and string.format("%.4f", m.outMul) or "?"))
+		end
+		log("[VRF] power run on=" .. tostring(_PowerCalc:AxisOn()) .. " R=" .. tostring(_PowerCalc.OutAxisRate) .. " " .. table.concat(parts, " "))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugAtkSplit()
+		-- 테스트(성장 체감 5-4 환산): 구성원마다 A0·판 안 %·판 밖 7축·옛 식/새 식 공격력을 로그로. 다음 틱 타이머 안에서 실행.
+		_TimerService:SetTimerOnce(function() self:DebugAtkSplitNow() end, 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugAtkSplitNow()
+		-- DebugAtkSplit 본체. old = A0 × (1 + (in + Σ축)/100), new = A0 × (1 + in/100) × OutMul (체력→공격 제외).
+		for _, e in ipairs(self:Actors()) do
+			local no = self:ActorSlotNo(e)
+			local base = ((self._T.actorBase or {})[e] or {}).atk or 0
+			local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(e, "AtkPct")
+			local axes = self:OutAxes(e)
+			local sum = _PowerCalc:AxisSum(axes)
+			local inPct = pct - sum
+			local oldV = base * math.max(0.01, 1 + pct / 100)
+			local mul = 1
+			for _, k in ipairs(_PowerCalc:AxisKeys()) do mul = mul * _PowerCalc:AxisMul(k, axes[k] or 0) end
+			local newV = base * math.max(0.01, 1 + inPct / 100) * mul
+			log("[VRF] atksplit no=" .. tostring(no) .. " job=" .. self:MemberJob(no) .. " stage=" .. tostring(self.Stage) .. " a0=" .. string.format("%.2f", base) .. " in=" .. string.format("%.2f", inPct)
+				.. " axes=" .. _PowerCalc:AxisText(axes) .. " old=" .. string.format("%.2f", oldV) .. " new=" .. string.format("%.2f", newV) .. " ratio=" .. string.format("%.4f", oldV > 0 and newV / oldV or 0)
+				.. " actorAtk=" .. tostring(self:ActorAtk(e)) .. " on=" .. tostring(_PowerCalc:AxisOn()))
+		end
 	end
 
 	@ExecSpace("ServerOnly")

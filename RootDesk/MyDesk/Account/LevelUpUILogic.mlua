@@ -1,7 +1,7 @@
 @Logic
 script LevelUpUILogic extends Logic
 
-	-- 계정 레벨업 연출 (ui/LevelUpUI, 그룹 정렬 28: 툴팁 아래, 다른 화면 위).
+	-- 계정 레벨업 연출 (ui/LevelUpUI, 그룹 정렬 28: 툴팁 아래, 다른 화면 위). 캐릭터 전직 창도 같은 띠를 쓴다(ShowTier).
 	-- 서버 PlayerRoster.LevelUpSeq가 바뀌면 LevelUpData "이전:새레벨:금색메소:다이아:해금이름,..."를 읽어
 	-- 화면 중앙 반투명 검정 띠에 "레벨업!"·"Lv.N"·보상·"ㅁㅁ 해금!"을 띄운다. 저절로 사라지지 않고(사용자 확정 2026-11-22)
 	-- 등장 애니메이션(ClickDelay초) 뒤 화면 아무 곳이나 누르면 닫힌다. 전체 화면 입력 차단 판이 클릭을 흡수해 아래 버튼은 동작하지 않는다.
@@ -36,6 +36,15 @@ script LevelUpUILogic extends Logic
 	-- 등장·사라짐 이동 거리(px). 등장 = 아래에서 올라옴, 사라짐 = 위로 올라감 (스케일 변화 금지, 2026-12-06)
 	property number RiseInDist = 24
 	property number RiseOutDist = 16
+	-- 성장 체감 C(2026-12-22, 6-3): 전직 창. PlayerRoster.TierUpSeq/TierUpData 를 같은 대기열에 "T|직업:옛차수:새차수:옛전투력:새전투력"로 넣는다.
+	-- 빌드: .builder-work/growth_feel/levelup_tier.cjs --write (TierRow 묶음)
+	property Entity tierRow = "93d33122-28e5-4ae0-b5f4-cfd755e6b6fb"
+	property Entity tierFace = "2e2138a2-712f-415e-868e-0a895f86e5c8"
+	property TextGUIRendererComponent tierMulText = "d5178c04-ea51-4f83-bafb-5d5fd970df05"
+	property Entity tierPower = "c4d76155-6be7-4994-b9c3-884bf45388af"
+	property TextGUIRendererComponent tierPowerText = "4a1925f5-cb5f-48b1-be11-3132d1ff8065"
+	property number TierCountSec = 0.8
+	property number TierCountDelay = 0.3
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -130,6 +139,16 @@ script LevelUpUILogic extends Logic
 					self._T.lastSeq = roster.LevelUpSeq
 					table.insert(self._T.queue, roster.LevelUpData)
 				end
+				-- 전직: 본 번호보다 큰 항목만 차례로 대기열에
+				if self._T.lastTierSeq == nil then
+					self._T.lastTierSeq = roster.TierUpSeq
+				elseif roster.TierUpSeq ~= self._T.lastTierSeq then
+					for part in string.gmatch(roster.TierUpData or "", "[^;]+") do
+						local n, body = string.match(part, "^(%d+)#(.*)$")
+						if n ~= nil and tonumber(n) > self._T.lastTierSeq then table.insert(self._T.queue, "T|" .. body) end
+					end
+					self._T.lastTierSeq = roster.TierUpSeq
+				end
 			end
 		end
 		if self._T.t < 0 then
@@ -139,12 +158,21 @@ script LevelUpUILogic extends Logic
 		local prevT = self._T.t
 		self._T.t = self._T.t + delta
 		local t = self._T.t
-		-- 보상 획득 이펙트: 등장 FxGetDelay초 뒤 메소·다이아 아이콘 위에 fx_get 1회
-		if prevT < self.FxGetDelay and t >= self.FxGetDelay and self._T.closing < 0 then
+		-- 보상 획득 이펙트: 등장 FxGetDelay초 뒤 메소·다이아 아이콘 위에 fx_get 1회 (전직 창에는 보상 줄이 없어 건너뜀)
+		if prevT < self.FxGetDelay and t >= self.FxGetDelay and self._T.closing < 0 and not self._T.tierMode then
 			local frames = self:Frames(self.FxGetFrames)
 			self:PlayFx(self.fxMeso, frames, self.FxGetMs, false)
 			self:PlayFx(self.fxDia, frames, self.FxGetMs, false)
 			log("[VRF] levelup fx_get play")
+		end
+		-- 전직 창 전투력 굴림 (TierCountDelay 뒤 TierCountSec 동안 감속)
+		local tc = self._T.tierCount
+		if tc ~= nil and isvalid(self.tierPowerText) then
+			local p = math.max(0, math.min(1, (t - self.TierCountDelay) / self.TierCountSec))
+			local e = 1 - (1 - p) * (1 - p)
+			local v = math.floor(tc.from + (tc.to - tc.from) * e + 0.5)
+			if p >= 1 then v = tc.to self._T.tierCount = nil end
+			self.tierPowerText.Text = self:Comma(v)
 		end
 		local a = math.min(1, t / self.FadeIn)
 		-- 띠 위치: 등장 = 아래 RiseInDist 에서 감속으로 올라옴, 사라짐 = 위로 RiseOutDist 가속
@@ -251,8 +279,14 @@ script LevelUpUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Show(string data)
-		-- 띠 내용 채우고 페이드 시작.
+		-- 띠 내용 채우고 페이드 시작. "T|" 로 시작하면 전직 창.
 		if not isvalid(self.root) then return end
+		if string.sub(data, 1, 2) == "T|" then
+			self:ShowTier(string.sub(data, 3))
+			return
+		end
+		self:SetTierMode(false)
+		self.titleText.Text = "레벨업!"
 		local f = {}
 		local start = 1
 		for i = 1, 4 do
@@ -299,6 +333,62 @@ script LevelUpUILogic extends Logic
 		end
 		log("[VRF] levelup rewards rise n=" .. tostring(#riseList) .. " dist=20")
 		log("[VRF] levelup banner show lv=" .. tostring(newLv) .. " meso=" .. tostring(meso) .. " dia=" .. tostring(dia) .. " unlock=" .. unlocks)
+	end
+
+
+	@ExecSpace("ClientOnly")
+	method void SetTierMode(boolean on)
+		-- 전직 창이면 레벨 줄·보상 줄 대신 전직 줄 묶음을 켠다.
+		if isvalid(self.tierRow) then self.tierRow:SetEnable(on) end
+		if isvalid(self.levelText) then self.levelText.Entity:SetEnable(not on) end
+		if isvalid(self.rewards) then self.rewards:SetEnable(not on) end
+		self._T.tierMode = on
+		if on then self._T.tierCount = nil end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowTier(string body)
+		-- 전직 창: 제목 = 새 차수 이름, 직업 얼굴 + 초록 "×배율", 전투력 옛 → 새 굴림. 해금 줄 끔. 이펙트·소리는 레벨업과 같음.
+		local job, ot, nt, op, np = string.match(body, "^([^:]*):(%d+):(%d+):(%-?%d+):(%-?%d+)$")
+		if job == nil then return end
+		local oldTier = math.floor(tonumber(ot) or 1)
+		local newTier = math.floor(tonumber(nt) or 1)
+		local oldP = math.floor(tonumber(op) or 0)
+		local newP = math.floor(tonumber(np) or 0)
+		local player = _UserService.LocalPlayer
+		---@type PlayerRoster
+		local roster = isvalid(player) and player:GetComponent("script.PlayerRoster") or nil
+		local name = ""
+		local mul = 1
+		if roster ~= nil then
+			name = roster:TierName(job, newTier)
+			mul = roster:TierAtkMul(oldTier, newTier)
+		end
+		if name == "" then name = "전직" end
+		self:SetTierMode(true)
+		self.titleText.Text = name
+		if isvalid(self.tierMulText) then self.tierMulText.Text = "×" .. string.format("%.2f", mul) end
+		local jt = _DataService:GetTable("CharJobTable")
+		if jt ~= nil and isvalid(self.tierFace) then
+			for r = 1, jt:GetRowCount() do
+				if jt:GetCell(r, "JobId") == job then _IconLogic:Set(self.tierFace, jt:GetCell(r, "IconRUID") or "") end
+			end
+		end
+		if isvalid(self.tierPowerText) then self.tierPowerText.Text = self:Comma(oldP) end
+		self._T.tierCount = { from = oldP, to = newP }
+		self.unlockText.Entity:SetEnable(false)
+		self.root:SetEnable(true)
+		self._T.t = 0
+		self._T.closing = -1
+		self:SetAlpha(0)
+		self:SetBandOffset(-self.RiseInDist)
+		_UISoundLogic:Play("levelup")
+		self:PlayFx(self.fxLevelUp, self:Frames(self.FxLevelUpFrames), self.FxLevelUpMs, false)
+		if isvalid(self.tierPower) then
+			self.tierPower.UITransformComponent.UIScale = Vector3(1, 1, 1)
+			_MainPanelLogic:UiRiseIn(self.tierPower, 0.12, 20, 0.25)
+		end
+		log("[VRF] tierup banner show job=" .. job .. " tier " .. tostring(oldTier) .. "->" .. tostring(newTier) .. " name=" .. name .. " mul=" .. string.format("%.2f", mul) .. " power " .. tostring(oldP) .. "->" .. tostring(newP))
 	end
 
 end
