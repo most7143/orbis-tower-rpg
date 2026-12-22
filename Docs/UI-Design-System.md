@@ -243,7 +243,10 @@ RUID는 manifest를 조회한다. 공통 상태 처리는 `UIButtonLogic.ThemeSk
 ### 중앙 정렬
 
 - **아이콘 그림은 반드시 `_IconLogic:Set(entity, ruid)`로 넣는다**(2026-12-05 사용자 확정). `ImageRUID`를 직접 바꾸면 원본 아이콘의 모서리 피벗 때문에 칸에서 어긋난다. 이 함수가 피벗·PreserveSprite·LocalPosition·LocalScale 보정을 같이 한다.
-- **메이플 아이콘(스킬·아이템·펫 등)은 MSW 공용 RUID를 쓰지 않는다**(2026-12-22). MSW에 공용으로 등록된 작은 그림은 4×4 압축으로 색이 뭉개져 있다. 외장 SSD 원본 `icon.png`를 `upload_sprites`(filter 0, 피벗 0.5)로 직접 올려 쓴다. 교체 목록·원본 경로: `output/ui/skill_icons_clean/manifest.json`(52개)·`output/ui/icons_clean_all/manifest.json`(164개). 원본을 못 찾아 손상된 채인 스킬 아이콘 15개: 직업 스킬 쇼다운 챌린지·포 시즌, 특성 처치 회복·역병 전이·그림자 반격·약자 사냥·알뜰 저축·넓은 시야·덤 한 번·반토막 범위·축복의 방벽, 펫 스킬 사신의 낫·눈송이 방패, 상태이상 화상, 옛 표(EngraveTable·SkillTable)의 정밀·처형·메소 사냥꾼.
+- **메이플 아이콘(스킬·아이템·펫 등)은 MSW 공용 RUID를 쓰지 않는다**(2026-12-22). MSW에 공용으로 등록된 작은 그림은 4×4 압축으로 색이 뭉개져 있다. 외장 SSD 원본 `icon.png`를 `upload_sprites`(filter 0, 피벗 0.5)로 직접 올려 쓴다. 교체 목록·원본 경로: `output/ui/skill_icons_clean/manifest.json`(52개)·`output/ui/icons_clean_all/manifest.json`(164개). 같은 그림의 원본이 없던 15개는 이름·뜻이 맞는 다른 원본으로 바꿨다: `output/ui/icons_clean_left/manifest.json`(18개, 미리보기 `output/preview/icons_clean_left.png`).
+- **장비 화면 아래 칸 전환**(2026-12-22 사용자 확정): `[장비]`·`[잠재능력]` 알약 버튼으로 한 자리를 번갈아 쓴다. 장비 = 보유 장비 격자·합성·자동 장착·장착, 잠재능력 = 옵션 3줄·큐브 4장·큐브 사용. 열 때마다 장비로 시작하고 큐브 해금 전에는 두 버튼을 숨긴다. 큐브를 다이아·메소로 바로 사는 버튼은 없다. 빌드 `.builder-work/pot_mode/build.cjs`.
+- **천장은 게이지로**(2026-12-23 사용자 확정): `Pot/Before/Ceil` = [지금 등급 칩] 확률(다음에 확정이면 초록 "확정") [다음 등급 칩] + 초록 막대 "천장 n / m". 최고 등급이거나 등급이 오르지 않는 큐브면 지금 등급 칩만 남긴다. 글자 한 줄로 되돌리지 않는다.
+- **설명 글자 금지**(2026-12-23 사용자 확정): 사용법("칸을 누르세요"), 화면만 봐도 아는 성공 알림("장착했습니다", "새 옵션을 적용했습니다"), 버튼이 꺼진 이유("큐브가 부족합니다", "점수 부족")를 화면에 띄우지 않는다. 색·강조·비활성으로 보여 준다. 남기는 글자: 이름·수치, 잠긴 칸의 해금 조건, 되돌릴 수 없는 일의 확인창, 요청 실패 이유.
 - UI 아이콘의 피벗은 (0.5, 0.5), 렌더러 LocalPosition은 (0, 0), LocalScale은 (1, 1)을 기본으로 한다.
 - 현재 스킬 아이콘은 **PreserveSpriteType.None**으로 표시한다. 원본 리소스의 피벗·위치를 따라가는 AspectOnly를 일괄 적용하지 않는다.
 - 정사각형 스킬 아이콘은 고정된 UI 사각형 중앙에 표시한다.
@@ -386,6 +389,6 @@ MainPanel과 SkillTestUI의 스크롤 목록에는 뷰포트 밖에 배치된 �
 | 22 | 카드·칸 설명은 단어 중간에서 줄이 꺾이지 않게 띄어쓰기·가운뎃점 자리에서 나눈다(`TarotLogic.WrapDesc`). 둘째 줄이 "·"로 시작하지 않게 |
 | 23 | 보유/미보유는 칸 덮개·흐린 아이콘으로 구분하고 칸마다 "미보유" 글자를 반복하지 않는다(상세 칸에만) |
 | 24 | **창 열기 준비 프레임**: `PopupOpen`은 창을 켠 뒤 4프레임 동안 알파 0·아래 위치로 두었다가 등장을 시작한다(스크립트가 칸·글자를 채우고 레이아웃 그룹이 자리 잡는 동안 튀는 모습 숨김 — 계정 창 목록은 처음 켤 때 3프레임째에 자리 잡음). 새 창도 `PopupOpen`으로 열고, 내용 채우기를 지연 타이머로 미루지 않는다 | `_MainPanelLogic._T.popProbe = true` 후 창 열기 → `[VRF] popprobe` 줄에 `changed>0`이면 `prevAlpha=0.00`이어야 함. 연출 없는 화면은 `_MainPanelLogic:WatchOpen(창, 8)` (2026-12-12) |
-| 24 | 안내 문구("화면을 눌러 닫기" 등)는 자기 띠·창 안에 둔다. 아래 화면 버튼과 겹치지 않게 |
+| 24 | 사용법 안내 문구("화면을 눌러 닫기" 등)는 쓰지 않는다(2026-12-23) |
 | 25 | **팝업 그룹 순서**(2026-12-15): 실행 중 UI 그룹 앞뒤는 `.ui`의 GroupOrder가 아니라 `/ui` 아래 형제 순서로 정해진다(Maker가 다시 매김). 창은 `_MainPanelLogic:PopupOpen`으로 열면 공용 함수 `_MainPanelLogic:PopupFront(창)`이 그 그룹을 맨 앞으로 올린다 → 열린 창은 하단 탭 위, 나중에 연 창이 위. 항상 위 = `PopupTopGroups`(…툴팁·**닉네임 창 최상단**), 옮기지 않는 바탕·탭 페이지·HUD = `PopupStayGroups`. `PopupOpen`을 안 쓰는 창은 `PopupFront`를 직접 부른다. 자동 팝업은 `_MainPanelLogic:PopupOpenName(자기 그룹)`이 빈 값일 때만 연다. 화면 전체 딤 그림은 키트 `fill_white`(`6279aa94…`)+검정 알파(빌더 기본 `2860136c…`는 창에 따라 안 그려지거나 회색 막이 낀다, 일괄 교체 `.builder-work/popup_order/dims_fill.cjs`). **팝업을 연 뒤 아래 그룹 엔티티가 다시 켜지면(SetEnable) 그 엔티티가 팝업 위에 그려진다** — 같은 자리 SetSiblingIndex로는 안 고쳐지고 0으로 뺐다 맨 뒤로 올려야 한다. 그래서 `PopupResort()`가 0.5초마다·하단 탭 배치 때 열린 팝업을 연 순서대로 다시 올린다(2026-12-15) | 랭킹 창 열고 하단 탭이 딤 아래인지 스크린샷, `[VRF] popup front` 로그 |
 
