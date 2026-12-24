@@ -3378,6 +3378,7 @@ script TowerRunManager extends Component
 		self._T.blessExtraRolled = nil
 		self._T.goldNext = nil
 		self._T.edgeClear = nil
+		self._T.shopRefresh = nil
 		self.ShopFreeLeft = 0
 		self.ShopSaleLeft = 0
 		-- 특성 2차: 보물 지도·욕심쟁이 판 상태
@@ -7315,6 +7316,8 @@ script TowerRunManager extends Component
 			local crit = _UtilLogic:RandomDouble() * 100 < critRate
 			local d = dmg
 			if crit then d = math.floor(dmg * critDmg / 100 + 0.5) end
+			local ctp = isvalid(caster) and caster:GetComponent("script.TowerPlayer") or nil
+			if ctp ~= nil and self:InHitZone(e) then ctp:MeleeHitFx(e, crit) end
 			self:ApplySplashDamage(e, d, crit, 0.4)
 		end
 		self._T.dmgCtx = prev
@@ -7454,7 +7457,8 @@ script TowerRunManager extends Component
 		local pc = self:GetPlayerAttack()
 		if pc ~= nil then self:ShowSplashNumber(pc, e, dmg, crit, yOff) end
 		if mc.Hp > 0 then
-			mc:PlaySfx(mc.HitSoundRUID)
+			local dctx = self._T.dmgCtx
+			if dctx == nil or not dctx.dot then mc:PlayHitSound() end
 			if mc.AnimTimer <= 0 then mc:SetClip(mc.HitRUID, mc.HitAnimTime) end
 			return
 		end
@@ -7964,6 +7968,17 @@ script TowerRunManager extends Component
 			return damage * 2
 		end
 		return damage
+	end
+
+	@ExecSpace("ServerOnly")
+	method void FrontHitSound()
+		-- 스킬이 맨 앞 몬스터를 때렸을 때 몬스터 피격 사운드 (기본 공격은 TowerMonster.HandleHitEvent, 줄 선 몬스터는 ApplySplashDamage). 지속 피해는 소리 없음.
+		local ctx = self._T.dmgCtx
+		if ctx ~= nil and ctx.dot then return end
+		local e = self._T.monster
+		if self.RunState ~= "FIGHT" or not isvalid(e) or not self:InHitZone(e) then return end
+		local mc = e:GetComponent("script.TowerMonster")
+		if mc ~= nil and not mc.IsDead then mc:PlayHitSound() end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -10438,6 +10453,8 @@ script TowerRunManager extends Component
 	method void LoadChosenStage()
 		-- 고른 스테이지 준비: 포탈 정리, 구성원 제자리·다시 보이기, 스테이지 종류별 시작, 페이드인.
 		local choice = self._T.routeChoice or "normal"
+		self._T.stageLoadNo = (self._T.stageLoadNo or 0) + 1
+		local loadNo = self._T.stageLoadNo
 		-- 붉은 길 = 일반 스테이지 + 강화·보상 배율 (이번 스테이지만)
 		self.TrialStage = choice == "trial"
 		if choice == "trial" then choice = "normal" end
@@ -10509,6 +10526,8 @@ script TowerRunManager extends Component
 		end
 		self._T.holdEntry = false
 		if isvalid(player) then self:ClientStageFadeIn(player.PlayerComponent.UserId) end
+		-- 화면 신호가 오지 않아도 진열은 바뀌게 (검은 화면 최대 8초 + 여유)
+		_TimerService:SetTimerOnce(function() if self._T.stageLoadNo == loadNo then self:ShopStageRefresh("timeout") end end, 10)
 		log("[VRF] stage load " .. choice .. " stage=" .. tostring(self.Stage) .. " kind=" .. self.StageKind)
 	end
 
@@ -12462,10 +12481,10 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method void FloorGearStageClear(boolean isBoss)
+	method void FloorGearStageClear(boolean isBoss, string kind)
 		-- 스테이지 클리어(진열을 굴린 뒤): 무료 리롤 수 초기화, 정예였으면 잠기지 않은 맨 오른쪽 칸을 레어 이상 장비 카드로.
 		self:FloorGearUpdateFree(true)
-		if isBoss or self.StageKind ~= "elite" or self.FloorGearOn <= 0 or self.FloorGearEliteSlot <= 0 or self.ShopBreakSkill ~= "" then return end
+		if isBoss or kind ~= "elite" or self.FloorGearOn <= 0 or self.FloorGearEliteSlot <= 0 or self.ShopBreakSkill ~= "" then return end
 		local left = self.FloorGearEliteSlot
 		-- 2026-12-15 통합 테스트: 한 진열에 장비 카드는 1장까지(FloorGearMaxPerRoll). 이번 진열에 자연 등장한 장비 카드가 있으면
 		-- 맨 오른쪽 칸 대신 그 칸을 정예 보장 카드로 바꿔 2장이 되지 않게 한다(잠근 칸은 손대지 않음).
@@ -13875,7 +13894,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void ShopStageClear(boolean isBoss)
-		-- 스테이지 클리어: 이자(보유 메소 기준) + 기본 메소, 상점 경험치, 강제 리롤(잠금이면 이번만 유지), 오토면 자동 구매.
+		-- 스테이지 클리어: 이자(보유 메소 기준) + 기본 메소, 상점 경험치. 진열 새로 굴리기·오토 구매는 다음 스테이지에서 (ShopStageRefresh).
 		if not self:ShopOn() then return end
 		-- 3단계 A2: RuleVal → Bonus (Bonus 가 RuleVal 을 포함하므로 축복·층의 기운 값은 그대로, 각인 '알뜰'·'큰손'이 더해짐)
 		-- 특성 '복리'(Compound): 이자 상한 계산은 TalentInterestCap 한 곳에서
@@ -13912,6 +13931,31 @@ script TowerRunManager extends Component
 			self:ShopPiggyRefresh()
 			log("[VRF] piggy grow stored=" .. tostring(self.ShopPiggy) .. " +" .. tostring(g) .. " next=" .. tostring(self.ShopPiggyNext) .. " slot=" .. tostring(self.ShopPiggySlot))
 		end
+		log("[VRF] shop stage clear base=" .. tostring(base) .. " interest=" .. tostring(interest) .. " meso=" .. tostring(self.Meso) .. " lv=" .. tostring(self.ShopLevel) .. " cap=" .. tostring(imax))
+		self:ShopUpdateInterestCap()
+		-- 2026-12-23 사용자 요청: 진열 새로 굴리기는 다음 스테이지 화면이 다 밝아진 뒤 (ShopStageRefresh). 여기서는 예약만
+		self:ShopStageRefresh("next clear")
+		self._T.shopRefresh = { boss = isBoss, kind = self.StageKind, edge = self._T.edgeClear }
+		self._T.edgeClear = nil
+	end
+
+	@ExecSpace("Server")
+	method void RequestShopRefresh()
+		-- 클라이언트 신호: 다음 스테이지 화면이 완전히 밝아졌다 (ScreenFadeLogic IN → IDLE).
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		self:ShopStageRefresh("fade")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ShopStageRefresh(string reason)
+		-- 스테이지 클리어 때 예약한 무료 진열: 다음 스테이지 화면이 다 밝아진 뒤 한 번 굴린다 (잠금이면 유지), 오토면 자동 구매.
+		local rf = self._T.shopRefresh
+		if rf == nil then return end
+		self._T.shopRefresh = nil
+		if not self:ShopOn() or self.RunState == "RESULT" or self.RunState == "DEFEAT" or self.RunState == "WAIT" or self.RunState == "READY" then return end
+		local isBoss = rf.boss
+		self._T.edgeClear = rf.edge
 		-- 스테이지가 끝나면 리롤 행운은 처음부터. 무료 진열도 GoldStageChance% 로 황금
 		self._T.rerollsThisStage = 0
 		self._T.goldThisStage = false
@@ -13922,11 +13966,11 @@ script TowerRunManager extends Component
 		if gold then self:ShopGoldResult() end
 		self:ShopRoll(false, gold)
 		-- 층 장비: 무료 리롤(흑룡의 뱃지) 새로 채움, 정예 클리어 진열 장비 카드 보장
-		self:FloorGearStageClear(isBoss)
+		self:FloorGearStageClear(isBoss, rf.kind)
 		if gold then self:ShopGoldOpened("stage") end
 		self.ShopLuckPct = self:ShopLuckFor(1)
 		self:ShopUpdateInterestCap()
-		log("[VRF] shop stage clear base=" .. tostring(base) .. " interest=" .. tostring(interest) .. " meso=" .. tostring(self.Meso) .. " lv=" .. tostring(self.ShopLevel) .. " gold=" .. (gold and "1" or "0") .. " luck=" .. tostring(self.ShopLuckPct) .. " cap=" .. tostring(imax))
+		log("[VRF] shop stage refresh by=" .. reason .. " stage=" .. tostring(self.Stage) .. " state=" .. self.RunState .. " gold=" .. (gold and "1" or "0") .. " luck=" .. tostring(self.ShopLuckPct))
 		-- 3단계 C: 이번 스테이지에 레벨업을 안 샀으면 기다림 +1 (오토 구매 전에 센다)
 		if self._T.leveledThisStage ~= true then self._T.levelWait = (self._T.levelWait or 0) + 1 end
 		self._T.leveledThisStage = false

@@ -14,6 +14,7 @@ script TowerMonster extends AttackComponent
 	property string HitSoundRUID = ""
 	property string DieSoundRUID = ""
 	property number SoundVolume = 0.7
+	property number HitSoundGap = 0.1
 	property number AttackAnimTime = 0.8
 	property number HitAnimTime = 0.4
 	
@@ -86,9 +87,13 @@ script TowerMonster extends AttackComponent
 	@HideFromInspector
 	property number KnockImmuneUntil = 0
 	
-	@ExecSpace("ServerOnly")
 	method void OnBeginPlay()
-		-- 스폰 직후 대기 모션 (ApplyLook이 먼저 불린 경우에만).
+		-- 서버: 스폰 직후 대기 모션 (ApplyLook이 먼저 불린 경우에만). 화면: 엔진 기본 피격 반짝이 끄기(2026-12-24, 공용 히트 이펙트만 남긴다).
+		if self:IsClient() then
+			local h = self.Entity:GetComponent("HitEffectSpawnerComponent")
+			if h ~= nil then h.Enable = false end
+			return
+		end
 		if self.StandRUID ~= "" then self:SetClip(self.StandRUID, 0) end
 	end
 
@@ -266,6 +271,15 @@ script TowerMonster extends AttackComponent
 	end
 	
 	@ExecSpace("ServerOnly")
+	method void PlayHitSound()
+		-- 피격 사운드. 여러 번 맞는 스킬이 한꺼번에 울리지 않게 몬스터마다 HitSoundGap초에 한 번까지.
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (self._T.hitSoundAt or -1) + self.HitSoundGap then return end
+		self._T.hitSoundAt = now
+		self:PlaySfx(self.HitSoundRUID)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void PlaySfx(string ruid)
 		-- 이 맵에 있는 플레이어들에게 사운드를 재생한다.
 		if ruid == nil or ruid == "" then return end
@@ -309,12 +323,15 @@ script TowerMonster extends AttackComponent
 			local mgr = map:GetComponent("script.TowerRunManager")
 			if mgr ~= nil then
 				-- '섬멸'은 공격 쪽 CalcDamage에서 이미 판정됨 (뜨는 숫자 = 적용 피해)
+				-- 기본 공격: 원본 공용 히트 이펙트 (처치되는 타격에도 보이게 피해보다 먼저)
+				local atk = isvalid(event.AttackerEntity) and event.AttackerEntity:GetComponent("script.TowerPlayer") or nil
+				if atk ~= nil then atk:MeleeHitFx(self.Entity, event.IsCritical) end
 				mgr:ApplyRolledDamage(event.TotalDamage)
 				if event.IsCritical then mgr:OnPlayerCrit() end
 			end
 		end
 		-- 처치된 타격이면 PlayDie에서 사망 사운드, 아니면 피격 사운드
-		if not self.IsDead then self:PlaySfx(self.HitSoundRUID) end
+		if not self.IsDead then self:PlayHitSound() end
 		if not self.IsDead and self.AnimTimer <= 0 then
 			self:SetClip(self.HitRUID, self.HitAnimTime)
 		end

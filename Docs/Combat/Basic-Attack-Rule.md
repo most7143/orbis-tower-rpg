@@ -36,3 +36,13 @@
 - 공격 중 아바타 재생 속도는 0.54~0.57배이고, 동작이 끝나면 1.00으로 돌아온다.
 - 런타임 오류 0건.
 - 스크린샷: `output/preview/basic_attack/battle_after.png`
+
+## 기본 공격 히트 이펙트·몬스터 피격음 (2026-12-23 사용자 요청)
+- **이펙트**: 히어로·바이퍼의 기본 공격이 맞을 때마다 몬스터 몸에 원본 공용 히트 이펙트(`Character/Afterimage/hit.img`)를 띄운다. 히어로 = sword1·sword2 번갈아(치명타 swordF), 바이퍼 = mace1·mace2 번갈아(치명타 maceF). `TowerPlayer.MeleeHitFx`·`MeleeHitClips`. 회오리 일격으로 같이 맞는 몬스터에도 뜬다. **발사체 직업(비숍·나이트로드·보우마스터)은 바이퍼 그림을 그대로 쓰고, 발사체가 닿는 순간 뜬다**(사용자 확정 2026-12-24).
+- **소리**: 몬스터가 맞으면 `MonsterTable.HitSoundRUID`를 낸다(`TowerMonster.PlayHitSound`, 같은 몬스터는 0.1초에 한 번). 기본 공격·스킬 모두 나고, 화상·독·출혈 틱은 나지 않는다.
+- **엔진 기본 이펙트는 끈다**(사용자 확정 2026-12-24): 무기 휘두름 궤적(`ShowDefaultWeaponEffects`)과 맞을 때 터지는 반짝이(`HitEffectSpawnerComponent`)를 캐릭터·몬스터 모두 화면 쪽에서 끈다(`TowerPlayer.HideDefaultFx`, `TowerMonster.OnBeginPlay`). 스킬 이펙트는 그대로.
+- 비어 있던 138종을 채웠다. 61종은 원본 `Sound/Mob.img` 소리, 77종은 원본이 없어 비슷한 몬스터 소리를 빌렸다. 목록은 `output/ui/melee_hit/manifest.json`.
+
+## 구성원이 동작 뒤 굳는 문제 (2026-12-23)
+- 증상: 비숍이 스킬 뒤 `alert` 자세 그림에서 멈춘다. 상태는 IDLE이고 신호도 오지만 몸 그림이 프레임을 넘기지 않는다. 배속·상태·의상을 바꿔도 안 풀리고 `AvatarRendererComponent`를 다시 붙이면 풀린다. 굳는 엔진 쪽 계기는 찾지 못했다.
+- 처리: 2·3번 구성원은 공격 동작 뒤 1.2초(`AvatarStuckTime`) 동안 몸 그림이 안 움직이면 아바타를 다시 붙인다(`WatchAvatar` → `RebuildAvatarLocal` → `RequestAvatarRebuild`, 3초에 한 번까지). 겹침 순서(OrderInLayer)는 화면 쪽 값이라 화면에서 되돌린다. 로그는 `avatar stuck -> rebuild`.

@@ -434,6 +434,52 @@ script TooltipLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ShowSkillSide(Entity target, table data, string side)
+		-- 스킬 상세 툴팁 + 배치 옵션(side = "rightTop": 누른 글자의 오른쪽 위, 글자를 절대 가리지 않는다).
+		self._T.prefer = side or ""
+		self:ShowSkill(target, data)
+		self._T.prefer = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method Vector2 PlaceRightTop(table r, number w, number h)
+		-- 글자 오른쪽 위에 놓는다. 화면 밖·금지 영역이면 밀어 넣되 글자와 겹치는 자리는 버리고 다음 자리를 쓴다.
+		-- 순서: 오른쪽 위 → 오른쪽 옆 → 왼쪽 옆 → 아래
+		local b = self:Bounds()
+		local m = self.EdgeMargin
+		local g = self.TargetGap
+		local loX = -b.hw + m + w / 2
+		local hiX = b.hw - m - w / 2
+		local loY = -b.hh + m + h / 2
+		local hiY = b.hh - m - h / 2
+		local zx = b.hw - self.BlockRight
+		local zy = b.hh - self.BlockTop
+		local midY = (r.minY + r.maxY) / 2
+		local list = {
+			{ r.maxX + w / 2, r.maxY + g + h / 2 },
+			{ r.maxX + g + w / 2, midY + h / 2 },
+			{ r.minX - g - w / 2, midY + h / 2 },
+			{ r.maxX + w / 2, r.minY - g - h / 2 },
+		}
+		local function hits(x, y)
+			return x - w / 2 < r.maxX and x + w / 2 > r.minX and y - h / 2 < r.maxY and y + h / 2 > r.minY
+		end
+		for _, c in ipairs(list) do
+			local x = math.max(loX, math.min(hiX, c[1]))
+			local y = math.max(loY, math.min(hiY, c[2]))
+			local tries = { { x, y } }
+			if x + w / 2 > zx and y + h / 2 > zy then
+				-- 오른쪽 위 시스템 버튼 자리: 왼쪽으로 밀기 → 아래로 밀기
+				tries = { { zx - 4 - w / 2, y }, { x, zy - 4 - h / 2 } }
+			end
+			for _, t in ipairs(tries) do
+				if t[1] >= loX and t[2] >= loY and not hits(t[1], t[2]) then return Vector2(t[1], t[2]) end
+			end
+		end
+		return Vector2(math.max(loX, math.min(hiX, list[1][1])), math.max(loY, math.min(hiY, list[1][2])))
+	end
+
+	@ExecSpace("ClientOnly")
 	method table Bounds()
 		-- 툴팁 부모(루트) 기준 화면 반폭·반높이. 루트는 화면 전체로 늘어나므로 실제 크기를 쓴다.
 		local root = self:E("")
@@ -443,6 +489,23 @@ script TooltipLogic extends Logic
 			if s.x > 1 and s.y > 1 then size = s end
 		end
 		return { hw = size.x / 2, hh = size.y / 2 }
+	end
+
+	@ExecSpace("ClientOnly")
+	method number ScrollShift(Entity list)
+		-- 세로 스크롤 목록이 위로 밀린 양. WorldPosition 은 스크롤 뒤에도 옛 값이 남아 있어 스크롤 비율로 구한다.
+		local sg = list.ScrollLayoutGroupComponent
+		if sg.Type == LayoutGroupType.Horizontal then return 0 end
+		local low = 0
+		for _, c in pairs(list.Children) do
+			local u = c.UITransformComponent
+			if c.Enable and u ~= nil then low = math.max(low, u.Pivot.y * u.RectSize.y - u.anchoredPosition.y) end
+		end
+		local hidden = low + sg.Padding.bottom - list.UITransformComponent.RectSize.y
+		if hidden <= 0 then return 0 end
+		local n = sg:GetScrollNormalizedPosition(UITransformAxis.Vertical)
+		if sg.VerticalScrollBarDirection == VerticalScrollBarDirection.BottomToTop then n = 1 - n end
+		return hidden * n
 	end
 
 	@ExecSpace("ClientOnly")
@@ -457,6 +520,8 @@ script TooltipLogic extends Logic
 		local cx = 0
 		local cy = 0
 		local e = target
+		-- 스크롤 목록 안이면 보이는 영역(clip): 가려진 줄이 눌린 것으로 판정되지 않게 한다
+		local clip = nil
 		local guard = 0
 		while isvalid(e) and e.UITransformComponent ~= nil and guard < 32 do
 			guard = guard + 1
@@ -476,12 +541,23 @@ script TooltipLogic extends Logic
 				cy = cy * s.y
 				w = w * s.x
 				h = h * s.y
+				if clip ~= nil then clip = { x = clip.x * s.x, y = clip.y * s.y, hw = clip.hw * s.x, hh = clip.hh * s.y } end
+			end
+			-- 스크롤 목록은 줄의 anchoredPosition 이 그대로라, 실제로 밀린 만큼을 더한다 (2026-12-24)
+			local sg = parent.ScrollLayoutGroupComponent
+			if sg ~= nil and sg.UseScroll then
+				py = py + self:ScrollShift(parent)
+				if clip == nil then clip = { x = -px, y = -py, hw = ps.x / 2, hh = ps.y / 2 } end
 			end
 			cx = cx + px
 			cy = cy + py
+			if clip ~= nil then
+				clip.x = clip.x + px
+				clip.y = clip.y + py
+			end
 			e = parent
 		end
-		return { minX = cx - w / 2, minY = cy - h / 2, maxX = cx + w / 2, maxY = cy + h / 2 }
+		return { minX = cx - w / 2, minY = cy - h / 2, maxX = cx + w / 2, maxY = cy + h / 2, clip = clip }
 	end
 
 	@ExecSpace("ClientOnly")
@@ -491,6 +567,7 @@ script TooltipLogic extends Logic
 		local m = self.EdgeMargin
 		local r = self:TargetRect(target)
 		if r == nil then r = { minX = 0, minY = 0, maxX = 0, maxY = 0 } end
+		if self._T.prefer == "rightTop" then return self:PlaceRightTop(r, w, h) end
 		local cx = (r.minX + r.maxX) / 2
 		local cy = r.maxY + self.TargetGap + h / 2
 		local prefer = self._T.prefer or ""
@@ -536,7 +613,10 @@ script TooltipLogic extends Logic
 				local e = rec.entity
 				if isvalid(e) and e.EnabledInHierarchy then
 					local r = self:TargetRect(e)
-					if r ~= nil and p.x >= r.minX and p.x <= r.maxX and p.y >= r.minY and p.y <= r.maxY then hit = rec end
+					if r ~= nil and p.x >= r.minX and p.x <= r.maxX and p.y >= r.minY and p.y <= r.maxY then
+						local c = r.clip
+						if c == nil or (math.abs(p.x - c.x) <= c.hw and math.abs(p.y - c.y) <= c.hh) then hit = rec end
+					end
 				end
 			end
 		end

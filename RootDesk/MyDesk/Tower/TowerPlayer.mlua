@@ -25,6 +25,10 @@ script TowerPlayer extends AttackComponent
 	-- 스킬 동작 재생 순번 (클라이언트 전용: 상태 머신 복구 타이머가 다음 동작을 끊지 않게)
 	@HideFromInspector
 	property integer ActionSeq = 0
+	-- 기본 공격 공용 히트 이펙트(2026-12-23, 원본 Character/Afterimage/hit.img): 직업=일반|일반|치명타. 여기 없는 발사체 직업은 Viper 그림을 같이 쓴다(2026-12-24). 값 출처 output/ui/melee_hit/manifest.json
+	property string MeleeHitClips = "Hero=cfd9a3d3b88d4d62b27e264e0e8d77fb|c169afca54a84af68854a5c6cf9e16de|eec72b689f1e479d9dbffd2e523d482c,Viper=4245c33f98bf4f3f8e73c87d251be0e2|90c971bbd6a3400c95aa62f6d2500623|3701d9a61a1d44a986a8a3cae3ba4576"
+	-- 아바타 굳음 복구(2026-12-23): 공격 동작을 시켰는데 이 시간(초) 동안 몸 그림이 한 번도 안 바뀌면 아바타 그림 부품을 다시 붙인다
+	property number AvatarStuckTime = 1.2
 	-- 2인 편성 동료(플레이어가 아닌 아바타)일 때: 연출·타격 요청을 주고받을 주인 플레이어 UserId
 	@Sync
 	property string OwnerUserId = ""
@@ -650,9 +654,122 @@ script TowerPlayer extends AttackComponent
 		end
 	end
 
+	@ExecSpace("ServerOnly")
+	method void MeleeHitFx(Entity target, boolean crit)
+		-- 기본 공격이 맞은 자리(발사체는 닿은 순간)에 원본 공용 히트 이펙트. 치명타는 큰 그림.
+		if not isvalid(target) then return end
+		local job = ""
+		for _, n in ipairs({ "script.HeroCombat", "script.BishopCombat", "script.JobCombat" }) do
+			local c = self.Entity:GetComponent(n)
+			if c ~= nil and c.Active then job = c.JobId end
+		end
+		if job == "" then return end
+		local clips = string.match("," .. self.MeleeHitClips, "," .. job .. "=([^,]+)")
+		-- 발사체 직업(나이트로드·비숍·보우마스터)은 바이퍼 그림을 그대로 쓴다 (사용자 확정 2026-12-24)
+		if clips == nil then clips = string.match("," .. self.MeleeHitClips, ",Viper=([^,]+)") end
+		if clips == nil then return end
+		local list = {}
+		for r in string.gmatch(clips, "[^|]+") do table.insert(list, r) end
+		if #list < 3 then return end
+		self._T.meleeHitN = (self._T.meleeHitN or 0) + 1
+		local ruid = list[self._T.meleeHitN % 2 + 1]
+		if crit then ruid = list[3] end
+		local map = self.Entity.CurrentMap
+		local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
+		if mgr == nil then return end
+		_EffectService:PlayEffect(ruid, target, mgr:MonHitPos(target, 12), 0, Vector3(1, 1, 1), false, { FlipX = true })
+		if self._T.meleeHitN <= 6 then log("[VRF] basic hit fx job=" .. job .. " crit=" .. tostring(crit) .. " target=" .. target.Name) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void WatchAvatar()
+		-- 구성원(2·3번) 아바타 굳음 감시: 공격 동작 뒤 AvatarStuckTime초 동안 몸 그림 재생 신호가 하나도 없으면 서버에 다시 붙이기를 요청한다.
+		-- (엔진 재생기가 가끔 멈춰, 상태·동작 신호는 정상인데 그림만 한 자세로 남는다. 동작·장비를 바꾸거나 껐다 켜도 풀리지 않는다)
+		if isvalid(self.Entity.PlayerComponent) then return end
+		local renderer = self.Entity.AvatarRendererComponent
+		if not isvalid(renderer) then return end
+		local body = renderer:GetBodyEntity()
+		if not isvalid(body) then return end
+		if self._T.watchBody ~= body then
+			self._T.watchBody = body
+			self._T.bodyTicks = 0
+			body:ConnectEvent(SpriteAnimPlayerStartEvent, function(ev) self._T.bodyTicks = self._T.bodyTicks + 1 end)
+			body:ConnectEvent(SpriteAnimPlayerChangeFrameEvent, function(ev) self._T.bodyTicks = self._T.bodyTicks + 1 end)
+		end
+		if self._T.watching then return end
+		self._T.watching = true
+		local before = self._T.bodyTicks
+		_TimerService:SetTimerOnce(function()
+			self._T.watching = false
+			if not isvalid(self.Entity) or not isvalid(body) or self._T.watchBody ~= body then return end
+			if self._T.bodyTicks ~= before or not self.Entity.Visible then return end
+			log_warning("[VRF] avatar stuck -> rebuild " .. self.Entity.Name)
+			self:RebuildAvatarLocal()
+		end, self.AvatarStuckTime)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HideDefaultFx()
+		-- 엔진 기본 이펙트 끄기 (사용자 확정 2026-12-24): 무기 휘두름 궤적과 맞을 때 터지는 반짝이. 공용 히트 이펙트(MeleeHitFx)와 스킬 이펙트만 남긴다.
+		local ar = self.Entity.AvatarRendererComponent
+		if isvalid(ar) then ar.ShowDefaultWeaponEffects = false end
+		local h = self.Entity:GetComponent("HitEffectSpawnerComponent")
+		if h ~= nil then h.Enable = false end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RebuildAvatarLocal()
+		-- 다시 붙이기 요청 + 겹침 순서(OrderInLayer는 화면 쪽 값이라 서버가 모른다)를 새 부품에 되돌린다.
+		local old = self.Entity.AvatarRendererComponent
+		if not isvalid(old) then return end
+		local order = old.OrderInLayer
+		self:RequestAvatarRebuild()
+		local tries = 0
+		local fix = nil
+		fix = function()
+			tries = tries + 1
+			if not isvalid(self.Entity) or tries > 20 then return end
+			local ar = self.Entity.AvatarRendererComponent
+			if isvalid(ar) and ar ~= old then
+				ar.OrderInLayer = order
+				self:HideDefaultFx()
+				return
+			end
+			_TimerService:SetTimerOnce(fix, 0.05)
+		end
+		_TimerService:SetTimerOnce(fix, 0.05)
+	end
+
+	@ExecSpace("Server")
+	method void RequestAvatarRebuild()
+		-- 굳은 구성원 아바타 복구: 그림 부품을 떼었다가 같은 설정으로 다시 붙인다 (3초에 한 번까지).
+		if senderUserId ~= self:Uid() or isvalid(self.Entity.PlayerComponent) then return end
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (self._T.rebuildAt or 0) + 3 then return end
+		local ar = self.Entity.AvatarRendererComponent
+		if not isvalid(ar) then return end
+		self._T.rebuildAt = now
+		local layer, ignore, fx = ar.SortingLayer, ar.IgnoreMapLayerCheck, ar.ShowDefaultWeaponEffects
+		self.Entity:RemoveComponent("AvatarRendererComponent")
+		_TimerService:SetTimerOnce(function()
+			if not isvalid(self.Entity) or isvalid(self.Entity.AvatarRendererComponent) then return end
+			self.Entity:AddComponent("AvatarRendererComponent")
+			local na = self.Entity.AvatarRendererComponent
+			if not isvalid(na) then return end
+			na.IgnoreMapLayerCheck = ignore
+			na.SortingLayer = layer
+			na.ShowDefaultWeaponEffects = fx
+			log("[VRF] avatar rebuilt " .. self.Entity.Name)
+			_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:ResetPose() end end, 0.2)
+		end, 0.05)
+	end
+
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
 		-- 구성원(2·3번)은 조작 컴포넌트가 없어 기본으로 왼쪽을 본다: 아바타가 준비될 때쯤 오른쪽 보기 신호를 보낸다.
+		self:HideDefaultFx()
+		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:HideDefaultFx() end end, 0.3)
+		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:HideDefaultFx() end end, 1.0)
 		if isvalid(self.Entity.PlayerComponent) then return end
 		self:FaceRight()
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:FaceRight() end end, 0.3)
@@ -856,6 +973,7 @@ script TowerPlayer extends AttackComponent
 		if basicRate ~= nil and basicRate > 0 then motionDur = self.NativeAttackTime / r end
 		if actionFrames ~= nil and actionFrames ~= "" then motionDur = math.max(0.1, actionTime or 0) / r end
 		self._T.motionEnd = _UtilLogic.ElapsedSeconds + motionDur
+		self:WatchAvatar()
 		if actionFrames ~= nil and actionFrames ~= "" then
 			self:PlayAction(actionFrames, actionTime, r)
 		elseif not isvalid(self.Entity.PlayerComponent) then
