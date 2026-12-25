@@ -722,6 +722,9 @@ script HeroCombat extends Component
 		local p = mgr:PassiveOf(self.JobId, mgr:PassiveStep(self.JobId, math.floor(d.level or 1)))
 		self.ComboLv = p.lv
 		self._T.pExtra = p.extra or {}
+		-- 2026-12-25 개편: 단계 기준 획득 확률·콤보 최대 (수치 V1 = 콤보당 공격력은 레벨로 PassiveVal)
+		self._T.pChance = p.chance or 0
+		self._T.pMax = p.max or 0
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
 		-- 스킬 V2: 8칸 = 패시브1(고유 패시브) + P2·P3(패시브 스킬) + 액티브1~3 + 하이퍼 + 궁극기
@@ -955,8 +958,8 @@ script HeroCombat extends Component
 		local cap = self.ComboBaseMax
 		if self:Has("H13", 5) then cap = self.ComboSuperMax
 		elseif self:Has("H04", 3) then cap = self.ComboMax end
-		-- 4-E: 콤보 어택 4차 강화 '콤보 최대 10' (데스폴트 돌파 15가 더 크면 그쪽)
-		if (self._T.pExtra or {}).ComboCap10 then cap = math.max(cap, self.ComboMax) end
+		-- 고유 패시브 단계의 콤보 최대 (CharPassiveTable Max: 5 / 10 / 10. 데스폴트 돌파 15가 더 크면 그쪽)
+		cap = math.max(cap, self._T.pMax or 0)
 		return cap
 	end
 
@@ -965,10 +968,10 @@ script HeroCombat extends Component
 		-- 콤보 획득 판정 (콤보 어택 해금 시 ComboGainChance%).
 		if self.ComboLv <= 0 then return false end
 		local chance = self.ComboGainChance
+		-- 고유 패시브 단계의 획득 확률 (CharPassiveTable Chance: 30 / 40 / 50)
+		if (self._T.pChance or 0) > 0 then chance = self._T.pChance end
 		-- 인레이지 돌파 3 '투지의 격류': 지속 중 콤보 획득 확률 +50% (30% → 45%)
 		if self:On("H05") and self:Has("H05", 3) then chance = chance * (1 + self.InrageComboChancePct / 100) end
-		-- 4-E: 콤보 어택 5차 강화 '콤보 획득 확률 +50%' (30 → 45%)
-		if (self._T.pExtra or {}).ComboGain50 then chance = chance * 1.5 end
 		return _UtilLogic:RandomDouble() * 100 < chance
 	end
 
@@ -976,6 +979,12 @@ script HeroCombat extends Component
 	method number ComboAtkPerStack()
 		-- 콤보 1당 기본 공격력 % (콤보 어택 레벨).
 		if self.ComboLv <= 0 then return 0 end
+		-- 2026-12-25 개편: 1·2·3단계(레벨 1·7·11) = 2% / 2.5% / 4% (CharPassiveTable V1, 사이·초과는 보간)
+		local mgr = self._T.mgr
+		if mgr ~= nil then
+			local v = mgr:PassiveVal(self.JobId, "V1", self.ComboLv)
+			if v > 0 then return v end
+		end
 		return self.ComboAtkBase + (self.ComboLv - 1) * self.ComboAtkPerLv
 	end
 
@@ -996,6 +1005,15 @@ script HeroCombat extends Component
 			if back > 0 then
 				self._T.comboRefund = self._T.comboRefund - back
 				self.Combo = math.min(self:ComboCap(), self.Combo + back)
+			end
+		end
+		-- 2026-12-25 고유 패시브 3단계 '투지 회수': 소모한 콤보의 절반(내림)을 바로 돌려받는다 (콤보를 쓰는 모든 스킬 공통)
+		if (self._T.pExtra or {}).ComboRefund then
+			local back = math.floor(n / 2)
+			if back > 0 then
+				self.Combo = math.min(self:ComboCap(), self.Combo + back)
+				self._T.refundLogN = (self._T.refundLogN or 0) + 1
+				if self._T.refundLogN <= 10 then log("[VRF] passive hero combo refund used=" .. tostring(n) .. " back=" .. tostring(back) .. " combo=" .. tostring(self.Combo)) end
 			end
 		end
 		self:UpdateOrb()

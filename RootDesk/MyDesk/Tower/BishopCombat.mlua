@@ -27,7 +27,7 @@ script BishopCombat extends Component
 	property number HolyOrbHealPct = 3
 	property number HolyOrbDmgPct = 60
 	-- 정화: 성수를 쓸 때 1개당 파티 전원 최대 체력 HolyCleansePct% 회복
-	property number HolyCleansePct = 1.5
+	property number HolyCleansePct = 2
 	-- 홀리 애로우 재발동 확률(%), 샤이닝 레이 기절(초)
 	property number HolyArrowRecast = 30
 	property number ShiningStun = 1.5
@@ -355,6 +355,9 @@ script BishopCombat extends Component
 		local p = mgr:PassiveOf(self.JobId, mgr:PassiveStep(self.JobId, math.floor(d.level or 1)))
 		self.HolyLv = p.lv
 		self._T.pExtra = p.extra or {}
+		-- 2026-12-25 개편: 단계 기준 획득 확률·성수 최대 (수치 V1 = 성수당 파티 공격력은 레벨로 PassiveVal)
+		self._T.pChance = p.chance or 0
+		self._T.pMax = p.max or 0
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
 		for _, key in ipairs({ "Main", "Sub", "Tech", "Hyper", "Fifth", "P2", "P3", "P4", "Ult" }) do
@@ -533,8 +536,8 @@ script BishopCombat extends Component
 		local m = self.HolyBaseMax
 		if self:Has("B15", 5) then m = 15
 		elseif self:Has("B03", 3) then m = 10 end
-		-- 4-E: 성수 5차 강화 '성수 최대 10'
-		if (self._T.pExtra or {}).HolyMax10 then m = math.max(m, 10) end
+		-- 고유 패시브 단계의 성수 최대 (CharPassiveTable Max: 5 / 5 / 10)
+		m = math.max(m, self._T.pMax or 0)
 		return m
 	end
 
@@ -897,15 +900,47 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method number HolyAtkPct()
-		-- 성수 1개당 기본 공격력 증가 합계(%).
-		-- 성수 패시브 레벨마다 1개당 +0.2%p (Lv.1 1% → Lv.11 3%).
-		return self.HolyWater * (self.HolyAtkPerStack + (self.HolyLv - 1) * 0.2)
+		-- 성수가 파티 전원에게 주는 공격력 합계(%) = 성수 수 × 1개당 값.
+		-- 2026-12-25 개편: 1·2·3단계(레벨 1·7·11) = 1% / 1.5% / 2% (CharPassiveTable V1, 사이·초과는 보간). 비숍 본인만이 아니라 파티 버프(SyncHolyAura)로 들어간다.
+		if self.HolyLv <= 0 then return 0 end
+		local per = self.HolyAtkPerStack
+		local mgr = self._T.mgr
+		if mgr ~= nil then
+			local v = mgr:PassiveVal(self.JobId, "V1", self.HolyLv)
+			if v > 0 then per = v end
+		end
+		return self.HolyWater * per
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncHolyAura()
+		-- 성수 공격력을 파티 버프(AtkPct)로 맞춘다. 값이 바뀔 때만 다시 건다 (매 프레임 호출).
+		local mgr = self._T.mgr
+		if mgr == nil then return end
+		local v = self:HolyAtkPct()
+		mgr:SetAuraBuff("bishopHolyAtk", "AtkPct", v)
+		if self._T.holyAuraV ~= v then
+			self._T.holyAuraV = v
+			self._T.holyAuraLogN = (self._T.holyAuraLogN or 0) + 1
+			if self._T.holyAuraLogN <= 12 then log("[VRF] passive bishop holy aura water=" .. tostring(self.HolyWater) .. " partyAtk+" .. tostring(v) .. "% lv=" .. tostring(self.HolyLv)) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnHolySpent(integer n)
+		-- 2026-12-25 고유 패시브 3단계 '정화': 성수를 소모하면 1개당 파티 전원 최대 HP HolyCleansePct% 회복 (성수를 쓰는 모든 경로 공통).
+		local mgr = self._T.mgr
+		if n <= 0 or mgr == nil or not (self._T.pExtra or {}).HolyHeal then return end
+		for _, e in ipairs(mgr:Actors()) do
+			if not mgr:IsDown(e) then self:HealTo(e, self.HolyCleansePct * n) end
+		end
+		log("[VRF] passive bishop holy heal n=" .. tostring(n) .. " pct=" .. tostring(self.HolyCleansePct * n))
 	end
 
 	@ExecSpace("ServerOnly")
 	method number DirectMul()
-		-- 기본 공격 피해 배율: 성수 공격력.
-		return 1 + self:HolyAtkPct() / 100
+		-- 기본 공격 피해 배율: 성수 공격력은 파티 버프(AtkPct)로 옮겨 여기서는 곱하지 않는다 (2026-12-25).
+		return 1
 	end
 
 	@ExecSpace("ServerOnly")
@@ -961,6 +996,8 @@ script BishopCombat extends Component
 	method void RollHolyHits(integer hits, Entity target)
 		-- 직접 공격 타수마다 HolyGainChance%로 성수 1개.
 		local chance = self.HolyGainChance
+		-- 고유 패시브 단계의 획득 확률 (CharPassiveTable Chance: 30 / 40 / 40)
+		if (self._T.pChance or 0) > 0 then chance = self._T.pChance end
 		-- 인피니티 돌파 3 '성수 순환': 지속 중 45%
 		if self._T.infinity ~= nil and self:Has("B09", 3) then chance = 45 end
 		for h = 1, hits do
@@ -988,16 +1025,11 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method integer UseHoly(integer want)
-		-- 성수를 최대 want개 쓰고 쓴 개수를 돌려준다. 정화: 1개당 파티 전원 HolyCleansePct% 회복.
+		-- 성수를 최대 want개 쓰고 쓴 개수를 돌려준다. 3단계 정화(OnHolySpent): 1개당 파티 전원 HolyCleansePct% 회복.
 		local n = math.min(want, self.HolyWater)
 		if n <= 0 then return 0 end
 		self.HolyWater = self.HolyWater - n
-		local mgr = self._T.mgr
-		if mgr ~= nil then
-			for _, e in ipairs(mgr:Actors()) do
-				if not mgr:IsDown(e) then self:HealTo(e, self.HolyCleansePct * n) end
-			end
-		end
+		self:OnHolySpent(n)
 		log("[VRF] bishop holy use n=" .. tostring(n))
 		return n
 	end
@@ -1026,7 +1058,7 @@ script BishopCombat extends Component
 			starPow = self:Star(id, "StarPower")
 			starCrit = self:Star(id, "StarCrit")
 		end
-		local mul = (1 + (starPow + bonusPct + mgr:AccessoryBonus(self.Entity, "SkillDmg")) / 100) * (1 + self:HolyAtkPct() / 100) * (1 + self:DefDownPct() / 100)
+		local mul = (1 + (starPow + bonusPct + mgr:AccessoryBonus(self.Entity, "SkillDmg")) / 100) * (1 + self:DefDownPct() / 100)
 		-- 5-F: 망토 잠재능력 칸 스킬 피해 (기본 공격 id "" 는 제외)
 		mul = mul * (1 + self:SlotPotPct(id) / 100)
 		-- 스킬 V2 패시브3 리저렉션: 비숍 피해 +V1%
@@ -2173,6 +2205,7 @@ script BishopCombat extends Component
 		local sk = self._T.skills[id]
 		self._T.holyCd = self.HolyFountainCd
 		self.HolyWater = self.HolyWater - cost
+		self:OnHolySpent(cost)
 		local wp = low.TransformComponent.WorldPosition
 		local tile = self.FountainTileRUID
 		local ally = self.FountainAllyRUID
@@ -2351,6 +2384,7 @@ script BishopCombat extends Component
 		self.SlotInfo = table.concat(slots, "|")
 		local hm = self:HolyMax()
 		if self.HolyMaxNow ~= hm then self.HolyMaxNow = hm end
+		self:SyncHolyAura()
 	end
 
 end

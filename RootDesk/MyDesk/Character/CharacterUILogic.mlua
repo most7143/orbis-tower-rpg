@@ -1020,9 +1020,23 @@ script CharacterUILogic extends Logic
 					-- 전투 개편: 스킬 속성(Element)·공격 타입(DmgType) — 빈칸이면 직업 기본값 (툴팁 종류 줄에 표시)
 					self._T.skills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text, cd = num("Cooldown"),
 						elem = js:GetCell(i, "Element") or "", dmgType = js:GetCell(i, "DmgType") or "", kind = js:GetCell(i, "Kind") or "", pct = num("Pct"),
-						mana = num("Mana"), trigger = js:GetCell(i, "Trigger") or "" }
+						mana = num("Mana"), trigger = js:GetCell(i, "Trigger") or "",
+						-- 스킬 설명 칸 D안(2026-12-24): 효과 줄 자동 생성용 수치·소개 글·부가 효과·상태이상
+						hits = num("ProcHits"), chance = num("Chance"), bt = num("BuffTime"), v1 = num("V1"), v2 = num("V2"), targets = num("Targets"),
+						intro = js:GetCell(i, "Intro") or "", extra = js:GetCell(i, "Extra") or "", status = js:GetCell(i, "Status") or "" }
 				end
 			end
+		end
+		-- 칩용: 상태이상 이름(StatusTable)·속성 색(ElementTable)
+		self._T.statusNames = {}
+		local stt = _DataService:GetTable("StatusTable")
+		if stt ~= nil then
+			for i = 1, stt:GetRowCount() do self._T.statusNames[stt:GetCell(i, "Id") or ""] = stt:GetCell(i, "Name") or "" end
+		end
+		self._T.elemHex = {}
+		local elt = _DataService:GetTable("ElementTable")
+		if elt ~= nil then
+			for i = 1, elt:GetRowCount() do self._T.elemHex[elt:GetCell(i, "Id") or ""] = "#" .. (elt:GetCell(i, "Color") or "5A6270") end
 		end
 		local hs = _DataService:GetTable("HeroSkillTable")
 		if hs ~= nil then
@@ -1069,7 +1083,8 @@ script CharacterUILogic extends Logic
 				local tier = math.floor(tonumber(ps:GetCell(i, "Tier")) or 0)
 				if job ~= "" and tier > 0 then
 					self._T.passiveRows[job] = self._T.passiveRows[job] or {}
-					self._T.passiveRows[job][tier] = { lv = math.floor(tonumber(ps:GetCell(i, "PassiveLv")) or 0), grant = ps:GetCell(i, "Grant") or "", extra = ps:GetCell(i, "Extra") or "" }
+					self._T.passiveRows[job][tier] = { lv = math.floor(tonumber(ps:GetCell(i, "PassiveLv")) or 0), grant = ps:GetCell(i, "Grant") or "", extra = ps:GetCell(i, "Extra") or "",
+						job = job, v1 = tonumber(ps:GetCell(i, "V1")) or 0, v2 = tonumber(ps:GetCell(i, "V2")) or 0, chance = tonumber(ps:GetCell(i, "Chance")) or 0, max = math.floor(tonumber(ps:GetCell(i, "Max")) or 0) }
 				end
 			end
 		end
@@ -1111,28 +1126,85 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method table PassiveDef(string job)
 		-- 직업 고유 패시브 이름·아이콘·설명 (스킬 화면 HeroSkillUILogic과 같은 아이콘).
-		if job == "Hero" then return { name = "콤보 어택", icon = "fb367555167744e2a6ee4ab8a1eb3d93", desc = "콤보를 소비하지 않는 직접 공격이 맞으면 확률로 콤보 1 획득 (자연 감소 없음). 콤보당 기본 공격력 증가" } end
-		if job == "Bishop" then return { name = "성수", icon = "76770391ff1d4424acd5bee07d81c4f5", desc = "직접 공격이 맞을 때 확률로 성수 1개 획득. 성수 1개당 기본 공격력 증가. 샤이닝 레이·빅뱅·디바인 퍼니시먼트가 성수를 써서 강해진다" } end
-		if job == "NightLord" then return { name = "마크 오브 나이트로드", icon = "299be8fdbc0e433c830dfde64671a1b8", desc = "직접 공격 타수마다 확률로 맞은 몬스터에게 표식 1. 표식 1개당 그 몬스터가 나이트로드에게 받는 피해 증가. 가득 차면 약점 노출: 파티 치명타 증가, 표창 추가" } end
-		if job == "Bowmaster" then return { name = "퀴버 카트리지", icon = "c45fde9347244999a807be1ee8ba379c", desc = "직접 공격 타수마다 확률로 강화 화살 1개. 화살 1개당 기본 공격력 증가. 가득 차면 다음 공격에 화살 폭풍" } end
-		if job == "Viper" then return { name = "에너지 차지", icon = "e081f77f02ab42b590ee64f41d10377f", desc = "직접 공격 타수마다 에너지 획득 (최대 100). 50 이상이면 받는 피해 감소, 100이면 기본 공격력 증가와 충전 완료(직접 공격마다 체력 회복)" } end
+		if job == "Hero" then return { name = "콤보 어택", icon = "fb367555167744e2a6ee4ab8a1eb3d93", desc = "직접 공격이 맞으면 확률로 콤보를 얻고, 콤보마다 공격력이 오른다" } end
+		if job == "Bishop" then return { name = "성수", icon = "76770391ff1d4424acd5bee07d81c4f5", desc = "직접 공격이 맞으면 확률로 성수를 얻고, 성수마다 파티 전원의 공격력이 오른다" } end
+		if job == "NightLord" then return { name = "마크 오브 나이트로드", icon = "299be8fdbc0e433c830dfde64671a1b8", desc = "공격이 맞으면 확률로 표식을 새긴다. 표식 적은 받는 피해가 늘고, 다시 맞으면 터진다" } end
+		if job == "Bowmaster" then return { name = "퀴버 카트리지", icon = "c45fde9347244999a807be1ee8ba379c", desc = "직접 공격이 맞으면 확률로 화살을 얻고, 화살마다 치명타 피해가 오른다. 가득 차면 화살 폭풍" } end
+		if job == "Viper" then return { name = "에너지 차지", icon = "e081f77f02ab42b590ee64f41d10377f", desc = "직접 공격으로 에너지를 모은다. 50 이상이면 받는 피해가 줄고, 100이면 공격력이 오른다" } end
 		return { name = "고유 패시브", icon = "", desc = "" }
 	end
 
 	@ExecSpace("ClientOnly")
-	method string PassiveLine(table row)
-		-- 패시브 한 단계 효과 문구: "콤보 최대 10 · 콤보 획득 확률 +50%" (없으면 "기본 효과").
-		if row == nil then return "" end
-		local extraNames = { ComboCap10 = "콤보 최대 10", ComboGain50 = "콤보 획득 확률 +50%", HolyMax10 = "성수 최대 10", ResMax8 = "표식 최대 8", ResMax15 = "강화 화살 최대 15", EnergyPlus3 = "타격당 에너지 +3" }
-		-- 2026-12-08: 고유 패시브는 1~3단계로 보여 준다. 내부 효과 레벨(PassiveLv 1·7·11)은 화면에 내지 않는다.
+	method table PassiveParts(table row)
+		-- 고유 패시브 한 단계의 효과 조각 목록 { { text, kind } }: kind "num" = 수치, "core" = 핵심 수치(단계 목록 한 줄), "new" = 그 단계에 열리는 효과(흡수 스킬·새 효과).
+		-- 수치는 CharPassiveTable 의 그 단계 값(V1·V2·Chance·Max) 그대로 — 전투(TowerRunManager.PassiveVal)와 같은 표.
 		local parts = {}
+		if row == nil then return parts end
+		local job = row.job or ""
+		-- short = 단계 목록 한 줄에 쓰는 짧은 문구 ("" 이면 목록에서 뺌)
+		local function add(kind, text, short) table.insert(parts, { kind = kind, text = text, short = short }) end
+		local v1 = self:NumText(row.v1 or 0)
+		local v2 = self:NumText(row.v2 or 0)
+		local ch = self:NumText(row.chance or 0)
+		local mx = tostring(row.max or 0)
+		if job == "Hero" then
+			add("core", "콤보당 공격력 +" .. v1 .. "%", "콤보당 공격력 +" .. v1 .. "%")
+			add("core", "콤보 최대 " .. mx, "최대 " .. mx)
+			add("core", "획득 확률 " .. ch .. "%", "확률 " .. ch .. "%")
+		elseif job == "Bishop" then
+			add("core", "성수당 파티 공격력 +" .. v1 .. "%", "성수당 파티 공격력 +" .. v1 .. "%")
+			add("core", "성수 최대 " .. mx, "최대 " .. mx)
+			add("core", "획득 확률 " .. ch .. "%", "확률 " .. ch .. "%")
+		elseif job == "NightLord" then
+			add("core", "표식 적이 받는 피해 +" .. v1 .. "%", "표식 적 피해 +" .. v1 .. "%")
+			add("core", "부착 확률 " .. ch .. "%", "확률 " .. ch .. "%")
+			add("core", "약점 노출 표창 " .. v2 .. "% × 3", "표창 " .. v2 .. "%")
+		elseif job == "Bowmaster" then
+			add("core", "화살당 치명타 피해 +" .. v1 .. "%", "화살당 치명타 피해 +" .. v1 .. "%")
+			add("num", "화살 최대 " .. mx, "")
+			add("core", "화살 폭풍 " .. v2 .. "% × 5", "폭풍 " .. v2 .. "%")
+		elseif job == "Viper" then
+			add("core", "에너지 50 이상 받는 피해 -" .. v1 .. "%", "받는 피해 -" .. v1 .. "%")
+			add("core", "에너지 100 공격력 +" .. v2 .. "%", "공격력 +" .. v2 .. "%")
+		end
 		for gid in string.gmatch(row.grant or "", "[^|]+") do
 			local sk = self._T.skills[gid]
-			if sk ~= nil then table.insert(parts, sk.name) else table.insert(parts, gid) end
+			local nm = sk ~= nil and sk.name or gid
+			add("new", "[" .. nm .. "] 습득", "[" .. nm .. "]")
 		end
-		for ex in string.gmatch(row.extra or "", "[^|]+") do table.insert(parts, extraNames[ex] or ex) end
-		if #parts == 0 then return "기본 효과" end
-		return table.concat(parts, " · ")
+		local extraNames = { ComboRefund = "콤보를 쓰면 쓴 양의 절반 환급", HolyHeal = "성수를 쓰면 1개당 파티 HP 2% 회복", MarkSpread = "표식 적 처치 시 가까운 적에게 표식 전이",
+			QuiverRefund = "화살 폭풍 뒤 화살 5개 환급", EnergyPlus3 = "타격당 에너지 +3", ChargeHaste = "충전 완료 중 쿨타임 30% 빠름" }
+		local extraShort = { ComboRefund = "쓴 콤보 절반 환급", HolyHeal = "성수 쓰면 파티 회복", MarkSpread = "처치 시 표식 전이",
+			QuiverRefund = "폭풍 뒤 화살 5개", EnergyPlus3 = "", ChargeHaste = "충전 중 쿨타임 가속" }
+		-- 표의 Extra 순서대로
+		for ex in string.gmatch(row.extra or "", "[^|]+") do add("new", extraNames[ex] or ex, extraShort[ex] or ex) end
+		return parts
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PassiveLine(table row, table prev, boolean coreOnly)
+		-- 고유 패시브 단계 글. prev = nil: 그 단계의 전체 효과(1줄 수치, 2줄 열린 효과). prev 가 있으면 prev 단계에서 바뀌는 조각만(다음 단계 글).
+		-- coreOnly = true: 단계 목록 한 줄용 — 앞 단계에서 바뀐 핵심 수치 + 그 단계에 새로 열리는 효과를 짧은 문구로 " · " 연결.
+		if row == nil then return "" end
+		local had = {}
+		for _, q in ipairs(self:PassiveParts(prev)) do had[q.text] = true end
+		local nums = {}
+		local news = {}
+		for _, q in ipairs(self:PassiveParts(row)) do
+			if had[q.text] then continue end
+			if coreOnly then
+				if (q.kind == "core" or q.kind == "new") and (q.short or "") ~= "" then table.insert(nums, q.short) end
+			elseif q.kind == "new" then
+				table.insert(news, q.text)
+			else
+				table.insert(nums, q.text)
+			end
+		end
+		if coreOnly then return table.concat(nums, " · ") end
+		local lines = {}
+		if #nums > 0 then table.insert(lines, table.concat(nums, ", ")) end
+		if #news > 0 then table.insert(lines, table.concat(news, ", ")) end
+		return table.concat(lines, "\n")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1224,7 +1296,8 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method integer PassiveStepOf(string job, integer level)
-		-- 그 레벨의 고유 패시브 단계 (1부터).
+		-- 그 레벨의 고유 패시브 단계 (1부터). 테스트: _T.debugStep 이 있으면 그 단계로 본다 (화면 표시만, 평소 nil).
+		if self._T.debugStep ~= nil then return self._T.debugStep end
 		local step = 0
 		for _, lv in ipairs(self:PassiveStepLevels(job)) do
 			if level >= lv then step = step + 1 end
@@ -1436,7 +1509,8 @@ script CharacterUILogic extends Logic
 				local r = pr[k]
 				if r ~= nil then
 					local on = k <= (info.step or 1)
-					table.insert(rows, { name = tostring(k) .. "단계", desc = self:PassiveLine(r), state = on and "open" or "lock", need = on and "" or ("Lv." .. tostring(lvs[k] or 99)) })
+					-- 2026-12-25: 단계마다 핵심 수치 한 줄 + 그 단계에 열리는 효과. 안 열린 단계는 돌파 잠금 줄과 같은 모양(자물쇠 + 열리는 레벨)
+					table.insert(rows, { name = "Lv." .. tostring(k), desc = self:PassiveLine(r, pr[k - 1], true), state = on and "open" or "lock", need = on and "" or ("캐릭터 Lv." .. tostring(lvs[k] or 99)) })
 				end
 			end
 		elseif (info.id or "") ~= "" then
@@ -1527,7 +1601,7 @@ script CharacterUILogic extends Logic
 		local e = self:E("Detail/SkillInfo/UpFail")
 		if not isvalid(e) then return end
 		self._T.failFx = 0
-		e.UITransformComponent.anchoredPosition = Vector2(290, -60)
+		e.UITransformComponent.anchoredPosition = Vector2(290, -92)
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = 1 end
 		if not e.Enable then e:SetEnable(true) end
 	end
@@ -1545,7 +1619,7 @@ script CharacterUILogic extends Logic
 			return
 		end
 		local k = t / 0.7
-		e.UITransformComponent.anchoredPosition = Vector2(290, -60 + 36 * (1 - (1 - k) * (1 - k)))
+		e.UITransformComponent.anchoredPosition = Vector2(290, -92 + 36 * (1 - (1 - k) * (1 - k)))
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = math.max(0, math.min(1, 1 - (t - 0.25) / 0.45)) end
 	end
 
@@ -1560,11 +1634,11 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowMulFloat(string txt)
-		-- 스킬 큰 아이콘 오른쪽 위에 초록 배율 글자: 0.25초 위로+페이드 등장 → 0.6초 머묾 → 0.35초 위로+페이드 사라짐.
+		-- 현재 레벨 머리글 오른쪽에 초록 배율 글자: 0.25초 위로+페이드 등장 → 0.6초 머묾 → 0.35초 위로+페이드 사라짐.
 		local e = self:E("Detail/SkillInfo/MulFloat")
 		if not isvalid(e) then return end
 		e.TextGUIRendererComponent.Text = txt
-		e.UITransformComponent.anchoredPosition = Vector2(-250, 108)
+		e.UITransformComponent.anchoredPosition = Vector2(-210, 0)
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = 0 end
 		e:SetEnable(true)
 		self._T.mulFloat = { t = 0 }
@@ -1573,26 +1647,26 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void TickMulFloat(number delta)
-		-- ShowMulFloat 진행: y 108 → 132(등장) → 150(사라짐), 알파 0 → 1 → 0.
+		-- ShowMulFloat 진행: y 0 → 22(등장) → 38(사라짐), 알파 0 → 1 → 0. (현재 레벨 머리글 오른쪽)
 		local f = self._T.mulFloat
 		if f == nil then return end
 		local e = self:E("Detail/SkillInfo/MulFloat")
 		if not isvalid(e) then self._T.mulFloat = nil return end
 		f.t = f.t + delta
 		local t = f.t
-		local y = 132
+		local y = 22
 		local a = 1
 		if t < 0.25 then
 			local p = t / 0.25
 			p = 1 - (1 - p) * (1 - p)
-			y = 108 + 24 * p
+			y = 0 + 22 * p
 			a = p
 		elseif t > 0.85 then
 			local p = math.min(1, (t - 0.85) / 0.35)
-			y = 132 + 18 * p
+			y = 22 + 16 * p
 			a = 1 - p
 		end
-		e.UITransformComponent.anchoredPosition = Vector2(-250, y)
+		e.UITransformComponent.anchoredPosition = Vector2(-210, y)
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = a end
 		if t >= 1.2 then
 			e:SetEnable(false)
@@ -1607,13 +1681,13 @@ script CharacterUILogic extends Logic
 		if not isvalid(e) then return end
 		local list = {}
 		for r in string.gmatch(ok and self.UpFxSuccess or self.UpFxFailure, "[^,]+") do table.insert(list, r) end
-		-- 원본 기준점(나무 밑동)을 아이콘 아래쪽(y -23)에 맞추고 1.3배로 키운다: 성공 150x198·기준점 (76,187), 실패 152x128·기준점 (79,116)
+		-- 원본 기준점(나무 밑동)을 아이콘(124px, 가운데 -358,126) 아래쪽(y 64)에 맞추고 1.07배: 성공 150x198·기준점 (76,187), 실패 152x128·기준점 (79,116)
 		if ok then
-			e.UITransformComponent.RectSize = Vector2(195, 257)
-			e.UITransformComponent.anchoredPosition = Vector2(-341, 91)
+			e.UITransformComponent.RectSize = Vector2(161, 212)
+			e.UITransformComponent.anchoredPosition = Vector2(-359, 158)
 		else
-			e.UITransformComponent.RectSize = Vector2(198, 166)
-			e.UITransformComponent.anchoredPosition = Vector2(-344, 45)
+			e.UITransformComponent.RectSize = Vector2(164, 137)
+			e.UITransformComponent.anchoredPosition = Vector2(-361, 119)
 		end
 		self._T.upFx = { list = list, t = 0, ok = ok }
 		if #list > 0 then e.SpriteGUIRendererComponent.ImageRUID = DataRef(list[1]) end
@@ -1991,7 +2065,7 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshSkillInfo(table info, integer i)
-		-- 고른 스킬 상세: 큰 아이콘·이름·종류 줄·설명, 다음 차수 진화, 돌파 이름 칩(효과는 툴팁).
+		-- 고른 스킬 상세(배경 없이 밝은 창 위에 바로): 아이콘·이름·레벨·칩·소개 글·현재/다음 레벨 효과. 아래 강화 버튼·돌파 목록은 그대로.
 		local gradeOfCell = { 0, 0, 0, 1, 1, 1, 0, 3, 0 }
 		local base = "Detail/SkillInfo/"
 		local frame = self:E(base .. "Frame")
@@ -2004,61 +2078,77 @@ script CharacterUILogic extends Logic
 			_IconLogic:Set(icon, info.icon or "")
 			if info.unlocked then icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else icon.SpriteGUIRendererComponent.Color = Color(0.40, 0.40, 0.44, 1) end
 		end
-		-- 이름 옆 스킬 레벨 (보유 덱 스킬만)
-		local nm = info.name or ""
-		if info.deck and info.unlocked and (info.skillLv or 0) > 0 then nm = nm .. "  <color=#5C6675>Lv." .. tostring(info.skillLv) .. "</color>" end
-		self:SetText(base .. "Name", nm, nil)
-		-- 종류 줄: 패시브/액티브/하이퍼/궁극기 · 쿨타임 · 공격 타입·속성 · (잠김이면 해금 차수)
-		local parts = { info.kind }
-		if info.awakened then parts[1] = info.kind .. " · 각성" end
-		if i ~= 1 then
-			if info.key == "Ult" then table.insert(parts, "궁극기 게이지")
-			else
-				-- 비용: 직업 방식대로 쿨타임 / 마나 / 둘 다 (마나 방식 직접 시전 스킬은 쿨타임 대신 마나만)
-				local sk0 = (info.id or "") ~= "" and self._T.skills[info.id] or nil
-				local jr = self:JobById(self._T.skillJob or "")
-				local mode = jr ~= nil and jr.costMode or "both"
-				local mana = info.mana or 0
-				local trig = info.trig or ""
-				if trig == "" and sk0 ~= nil then trig = sk0.trigger or "" end
-				local direct = trig == "" or trig == "Skill"
-				-- 마나 방식 직업은 전투와 같은 배율(×1.8, 전투 컴포넌트 ManaModeCostMul)로 보여 준다
-				if mode == "mana" then mana = math.ceil(mana * 1.8) end
-				if mode ~= "cd" and direct and mana > 0 then table.insert(parts, "마나 " .. tostring(math.floor(mana))) end
-				if (info.cd or 0) > 0 and (mode ~= "mana" or not direct) then table.insert(parts, "쿨타임 " .. tostring(info.cd) .. "초") end
+		-- 스킬 설명 칸 G안(2026-12-25, 배경 없음 · 위아래 쌓기): 아이콘 오른쪽에 이름 + 회색 "Lv.n / 최대" → 알약 칩 → 소개 글 → 구분선 → 현재 레벨 효과 → 다음 레벨 효과.
+		local deck = self:Deck()
+		local has = i == 1 or (info.id or "") ~= ""
+		local sk = nil
+		if i ~= 1 and (info.id or "") ~= "" then sk = self._T.skills[info.id] end
+		local owned = info.deck == true and info.unlocked and (info.skillLv or 0) > 0
+		local lv = 1
+		if owned then lv = info.skillLv end
+		local maxLv = deck ~= nil and deck.MaxSkillLv or 7
+		local master = ""
+		local chips = {}
+		local intro = info.desc or ""
+		local curHead = ""
+		local curText = ""
+		local nextHead = ""
+		local nextText = ""
+		if i == 1 then
+			master = "Lv." .. tostring(info.step or 1) .. " / " .. tostring(self:CountKeys(self._T.passiveRows[self._T.skillJob or ""] or {}))
+			table.insert(chips, { "고유 패시브", "#7B52C7" })
+			curHead = "현재 레벨 " .. tostring(info.step or 1)
+			-- 2026-12-25: 현재 단계의 실제 수치 전부, 다음 단계는 오르는 수치·새 효과만 (3단계면 숨김)
+			curText = self:PassiveLine(info.row, nil, false)
+			if info.nextRow ~= nil then
+				nextText = self:PassiveLine(info.nextRow, info.row, false)
+				if nextText ~= "" then nextHead = "다음 레벨 " .. tostring(info.nextTier) end
 			end
-			local sk = (info.id or "") ~= "" and self._T.skills[info.id] or nil
-			if sk ~= nil and sk.kind ~= "회복" and sk.kind ~= "보호" and (sk.pct or 0) > 0 then
+		elseif has then
+			-- 이름 옆 레벨: 보유한 덱 스킬만 "Lv.현재 / 마스터". 미보유·잠김은 칩으로만 알린다.
+			if owned then master = "Lv." .. tostring(lv) .. " / " .. tostring(maxLv) end
+			-- 칩: 종류(액티브 주황·패시브 파랑·궁극기 금색) → 공격 타입(회색) → 속성(속성 색) → 상태이상(출혈 빨강 등) → 잠김·미보유(어두운 회색)
+			local kindHex = { ["액티브"] = "#E0701A", ["패시브"] = "#2A6BD1", ["궁극기"] = "#B07A12", ["하이퍼"] = "#B07A12", ["5차"] = "#2A6BD1" }
+			local kindText = info.kind or ""
+			if kindText ~= "" then
+				local shown = kindText
+				if info.awakened then shown = kindText .. " · 각성" end
+				table.insert(chips, { shown, kindHex[kindText] or "#3B4049" })
+			end
+			-- 공격 타입·속성 칩은 피해를 주는 스킬만: 공격·소환이거나 부가 효과에 레벨 반영 피해({P})가 있을 때. 소개 글이 없는 덱 밖 스킬은 옛 규칙(계수 있음)
+			local deals = false
+			if sk ~= nil and (sk.pct or 0) > 0 then
+				if (sk.intro or "") == "" then deals = sk.kind ~= "회복" and sk.kind ~= "보호"
+				else deals = sk.kind == "공격" or sk.kind == "소환" or string.find(sk.extra or "", "{P", 1, true) ~= nil end
+			end
+			if sk ~= nil and deals then
 				local jobRow = self:JobById(self._T.skillJob or "")
 				local atk = (sk.dmgType or "") ~= "" and sk.dmgType or (jobRow ~= nil and jobRow.atkType or "")
 				local elem = (sk.elem or "") ~= "" and sk.elem or (jobRow ~= nil and jobRow.element or "")
 				local names = { P = "물리", M = "마법" }
-				if atk ~= "" then table.insert(parts, names[atk] or atk) end
-				-- 속성 Id(Holy·Fire …)는 ElementTable 이름으로 바꿔 보여 준다 (표에 없으면 한글 값 그대로)
-				if elem ~= "" and elem ~= "None" then table.insert(parts, _BattleHUDLogic:ElemName(elem)) end
+				if atk ~= "" then table.insert(chips, { names[atk] or atk, "#5A6270" }) end
+				-- 속성 Id(Holy·Fire …)는 ElementTable 이름·색으로 (표에 없으면 한글 값 그대로, 회색)
+				if elem ~= "" and elem ~= "None" then table.insert(chips, { _BattleHUDLogic:ElemName(elem), (self._T.elemHex or {})[elem] or "#5A6270" }) end
+			end
+			if sk ~= nil then
+				local statusHex = { DotBurn = "#D9531E", DotPoison = "#8A4FC0", DotBleed = "#C8322E", DebSlow = "#2F86C9", DebWeak = "#6B7280", DebVuln = "#B0407A", DebStun = "#C29A1E" }
+				for _, st in ipairs(self:SkillStatusList(sk.status or "")) do table.insert(chips, { st.name, statusHex[st.id] or "#5A6270" }) end
+			end
+			if info.deck and not info.unlocked and (info.needLevel or 0) > 0 and info.unlockTier > 0 then table.insert(chips, { "Lv." .. tostring(info.needLevel) .. " 해금", "#3B4049" })
+			elseif info.deck and not info.unlocked and info.id ~= "" then table.insert(chips, { "미보유", "#3B4049" })
+			end
+			if sk ~= nil and (sk.intro or "") ~= "" then intro = sk.intro end
+			curHead = owned and ("현재 레벨 " .. tostring(lv)) or "레벨 1"
+			curText = self:SkillEffectText(info, i, lv, true)
+			-- 다음 레벨: 레벨이 오를 때 실제로 바뀌는 줄만(피해 배율 PlayerSkillDeck.LvMulOf · 그 레벨에 열리는 돌파). 최대 레벨·미보유면 숨김
+			if owned and lv < maxLv then
+				nextText = self:SkillEffectText(info, i, lv + 1, false)
+				if nextText ~= "" then nextHead = "다음 레벨 " .. tostring(lv + 1) end
 			end
 		end
-		if info.deck and not info.unlocked and (info.needLevel or 0) > 0 and info.unlockTier > 0 then table.insert(parts, "Lv." .. tostring(info.needLevel) .. " 해금")
-		elseif info.deck and not info.unlocked and info.id ~= "" then table.insert(parts, "미보유")
-		end
-		self:SetText(base .. "Kind", table.concat(parts, "  ·  "), self.SubColor)
-		-- 설명 (고유 패시브는 현재 차수 효과 한 줄을 붙인다)
-		local desc = info.desc or ""
-		if i == 1 and info.row ~= nil then desc = desc .. "\n" .. self:PassiveLine(info.row) end
-		self:SetText(base .. "Desc", desc, nil)
-		-- 다음 차수
-		local nextText = ""
-		if i == 1 and info.nextRow ~= nil then
-			nextText = tostring(info.nextTier) .. "단계  →  " .. self:PassiveLine(info.nextRow)
-		elseif (info.nextId or "") ~= "" then
-			local nx = self._T.skills[info.nextId]
-			nextText = tostring(info.nextTier) .. "차  →  " .. ((nx ~= nil and nx.name) or info.nextId)
-		elseif (info.nextAwkId or "") ~= "" then
-			local ax = self._T.skills[info.nextAwkId]
-			nextText = "각성 " .. tostring(info.nextAwkStage) .. "단계  →  " .. ((ax ~= nil and ax.name) or info.nextAwkId)
-		end
-		if info.deck and (info.id or "") ~= "" and (info.breakMax or 0) > 0 then nextText = "돌파 " .. tostring(info.breakOpen or 0) .. " / " .. tostring(info.breakMax) end
-		self:SetText(base .. "Next", "", nil)
+		self:SetText(base .. "GName", info.name or "", nil)
+		self:SetText(base .. "DIntro", intro, nil)
+		self:LayoutSkillInfo(master, chips, curHead, curText, nextHead, nextText)
 		self:RefreshSkillButtons(info, i)
 		self:RefreshBreakList(info, i)
 		-- 돌파 칩
@@ -2081,8 +2171,173 @@ script CharacterUILogic extends Logic
 		local logKey = tostring(self._T.skillJob) .. ":" .. tostring(i) .. ":" .. tostring(info.id)
 		if self._T.infoLogKey ~= logKey then
 			self._T.infoLogKey = logKey
-			log("[VRF] charui skill info cell=" .. tostring(i) .. " " .. (info.name or "") .. " unlocked=" .. tostring(info.unlocked) .. " breaks=" .. tostring(#list) .. " next=" .. nextText)
+			log("[VRF] charui skill info cell=" .. tostring(i) .. " " .. (info.name or "") .. " unlocked=" .. tostring(info.unlocked) .. " breaks=" .. tostring(#list) .. " chips=" .. tostring(#chips) .. " cur=" .. (string.gsub(curText, "\n", " / ")) .. " next=" .. (string.gsub(nextText, "\n", " / ")))
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string NumText(number v)
+		-- 숫자 글자: 정수면 소수점 없이.
+		if v == math.floor(v) then return tostring(math.floor(v)) end
+		return tostring(v)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table SkillStatusList(string s)
+		-- 표 Status("DotBleed:2:100|DebSlow:1:50") → { {id, name, lv, chance}, ... } (전투 StatusLogic.ParseStatus와 같은 형식, 이름은 StatusTable).
+		local list = {}
+		for part in string.gmatch(s or "", "[^|]+") do
+			local f = {}
+			for x in string.gmatch(part, "[^:]+") do table.insert(f, x) end
+			local id = (string.gsub(f[1] or "", "%s", ""))
+			local lv = tonumber(f[2])
+			if id ~= "" and lv ~= nil then
+				local nm = (self._T.statusNames or {})[id] or ""
+				if nm == "" then nm = id end
+				table.insert(list, { id = id, name = nm, lv = math.floor(lv), chance = tonumber(f[3]) or 100 })
+			end
+		end
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method string SkillEffectText(table info, integer i, integer lv, boolean full)
+		-- 스킬 효과 줄을 표 수치로 만든다 (스킬 설명 칸 D안).
+		-- full = true: 1줄 "비용, 최대 T명의 적을 P%의 피해로 H번 공격" + 2줄 "부가 효과(Extra), n레벨 상태이상 부여".
+		-- full = false(다음 레벨): 레벨로 바뀌는 줄만 = 피해 문장 / {P}가 든 부가 효과 / 그 레벨에 열리는 돌파.
+		-- 피해% = 표 Pct × 풀 PctMul × 스킬 레벨 배율(PlayerSkillDeck.LvMulOf) — 전투에 넘기는 값(PlayerSkillDeck.RunPayload tune.pctMul)과 같은 식.
+		local sk = self._T.skills[info.id or ""]
+		if sk == nil then return "" end
+		local deck = self:Deck()
+		local row = nil
+		if deck ~= nil then row = deck:SkillInfo(info.id) end
+		local mul = 1
+		if row ~= nil then mul = row.pctMul or 1 end
+		if deck ~= nil then mul = mul * deck:LvMulOf(lv) end
+		local function scaled(basePct) return tostring(math.floor(basePct * mul + 0.5)) end
+		local extra = sk.extra or ""
+		local hasP = string.find(extra, "{P", 1, true) ~= nil
+		-- 피해 문장 (공격·소환 스킬. 부가 효과가 {P}로 직접 쓰면 그쪽을 쓴다)
+		local atkLine = ""
+		if (sk.kind == "공격" or sk.kind == "소환") and (sk.pct or 0) > 0 and not hasP then
+			if sk.kind == "소환" and (sk.bt or 0) > 0 then atkLine = self:NumText(sk.bt) .. "초 동안 소환, " end
+			if (sk.targets or 0) > 0 then atkLine = atkLine .. "최대 " .. self:NumText(sk.targets) .. "명의 적을 " else atkLine = atkLine .. "적을 " end
+			atkLine = atkLine .. scaled(sk.pct) .. "%의 피해로 "
+			if (sk.hits or 0) > 1 then atkLine = atkLine .. self:NumText(sk.hits) .. "번 공격" else atkLine = atkLine .. "공격" end
+		end
+		-- 부가 효과 자리표 치환
+		local vals = { p = sk.pct or 0, h = sk.hits or 0, c = sk.chance or 0, bt = sk.bt or 0, cd = info.cd or sk.cd or 0, v1 = sk.v1 or 0, v2 = sk.v2 or 0, t = sk.targets or 0 }
+		extra = (string.gsub(extra, "{P(%d*)}", function(n)
+			local basePct = tonumber(n)
+			if basePct == nil then basePct = sk.pct or 0 end
+			return scaled(basePct)
+		end))
+		for key, v in pairs(vals) do extra = (string.gsub(extra, "{" .. key .. "}", self:NumText(v))) end
+		local lines = {}
+		if not full then
+			if atkLine ~= "" then table.insert(lines, atkLine) end
+			if hasP then table.insert(lines, extra) end
+			for _, b in ipairs(self._T.breaks[info.id] or {}) do
+				if (b.ul or 1) == lv and lv > 1 then table.insert(lines, "돌파 [" .. b.name .. "] 열림") end
+			end
+			return table.concat(lines, "\n")
+		end
+		-- 비용: 직업 방식대로 쿨타임 / 마나 / 둘 다 (마나 방식 직접 시전 스킬은 쿨타임 대신 마나만). 궁극기는 게이지
+		local first = {}
+		if info.key == "Ult" then table.insert(first, "궁극기 게이지 소모")
+		else
+			local jr = self:JobById(self._T.skillJob or "")
+			local mode = jr ~= nil and jr.costMode or "both"
+			local mana = info.mana or 0
+			local trig = info.trig or ""
+			if trig == "" then trig = sk.trigger or "" end
+			local direct = trig == "" or trig == "Skill"
+			-- 마나 방식 직업은 전투와 같은 배율(×1.8, 전투 컴포넌트 ManaModeCostMul)로 보여 준다
+			if mode == "mana" then mana = math.ceil(mana * 1.8) end
+			if mode ~= "cd" and direct and mana > 0 then table.insert(first, "마나 " .. tostring(math.floor(mana)) .. " 소비") end
+			if (info.cd or 0) > 0 and (mode ~= "mana" or not direct) then table.insert(first, "쿨타임 " .. self:NumText(info.cd) .. "초") end
+		end
+		if atkLine ~= "" then table.insert(first, atkLine) end
+		if #first > 0 then table.insert(lines, table.concat(first, ", ")) end
+		local second = {}
+		if extra ~= "" then table.insert(second, extra) end
+		for _, st in ipairs(self:SkillStatusList(sk.status or "")) do
+			local s = tostring(st.lv) .. "레벨 " .. st.name .. " 부여"
+			if st.chance < 100 then s = self:NumText(st.chance) .. "% 확률로 " .. s end
+			table.insert(second, s)
+		end
+		if #second > 0 then table.insert(lines, table.concat(second, ", ")) end
+		-- 표에 소개 글(Intro)이 없는 스킬(덱 밖)은 옛 설명 문장이 소개 글 자리에 그대로 나오므로 여기서는 수치 줄만 돌려준다
+		return table.concat(lines, "\n")
+	end
+
+	@ExecSpace("ClientOnly")
+	method number PlaceChip(string rel, string text, string hex, number x, number y)
+		-- 알약 칩 하나(성장 장비 카드 SlotUILogic.SetChip과 같은 방식): 글자 폭에 맞춰 늘리고 바탕색을 입힌 뒤 x에 놓는다. 다음 칩 x를 돌려준다. text "" = 숨김.
+		local e = self:E(rel)
+		if not isvalid(e) then return x end
+		if e.Enable ~= (text ~= "") then e:SetEnable(text ~= "") end
+		if text == "" then return x end
+		local t = e:GetChildByName("Text")
+		local w = 60
+		local h = e.UITransformComponent.RectSize.y
+		if isvalid(t) then
+			t.TextGUIRendererComponent.Text = text
+			w = math.max(52, math.ceil(t.TextGUIRendererComponent:GetPreferredWidth(text)) + 28)
+			t.UITransformComponent.RectSize = Vector2(w, h)
+		end
+		e.UITransformComponent.RectSize = Vector2(w, h)
+		e.UITransformComponent.anchoredPosition = Vector2(x, y)
+		e.SpriteGUIRendererComponent.Color = Color.FromHexCode(hex)
+		return x + w + 6
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LayoutSkillInfo(string master, table chips, string curHead, string curText, string nextHead, string nextText)
+		-- 스킬 설명 칸 배치(G안): 이름 오른쪽에 회색 레벨 글자를 잇고, 그 아래 칩 줄, 구분선 아래 현재·다음 묶음을 글 높이에 맞춰 위에서부터 쌓는다.
+		-- 다음 글은 오른쪽 아래 강화 버튼(x 160~420)과 겹치지 않게 폭 560.
+		local base = "Detail/SkillInfo/"
+		local left = -420
+		local x = -280
+		local n = self:E(base .. "GName")
+		local m = self:E(base .. "GLv")
+		if isvalid(n) and isvalid(m) then
+			local name = n.TextGUIRendererComponent.Text
+			local nw = math.min(560, math.ceil(n.TextGUIRendererComponent:GetPreferredWidth(name)) + 4)
+			n.UITransformComponent.RectSize = Vector2(nw, 40)
+			n.UITransformComponent.anchoredPosition = Vector2(x + nw / 2, 166)
+			m.TextGUIRendererComponent.Text = master
+			if master ~= "" then
+				local w = math.ceil(m.TextGUIRendererComponent:GetPreferredWidth(master)) + 4
+				m.UITransformComponent.RectSize = Vector2(w, 30)
+				m.UITransformComponent.anchoredPosition = Vector2(x + nw + 12 + w / 2, 163)
+			end
+		end
+		for k = 1, 5 do
+			local c = chips[k]
+			if c ~= nil then x = self:PlaceChip(base .. "DChip" .. tostring(k), c[1], c[2], x, 124)
+			else self:PlaceChip(base .. "DChip" .. tostring(k), "", "", x, 124) end
+		end
+		self:SetShown(base .. "DLine", curHead ~= "")
+		local y = 38
+		local function block(headRel, bodyRel, head, body, width)
+			local he = self:E(headRel)
+			local be = self:E(bodyRel)
+			if not isvalid(he) or not isvalid(be) then return end
+			he.TextGUIRendererComponent.Text = head
+			be.TextGUIRendererComponent.Text = body
+			if head == "" then return end
+			he.UITransformComponent.anchoredPosition = Vector2(left + 200, y - 15)
+			y = y - 32
+			local h = 0
+			if body ~= "" then h = math.max(28, math.ceil(be.TextGUIRendererComponent:GetPreferredHeight(body, width))) end
+			be.UITransformComponent.RectSize = Vector2(width, math.max(28, h))
+			be.UITransformComponent.anchoredPosition = Vector2(left + width / 2, y - math.max(28, h) / 2)
+			y = y - h - 12
+		end
+		block(base .. "DCurHead", base .. "DCur", curHead, curText, 840)
+		block(base .. "DNextHead", base .. "DNext", nextHead, nextText, 560)
+		self._T.infoBottom = y
 	end
 
 	@ExecSpace("ClientOnly")

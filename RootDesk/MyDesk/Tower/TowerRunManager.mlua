@@ -2502,11 +2502,18 @@ script TowerRunManager extends Component
 		for i = 1, ds:GetRowCount() do
 			local job = ds:GetCell(i, "JobId") or ""
 			local tier = math.floor(tonumber(ds:GetCell(i, "Tier")) or 0)
-			local p = { lv = math.floor(tonumber(ds:GetCell(i, "PassiveLv")) or 0), grants = {}, extra = {} }
+			-- 2026-12-25 개편: 단계별 수치 열 V1·V2(레벨 1·7·11 기준, 사이·초과는 PassiveVal 이 보간), 확률 Chance, 최대치 Max
+			local p = { lv = math.floor(tonumber(ds:GetCell(i, "PassiveLv")) or 0), grants = {}, extra = {},
+				V1 = tonumber(ds:GetCell(i, "V1")) or 0, V2 = tonumber(ds:GetCell(i, "V2")) or 0,
+				chance = tonumber(ds:GetCell(i, "Chance")) or 0, max = math.floor(tonumber(ds:GetCell(i, "Max")) or 0) }
 			for id in string.gmatch(ds:GetCell(i, "Grant") or "", "[^|]+") do table.insert(p.grants, id) end
 			for k in string.gmatch(ds:GetCell(i, "Extra") or "", "[^|]+") do p.extra[k] = true end
 			self._T.passive[job .. "." .. tostring(tier)] = p
 			rows = rows + 1
+			local exs = {}
+			for k, _ in pairs(p.extra) do table.insert(exs, k) end
+			table.sort(exs)
+			log("[VRF] passive row " .. job .. "." .. tostring(tier) .. " lv=" .. tostring(p.lv) .. " V1=" .. tostring(p.V1) .. " V2=" .. tostring(p.V2) .. " chance=" .. tostring(p.chance) .. " max=" .. tostring(p.max) .. " grant=" .. table.concat(p.grants, ",") .. " extra=" .. table.concat(exs, ","))
 		end
 		log("[VRF] passive rows=" .. tostring(rows))
 	end
@@ -2516,8 +2523,93 @@ script TowerRunManager extends Component
 		-- 4-E: 그 직업·차수의 고유 패시브 (표에 없으면 레벨 2×차수−1, 흡수·강화 없음).
 		if self._T.passive == nil then self:LoadPassive() end
 		local p = self._T.passive[job .. "." .. tostring(tier)]
-		if p == nil then return { lv = math.max(1, 2 * tier - 1), grants = {}, extra = {} } end
+		if p == nil then return { lv = math.max(1, 2 * tier - 1), grants = {}, extra = {}, V1 = 0, V2 = 0, chance = 0, max = 0 } end
 		return p
+	end
+
+	@ExecSpace("ServerOnly")
+	method number PassiveVal(string job, string key, integer lv)
+		-- 2026-12-25: 고유 패시브 수치(key = "V1"·"V2")를 패시브 레벨로 읽는다. 표의 1·2·3단계 레벨(1·7·11)에서 표 값,
+		-- 그 사이는 선형 보간, 3단계 레벨 초과(상점 패시브 카드)는 2→3단계 기울기 연장. 레벨 0 이하는 0.
+		if lv <= 0 then return 0 end
+		if self._T.passive == nil then self:LoadPassive() end
+		local a = self._T.passive[job .. ".1"]
+		local b = self._T.passive[job .. ".2"]
+		local c = self._T.passive[job .. ".3"]
+		if a == nil then return 0 end
+		if b == nil then return a[key] or 0 end
+		if lv <= b.lv or c == nil then
+			local span = math.max(1, b.lv - a.lv)
+			return (a[key] or 0) + ((b[key] or 0) - (a[key] or 0)) * (math.min(lv, b.lv) - a.lv) / span
+		end
+		local span = math.max(1, c.lv - b.lv)
+		return (b[key] or 0) + ((c[key] or 0) - (b[key] or 0)) * (lv - b.lv) / span
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugPassiveVals()
+		-- 테스트: 직업별 고유 패시브 수치를 레벨 1·4·7·9·11·13 에서 로그로 (보간·연장 확인).
+		for _, job in ipairs({ "Hero", "Bishop", "NightLord", "Bowmaster", "Viper" }) do
+			local parts = {}
+			for _, lv in ipairs({ 1, 4, 7, 9, 11, 13 }) do
+				table.insert(parts, "lv" .. tostring(lv) .. "=" .. string.format("%.2f", self:PassiveVal(job, "V1", lv)) .. "/" .. string.format("%.2f", self:PassiveVal(job, "V2", lv)))
+			end
+			log("[VRF] passive vals " .. job .. " V1/V2 " .. table.concat(parts, " "))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetAuraBuff(string tag, string key, number value)
+		-- 2026-12-25: 값이 바뀔 때만 다시 거는 상시 파티 버프 (비숍 성수 공격력). 0이면 지운다.
+		if self._T.buffs == nil then return end
+		for i = #self._T.buffs, 1, -1 do
+			local b = self._T.buffs[i]
+			if b.tag == tag then
+				if value > 0 and b.key == key and b.value == value then return end
+				table.remove(self._T.buffs, i)
+				if value <= 0 then
+					self:RecalcStats()
+					return
+				end
+			end
+		end
+		if value > 0 then self:AddBuff(tag, key, value, 99999, 0) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method table LiveMonsters()
+		-- 2026-12-25: 화면(피해 구역) 안 살아 있는 몬스터 전부 (앞 몬스터 + 대기열).
+		local list = {}
+		local zone = self:HitZoneX()
+		local seen = {}
+		local cands = { self._T.monster }
+		for _, q in ipairs(self._T.queue or {}) do table.insert(cands, q) end
+		for _, q in pairs(cands) do
+			if isvalid(q) and not seen[q.Id] and q.TransformComponent ~= nil then
+				seen[q.Id] = true
+				local mc = q:GetComponent("script.TowerMonster")
+				if mc ~= nil and not mc.IsDead and q.TransformComponent.WorldPosition.x <= zone then table.insert(list, q) end
+			end
+		end
+		return list
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PassiveOnKill(Entity e)
+		-- 2026-12-25: 몬스터 처치 → 고유 패시브 처치 효과 (나이트로드 3단계 표식 전이). 상태 정리 전에 부른다.
+		if not isvalid(e) then return end
+		for _, a in ipairs(self:Actors()) do
+			local h = self:HeroOf(a)
+			if h ~= nil and h.JobId == "NightLord" then h:OnMarkedKill(e) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method number PassiveCritDmg(Entity actor)
+		-- 2026-12-25: 고유 패시브가 주는 치명타 피해 %p (보우마스터 강화 화살 1개당).
+		local h = self:HeroOf(actor)
+		if h ~= nil and h.JobId == "Bowmaster" then return h:QuiverCritDmg() end
+		return 0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -7506,6 +7598,7 @@ script TowerRunManager extends Component
 		end
 		-- 특성 4차 '연쇄 처치'(KillSplash): 가장 가까운 적에게 공격력 % 피해 (상태이상 정리 전에)
 		self:KillSplashFrom(e)
+		self:PassiveOnKill(e)
 		-- 전투 개편(칸 없애기): 이 몬스터에게 남은 상태 기록 정리 + 상태이상 엔진(역병 전이·머리 위 그림)
 		_StatusLogic:OnMonsterDeath(e)
 		local rec = self:MonStat(e)
@@ -8081,6 +8174,7 @@ script TowerRunManager extends Component
 			local dieDur = 0
 			-- 특성 4차 '연쇄 처치'(KillSplash): 가장 가까운 적에게 공격력 % 피해
 			self:KillSplashFrom(monster)
+			self:PassiveOnKill(monster)
 			-- 상태이상 엔진: 역병 전이·머리 위 그림 정리 (PlayDie로 IsDead가 되기 전에)
 			_StatusLogic:OnMonsterDeath(monster)
 			local mc = monster:GetComponent("script.TowerMonster")
@@ -9509,7 +9603,7 @@ script TowerRunManager extends Component
 		local over = 0
 		-- 특성 '넘치는 급소': 치명타 확률이 100%를 넘은 1%p마다 치명타 피해 +1%p
 		if self:Bonus("CritOverflow") > 0 then over = math.max(0, self:ActorCritRaw(actor) - 100) end
-		return self.CritDmg + glove + self:AccessoryBonus(actor, "CritDmg") + over
+		return self.CritDmg + glove + self:AccessoryBonus(actor, "CritDmg") + over + self:PassiveCritDmg(actor)
 	end
 
 	@ExecSpace("ServerOnly")

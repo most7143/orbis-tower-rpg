@@ -503,6 +503,8 @@ script JobCombat extends Component
 		-- 2026-12-07: 고유 패시브 단계는 캐릭터 레벨 효과(PassiveUp, Lv.9·21 → 3단계)로 오른다
 		local p = mgr:PassiveOf(self.JobId, mgr:PassiveStep(self.JobId, math.floor(d.level or 1)))
 		self.PassiveLv = p.lv
+		-- 2026-12-25 개편: 단계 기준 확률 (수치 V1·V2 는 레벨로 PassiveVal)
+		self._T.pChance = p.chance or 0
 		self._T.pExtra = p.extra or {}
 		self.UltMax = mgr.UltGaugeMax
 		local pcts = {}
@@ -791,20 +793,15 @@ script JobCombat extends Component
 	@ExecSpace("ServerOnly")
 	method integer CalcResMax()
 		-- 고유 자원 최대치 (표식 5 / 강화 화살 10 / 에너지 100, 돌파로 증가).
-		local ex = self._T.pExtra or {}
 		if self.JobId == "NightLord" then
 			-- 스킬 V2: 표식은 적마다 1개
 			if true then return 1 end
 			local m = 5
 			if self:Has("N15", 5) then m = 8 end
-			-- 4-E: 표식 5차 강화 '표식 최대 8'
-			if ex.ResMax8 then m = math.max(m, 8) end
 			return m
 		elseif self.JobId == "Bowmaster" then
 			local m = 10
 			if self:Has("A12", 5) then m = 15 end
-			-- 4-E: 강화 화살 5차 강화 '화살 최대 15'
-			if ex.ResMax15 then m = math.max(m, 15) end
 			return m
 		end
 		return 100
@@ -983,7 +980,8 @@ script JobCombat extends Component
 	method number SelfReduce()
 		-- 이 캐릭터만 받는 피해 감소(%): 에너지·트랜스폼·시전 중 감소 등.
 		local r = 0
-		if self.JobId == "Viper" and self.PassiveLv > 0 and self.Res >= 50 then r = r + 5 + 0.5 * (self.PassiveLv - 1) end
+		-- 2026-12-25 개편: 에너지 50 이상 받는 피해 -8% / -12% / -15% (CharPassiveTable V1)
+		if self.JobId == "Viper" and self.PassiveLv > 0 and self.Res >= 50 then r = r + self:PVal("V1") end
 		for key, v in pairs(self._T.reduce or {}) do
 			if self:On("red_" .. key) then r = r + v end
 		end
@@ -997,11 +995,65 @@ script JobCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method number ResAtkPct()
-		-- 고유 자원 공격력 보너스(%): 강화 화살 1개당 / 에너지 100.
+		-- 고유 자원 공격력 보너스(%): 바이퍼 에너지 100 = +10% / +20% / +35% (CharPassiveTable V2).
+		-- 2026-12-25 개편: 보우마스터 강화 화살은 공격력이 아니라 치명타 피해(QuiverCritDmg)를 준다.
 		if self.PassiveLv <= 0 then return 0 end
-		if self.JobId == "Bowmaster" then return self.Res * (0.6 + 0.1 * (self.PassiveLv - 1)) end
-		if self.JobId == "Viper" and self.Res >= 100 then return 6 + (self.PassiveLv - 1) end
+		if self.JobId == "Viper" and self.Res >= 100 then return self:PVal("V2") end
 		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number PVal(string key)
+		-- 고유 패시브 수치 (CharPassiveTable V1·V2, 지금 패시브 레벨로 보간).
+		local mgr = self._T.mgr
+		if mgr == nil or self.PassiveLv <= 0 then return 0 end
+		return mgr:PassiveVal(self.JobId, key, self.PassiveLv)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number QuiverCritDmg()
+		-- 보우마스터 강화 화살 1개당 치명타 피해 +2% / +4% / +6% (CharPassiveTable V1). 판 매니저 ActorCritDmg 가 더한다.
+		if self.JobId ~= "Bowmaster" or self.PassiveLv <= 0 or self.Res <= 0 then return 0 end
+		return self.Res * self:PVal("V1")
+	end
+
+	@ExecSpace("ServerOnly")
+	method number MarkChanceNow()
+		-- 나이트로드 표식 부착 확률: 고유 패시브 단계 40 / 50 / 50 (CharPassiveTable Chance).
+		if (self._T.pChance or 0) > 0 then return self._T.pChance end
+		return self.MarkChance
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnMarkedKill(Entity e)
+		-- 2026-12-25 고유 패시브 3단계 '표식 전이': 표식 붙은 적이 죽으면 가장 가까운 살아 있는 표식 없는 적 1명에게 표식이 옮겨 간다.
+		local mgr = self._T.mgr
+		if self.JobId ~= "NightLord" or self.PassiveLv <= 0 or mgr == nil or not isvalid(e) then return end
+		if not (self._T.pExtra or {}).MarkSpread or self:Marks(e) <= 0 then return end
+		local st = self:MonState(e)
+		st.marks = 0
+		if (st.markSerial or 0) ~= 0 then _EffectService:RemoveEffect(st.markSerial) end
+		st.markSerial = 0
+		self:SaveMon(e, st)
+		local ex = e.TransformComponent.WorldPosition.x
+		local best = nil
+		local bestD = 0
+		for _, q in ipairs(mgr:LiveMonsters()) do
+			if q ~= e and self:Marks(q) <= 0 then
+				local d = math.abs(q.TransformComponent.WorldPosition.x - ex)
+				if best == nil or d < bestD then
+					best = q
+					bestD = d
+				end
+			end
+		end
+		if best == nil then return end
+		-- 폭발 직후 재부착 금지(noMarkTill)는 전이에 적용하지 않는다
+		local bs = self:MonState(best)
+		bs.noMarkTill = 0
+		self:SaveMon(best, bs)
+		self:AddMarks(best, 1)
+		log("[VRF] passive nl mark spread from=" .. e.Name .. " to=" .. best.Name .. " ok=" .. tostring(self:Marks(best) > 0))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1090,7 +1142,7 @@ script JobCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void AddMarks(Entity e, integer n)
-		-- 스킬 V2 나이트로드 표식: 적마다 1개만 붙는다 (이미 있으면 그대로). 붙는 동안 파티가 주는 피해 +8%(4차 12%), 머리 위 표식 그림.
+		-- 스킬 V2 나이트로드 표식: 적마다 1개만 붙는다 (이미 있으면 그대로). 붙는 동안 그 적이 받는 피해 +8% / +12% / +18%(고유 패시브 1·2·3단계), 머리 위 표식 그림.
 		if self.JobId ~= "NightLord" or self.PassiveLv <= 0 or n <= 0 or not isvalid(e) then return end
 		local tm = e:GetComponent("script.TowerMonster")
 		if tm == nil or tm.IsDead then return end
@@ -1112,7 +1164,10 @@ script JobCombat extends Component
 		st.markSeq = self._T.markSeq
 		self:SaveMon(e, st)
 		local mgr = self._T.mgr
-		if mgr ~= nil then mgr:AddVuln(e, "mark", t4 and self.MarkVuln4 or self.MarkVuln, self.MarkDuration) end
+		-- 2026-12-25 개편: 받는 피해 증가 = 고유 패시브 단계 8% / 12% / 18% (CharPassiveTable V1, 전직 차수 기준 폐지)
+		local vuln = self:PVal("V1")
+		if vuln <= 0 then vuln = self.MarkVuln end
+		if mgr ~= nil then mgr:AddVuln(e, "mark", vuln, self.MarkDuration) end
 		-- 지속 시간이 지나면 표식·그림을 지운다 (그사이 터뜨려 새로 붙었으면 그 표식은 그대로)
 		local seq = st.markSeq
 		local target = e
@@ -1138,23 +1193,21 @@ script JobCombat extends Component
 		if byPartner then
 			-- 쉐도우 파트너 돌파 3 '그림자 표식': 분신도 본체와 같은 확률로 새김 (차수 제한 없음, 터뜨리지는 않음)
 			if self:Flag("N04", "partnerMark") then
-				local pch = self.MarkChance
-				if t4 then pch = self.MarkChance4 end
+				local pch = self:MarkChanceNow()
 				if self:Marks(e) <= 0 and _UtilLogic:RandomDouble() * 100 < pch then
 					self:AddMarks(e, 1)
 					self:BrkLog("N04_B3", "partner mark full ch=" .. tostring(pch))
 				end
 				return
 			end
-			if t4 and _UtilLogic:RandomDouble() * 100 < self.MarkChance4 / 2 then self:AddMarks(e, 1) end
+			if t4 and _UtilLogic:RandomDouble() * 100 < self:MarkChanceNow() / 2 then self:AddMarks(e, 1) end
 			return
 		end
 		if self:Marks(e) > 0 then
 			self:MarkBurst(e)
 			return
 		end
-		local ch = self.MarkChance
-		if t4 then ch = self.MarkChance4 end
+		local ch = self:MarkChanceNow()
 		if _UtilLogic:RandomDouble() * 100 < ch then self:AddMarks(e, 1) end
 	end
 
@@ -1355,7 +1408,9 @@ script JobCombat extends Component
 			local es = _EffectService:PlayEffectAttached(self.ExposeMobRUID, e, Vector3(mgr:MonHeadX(e), mgr:MonHeadY(e, 1.1), 0), 0, Vector3(1, 1, 1), true, eopt)
 			if (es or 0) ~= 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(es) end, 8) end
 		end
-		local pct = 60 + 10 * (self.PassiveLv - 1)
+		-- 2026-12-25 개편: 약점 노출 표창 60% / 120% / 200% × 3 (CharPassiveTable V2)
+		local pct = self:PVal("V2")
+		if pct <= 0 then pct = 60 end
 		for k = 1, 3 do
 			local s = self:Strike("", pct, 0)
 			local target = e
@@ -1363,7 +1418,7 @@ script JobCombat extends Component
 				if mgr.RunState == "FIGHT" and isvalid(target) then self:DealTo(target, s.dmg, s.crit, "", 1, 0.3 * k) end
 			end, 0.12 * k)
 		end
-		log("[VRF] jobcombat expose")
+		log("[VRF] jobcombat expose pct=" .. tostring(pct))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1719,7 +1774,7 @@ script JobCombat extends Component
 			self:CountBlast(hits, target)
 		elseif self.JobId == "Bowmaster" then
 			for h = 1, hits do
-				if _UtilLogic:RandomDouble() * 100 < self.ResChance then self.Res = math.min(self.ResMax, self.Res + 1) end
+				if _UtilLogic:RandomDouble() * 100 < ((self._T.pChance or 0) > 0 and self._T.pChance or self.ResChance) then self.Res = math.min(self.ResMax, self.Res + 1) end
 			end
 		elseif self.JobId == "Viper" then
 			self:AddEnergy(self:EnergyPerHitNow() * hits)
@@ -1728,7 +1783,7 @@ script JobCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method integer EnergyPerHitNow()
-		-- 바이퍼 타격당 에너지: 기본 EnergyPerHit(5), 하울링 피스트 돌파 5 '에너지 증폭' 8, 4-E 에너지 5차 강화 +3.
+		-- 바이퍼 타격당 에너지: 기본 EnergyPerHit(5), 하울링 피스트 돌파 5 '에너지 증폭' 8, 고유 패시브 3단계 +3.
 		local per = self.EnergyPerHit
 		if self:Flag("V12", "energyPlus") then per = 8 end
 		if (self._T.pExtra or {}).EnergyPlus3 then per = per + 3 end
@@ -1774,14 +1829,21 @@ script JobCombat extends Component
 		if self.JobId == "Bowmaster" and self.PassiveLv > 0 and self.Res >= self.ResMax and not burstReady and not self:Has("A06", 2) then
 			local n = 5
 			if self:Has("A12", 5) then n = 7 end
-			local pct = 50 + 10 * (self.PassiveLv - 1)
+			-- 2026-12-25 개편: 화살 폭풍 50% / 110% / 150% (CharPassiveTable V2)
+			local pct = self:PVal("V2")
+			if pct <= 0 then pct = 50 end
 			for k = 1, n do
 				local e = self:ExtraHit("", "storm", pct, 3, "", 0.1 + 0.08 * k)
 				e.p = { slow = true }
 				table.insert(list, e)
 			end
 			self.Res = 0
-			log("[VRF] jobcombat arrow storm n=" .. tostring(n))
+			-- 2026-12-25 고유 패시브 3단계 '화살 회수': 화살 폭풍을 쏜 뒤 화살 5개를 바로 돌려받는다
+			if (self._T.pExtra or {}).QuiverRefund then
+				self.Res = math.min(self.ResMax, 5)
+				log("[VRF] passive bm quiver refund res=" .. tostring(self.Res))
+			end
+			log("[VRF] jobcombat arrow storm n=" .. tostring(n) .. " pct=" .. tostring(pct))
 		end
 		-- 바이퍼 충전 완료: 직접 공격마다 체력 0.5% 회복
 		if self.JobId == "Viper" and self:On("charged") then mgr:HealActor(self.Entity, mgr:ActorMaxHp(self.Entity) * 0.005) end
@@ -3071,7 +3133,18 @@ script JobCombat extends Component
 	method void Tick(Component mgr, number delta)
 		-- 전투 중: 쿨타임, 마나 회복, 자동·보호 스킬, 소환물, 맹독, HUD 표시.
 		self._T.mgr = mgr
-		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - delta) end
+		-- 2026-12-25 바이퍼 고유 패시브 3단계 '과충전': 충전 완료 중 모든 스킬 쿨타임이 30% 빨리 돈다
+		local cdDelta = delta
+		if self.JobId == "Viper" and (self._T.pExtra or {}).ChargeHaste and self.PassiveLv > 0 and self:On("charged") then
+			cdDelta = delta * 1.3
+			if not self._T.hasteLogged then
+				self._T.hasteLogged = true
+				log("[VRF] passive viper charge haste cd x1.3")
+			end
+		elseif self._T.hasteLogged then
+			self._T.hasteLogged = false
+		end
+		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - cdDelta) end
 		self:AddMana(self:RegenRate() * delta)
 		self:TickAuto(mgr)
 		self:TickSummons(mgr, delta)

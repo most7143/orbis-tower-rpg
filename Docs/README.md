@@ -82,6 +82,7 @@
 | [Plans/20261216-Talent-V4-Branch.md](Plans/20261216-Talent-V4-Branch.md) | 특성 4차 설계: 탭마다 3길(9길) × 4단 × 2칸 = 72칸, 길 안 상반되는 두 갈래(왼쪽 A·오른쪽 B, 예 상태이상 = 지속 피해 / 디버프), 4단 핵심은 같은 갈래 아래 2칸 이상, 맞수 규칙 없음, 저장 `OrbisTalentV3` — 구현·Maker 확인 완료. 끝 변경 기록에 2026-12-17 6길로 줄이기(현재 기준) |
 | [Plans/20261216-Pet-Skills.md](Plans/20261216-Pet-Skills.md) | 펫 유니크·레전더리 스킬(장착 시 판 안 자동 발동 8종 + 레전더리 고유 패시브, 머리 위 아이콘·원본 이펙트·배너, 펫 화면 스킬 칸·툴팁) — 구현·Maker 통합 테스트 완료 |
 | [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md) | 특성 3차·상태이상·펫 스킬 통합 테스트와 1~4차 수정 기록 — 완료 |
+| [Plans/20261225-Job-Passive-Rework.md](Plans/20261225-Job-Passive-Rework.md) | 직업 고유 패시브 5종 개편(1·2·3단계 수치, 3단계 새 효과, `CharPassiveTable` 새 열) 구현 기록 — 현재 수치 기준은 `Character-Skill-System.md` |
 
 ## 6. 퀘스트·해금·계정
 | 문서 | 내용 |
