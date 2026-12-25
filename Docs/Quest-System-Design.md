@@ -1,4 +1,4 @@
-> 최신 기준: 2026-12-22 · 상태: 유효 — 아래 "현재 퀘스트 줄"이 기준. 그 뒤의 설계 초안(18개 표·옛 해금 레벨)은 옛 기록이다. 실제 값은 `Data/QuestTable.csv`·`Data/UnlockTable.csv`
+> 최신 기준: 2026-12-25 · 상태: 유효 — 아래 "현재 퀘스트 줄"이 기준. 그 뒤의 설계 초안(18개 표·옛 해금 레벨)은 옛 기록이다. 실제 값은 `Data/QuestTable.csv`·`Data/UnlockTable.csv`
 
 # 현재 퀘스트 줄 (2026-12-22 시작 튜토리얼 개편)
 
@@ -29,6 +29,15 @@
 
 - **해금 시점**: `UnlockTable.csv` `At = accept`면 퀘스트를 받는 순간, 비우면 보상을 받은 뒤. `Floor = 0`은 튜토리얼 해금(잠금 글자 = 퀘스트 제목).
 - **장착 강제**: 합성 퀘스트로 만든 장비 번호를 `PlayerQuest.TutEquip`(저장)에 두고 `Quest/EquipTutorialLogic.mlua`가 어두운 판 4장(위·아래·왼쪽·오른쪽)으로 누를 곳만 밝게 남긴다. 걸음: 장비 칸 → [장착]. 다시 접속해도 이어지고, 90초 지나면 그 접속에서는 풀린다. 합성 퀘스트 중 결과물은 1번 칸 직업 장비로 고정(낄 수 없는 장비가 나와 막히는 일 방지). 화면 `ui/EquipTutorialUI`, 빌드 `.builder-work/equip_tutorial/build.cjs`.
+- **시작 구간·시작 튜토리얼(2026-12-25)**: 첫 퀘스트(표 Order가 가장 작은 것, 지금 Q024)가 현재 퀘스트이고 아직 달성 전(`QuestState` 0·1)이며 옛 유저(`QuestLegacy`)가 아닌 동안이 시작 구간이다. 판정은 `Account/UnlockRules.mlua` `IsStarter`/`StarterLocal`, 로비 표시 공용 판정은 `LobbyBareLocal`(시작 구간이거나 퀘스트를 불러오기 전).
+  - 시작 구간의 로비: 하단 탭 바 전체(`MainNavUILogic`), 임무·랭킹 버튼(`MissionUILogic`·`RankingUILogic`), 전투력 판(`PowerUILogic.WantMode`)을 숨긴다. 출석·파견 버튼은 원래 해금 규칙으로 이미 숨겨져 있고 자동 팝업도 뜨지 않는다. 남는 것: 플레이 버튼, 퀘스트 버튼, 재화·에너지 줄, 계정 칩.
+  - 강조(2026-12-25 사용자 확정 A안 "안내원 말풍선"): 장착 튜토리얼과 같은 가림막(`ui/EquipTutorialUI`)을 `Quest/EquipTutorialLogic.mlua`가 쓴다. **어두운 판 4장 + 흰 둥근 테두리(`Ring`) + 원본 화살표(`Arrow`, FarmUI `tutorialArrow`, 위아래로 7px 천천히 오감) + 안내원 말풍선(`Guide`: 밝은 판·차콜 테두리·꼬리 + 퀘스트 대화와 같은 NPC 그림 `_QuestUILogic:SetNpc`)**. 문구·안내원·자리는 `EquipTutorialLogic.GuideList` 한곳(걸음=안내원|자리|폭|첫 줄|작은 둘째 줄).
+    - 걸음: 이름 창이 닫힌 뒤 받기 전 = 퀘스트 버튼(11, 이프 "퀘스트를 눌러 이야기를 들어 보세요", 버튼이 화면 위쪽이라 화살표는 아래에서 위로, 말풍선은 오른쪽 아래) → 대화·수락·퀘스트 창이 떠 있는 동안은 가림막을 끔 → 진행 중 = 플레이 버튼(12, "플레이를 눌러 탑에 들어가 보세요" + 작게 "져도 괜찮아요!", 말풍선은 버튼 왼쪽) → 지역 선택 창의 [입장](13, "입장을 누르면 탑에 들어가요", 왼쪽). 탑에 들어가면 퀘스트가 달성되어 시작 구간이 끝난다.
+    - 장착 튜토리얼(1 "합성한 장비를 고르세요", 2 "장착을 누르세요")도 같은 모양이고 안내원은 요정 네리다.
+    - 말풍선 자리는 `PlaceGuide`가 바라는 자리부터 화면 안(±940, ±520)에 넣어 보고 대상·화살표·시스템 버튼 자리(x≥740, y≥410)와 안 겹치는 첫 자리를 쓴다. 말풍선·안내원은 눌리지 않고 대상만 눌린다. 등장 = 아래 24px에서 올라오며 0.25초, 사라짐 = 위로 16px + 0.2초 페이드. 크기 변화 없음.
+    - 옛 노란 줄 4개와 글자 칸(`Line*`·`Tip`)은 화면에 남겨 두고 꺼 둔다(`GuideOn = false`면 옛 모양). 화면 조각 빌드 `.builder-work/equip_tutorial/build.cjs` 다음 `.builder-work/start_tutorial/build.cjs`(멱등), 그림 `output/ui/start_tutorial/manifest.json`, 미리보기 `output/preview/start_tutorial_draft/A_resources_and_layout.png`. 확인 로그 `[VRF] tutorial guide step=… place=… guide=… arrow=…`.
+  - 띄우지 않는 때: 로비가 아님, 이름 창·레벨업 창·퀘스트 창·다른 팝업(에너지 상점 등)이 떠 있음, 입장 요청 뒤. 강조가 켜진 시간이 합쳐서 90초(`GiveUpTime`)를 넘으면 그 접속에서는 강조를 풀어 준다(로비 숨김은 유지).
+  - 확인용 로그: `[VRF] start tutorial show step=N` · `step=N` · `hide step=N` · `give up`, `[VRF] mainnav visible=`.
 - **파견 시간**: 첫 접속부터 쌓이고 버튼은 해금 뒤 보인다. 1층을 못 깼으면 1층 기준.
 - **상점**: 해금 전에는 [상점]·[패키지] 탭을 숨긴다. 유물이 먼저 열리므로 재화 메뉴는 [유물] 탭만으로 먼저 나타난다. 상점이 열리는 순간 진열을 다시 뽑는다.
 - **기존 유저**: 저장 v1은 v2로 옮긴다. 1층을 깬 유저(`QuestLegacy`)는 튜토리얼을 건너뛰고 튜토리얼 해금이 모두 열린다. 앞으로 옮겨졌거나 없어진 퀘스트(Q004·Q011·Q012·Q015 → Q016, Q010 → Q022)는 다음 층 퀘스트로 간다.

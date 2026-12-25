@@ -1,7 +1,7 @@
 @Logic
 script TarotLogic extends Logic
 
-	-- 카드 UI: 판 시작 직업 선택 화면(JobSelect) / 레벨업 스킬 카드 3장 선택(Choice).
+	-- 카드 UI: 판 시작 직업 선택 화면(JobSelect) / 레벨업 스킬 카드 3장 선택(Choice) / 축복 선택(Choice/BlessPick, 원본 잠재능력 선택 상자 카드).
 	-- 직업·직업 스킬 표시 문구도 여기서 만든다 (MainPanelLogic 직업·스킬 탭이 함께 씀)
 	property Entity uiRoot = "a16d14bb-337a-4ea2-ae76-e74f6890a0cf"
 	property Entity draftRoot = "90336c1b-0f08-4f25-9d35-293c3a5ead55"
@@ -33,10 +33,50 @@ script TarotLogic extends Logic
 	property string TraitTableName = "TraitTable"
 	property string GradeTableName = "TraitGradeTable"
 	property string ChoiceCardPath = "/ui/TarotUI/Choice/Pick/Card"
+	-- 축복 선택 화면(2026-12-25 사용자 확정 시안 C-1): 원본 잠재능력 선택 상자(Enchant.img/fullScreen_potential/choiceBox) 카드. 누르면 바로 선택.
+	-- 화면 묶음 Choice/BlessPick(제목 Head + 카드 BCard1~4) + 어두운 판 Choice/BlessDim. 빌드 .builder-work/bless_pick/build.cjs, 그림 output/ui/bless_pick/manifest.json
+	property string BlessPickPath = "/ui/TarotUI/Choice/BlessPick"
+	property string BlessDimPath = "/ui/TarotUI/Choice/BlessDim"
+	-- 이름 띠 그림: 종류(BlessTable Kind) → 색. Atk 공격 = 빨강 / Guard 방어 = 파랑 / Eco 특수 = 금. 표에 없는 종류는 BlessBandSpare(보라), 초록 띠는 예비(39a6193634514bd3872eb6caa192f441)
+	property string BlessBands = "Atk=4876b39be48c4977b9d5d1d05b0538ff,Guard=8d6459f5c2b7411aa705aa4cc9caf4c3,Eco=f60531e7a5dc4e83899e0b651ae18dd9"
+	property string BlessBandSpare = "a9a70069532d42a5aa79eb2f59e793ca"
+	property string BlessKindNames = "Atk=공격,Guard=방어,Eco=특수"
+	-- 카드 배치(화면 중심 기준): 카드 중심 y, 3장 이하 간격(카드 464 + 26), 4장 간격(464 + 8), 마우스 올림 띄움 px
+	property number BlessCardY = 35
+	property number BlessGap = 490
+	property number BlessGap4 = 472
+	property number BlessLift = 12
+	-- '다시 뽑기' 버튼 자리(Choice 로컬, 화면 y = 값 − 50): 카드 묶음 오른쪽 끝 위. 시스템 버튼 자리(x≥740, y≥410) 왼쪽·아래
+	property number BlessRerollX = 582
+	property number BlessRerollY = 422
+	-- 고른 뒤: 흰 빛 테두리 + 원본 등급 상승 연출(BlessFx, 전체 0.78초)을 BlessPickHold 초 보여 주고, BlessOutDur 초 동안 위로 BlessOutRise px 올라가며 사라진 다음 서버에 보낸다
+	property number BlessPickHold = 0.55
+	property number BlessOutDur = 0.2
+	property number BlessOutRise = 24
+	-- 카드 바탕 그림: 종류 색을 옅게 입힌 바탕(2026-12-25 사용자 확정 "1 종류 색 옅게"). Atk 빨강 / Guard 파랑 / Eco 금. 표에 없는 종류는 BlessCardSpare(보라), 초록 예비 8b6b130c458540e6b35f82c6aea2fcc9, 기본 청회색 d138f420f005409693457b205e410bb8
+	property string BlessCards = "Atk=e0ccd5ef09834fa5b2cc8b99a03ed582,Guard=bde2094caee04ff2943382e2da0add87,Eco=b5048e9ede344d52a508eb901bfe5ee4"
+	property string BlessCardSpare = "7ca1681571bf49c79e29c833411bd299"
+	-- 별 3개 가로 간격(별 40px 이 서로 닿지 않게 44)
+	property number BlessStarGap = 44
+	property boolean BlessShowStars = false
+	property number BlessIconY = 23
+	-- 원본 등급 상승 연출(choiceBox/eff/rankUp/unique, 13프레임 × BlessFxFrameSec 초, 한 번만 재생): 카드를 고를 때 + 별 3개 카드가 다 올라온 직후.
+	-- 카드 뒤(BlessPick/FxBack<칸>, 1060×1304) + 카드 앞(BCard<칸>/FxFront, 876×1024). 색 = 종류(BlessFxColors, 없으면 gold). 빈 칸 = 그 프레임은 그림 없음.
+	-- 그림 output/ui/bless_pick/manifest.json 의 fx, 만든 스크립트 .builder-work/bless_pick/make_bg_fx.py
+	property number BlessFxFrameSec = 0.06
+	property string BlessFxColors = "Atk=red,Guard=blue,Eco=gold"
+	property string BlessFx_gold_front = "2b20615193774a348f165e9cc2d93828,97f99fe69b014d2f9c174981087481f8,9849a9309bd949ed9f9611d2087d1109,17c835909e0b4b52a615afc98858e62f,88fda1990a774ce3942906304b227d16,babddb0bab2e4db9b83c63a06547832f,37de691299cd4e83833293d6c1c6fe34,0bfa392009c349728ddc2866d6425d19,facdb414402646fe9d43e406ac12da80,691c522c4772470a98ee4ce65719fb9f,b62066d6aed34fe6a1027815abe63d36,489d7b321ecd4ee49ce69e50564c3953,fae30ba2d7f44fa3a8b713c653574af2"
+	property string BlessFx_gold_back = ",,ea8dbd9bc6aa4b94891bf586e5f8dbd9,f5334b04c727427c878933c565b52fd6,8e7a1067b0394574a274cc71dfb22ec4,2520c55ebeab4efd96bfe3009a453322,106875aa37084673966231e14fb3aed1,6fc0cbca3a994ef3be970ac34fc23f9e,d245c52ccd484b24b0cdf7cdf86322f5,51cdb71473094df3894ce9c6e7be30f6,6ed99a945e1d4859a9dcbba8a85fb1ef,b890d637923945b3a190f34b932d3dd0,fdf1b8e5938d4ee4929b4cfda4dd768d"
+	property string BlessFx_red_front = "2b20615193774a348f165e9cc2d93828,97f99fe69b014d2f9c174981087481f8,4f6e5391e8574fa7a2820da9ae6acf43,2e6b39294b944c78ba8ce3b5eb7125cd,3bb3e16bd9f044d19b55efd3db36b46b,d68a53ea4ef64d69aa2afdb1ccf8ea58,5903529d732d4d848c31dd9f5cc06864,69d07b824bc2460ab042a1629ec3be56,3362b13ed05a478b9656299210ef0a76,abb1a3ed905b41fba9d7dbac6f6cb264,dd5ed65d18994b558793732c43ec939d,218f846ae6c2437ea3311fddd8e5ad2e,ad57bcacf9f5466cae5987f04fec0535"
+	property string BlessFx_red_back = ",,5ce38861603e465b97dd229458e3fd19,9373385e138d479f9d1a5cbba2a71eb0,edc2e784f1df47da939875f098378da3,46115ccf2e394943acbb51d3746a0402,fe9ae696cd4d4842bfaf7a25e318414d,f288784f6b6c4c28b9c4c9a98dc0bb47,c52c95746ecc4b4a87a8e6584d5569df,25efd6e9adb04406bae9c9541f88af03,1accfbb28571495f82f19eacba3c1a34,a440cf82512745b2b83811bbdc6d6806,8d95114054234d2fadf5900e5244bd38"
+	property string BlessFx_blue_front = "2b20615193774a348f165e9cc2d93828,97f99fe69b014d2f9c174981087481f8,5c0b1081e59f47a3a236af4a16ec28a5,7f39f8a488f642408b3b47d40022d1c3,7ae34bf70e8a40059082a5cdf0e25db7,c5cb3c64be404021ad19e347470dc79f,f71e2fcc427844c09557cbe825f06b24,018bfa4df21541aca768e5ac724a9c47,9f66d4a1cdb043b5950fce8c5c4d6e55,85069e833e5641b3a7200b0c88dfff76,97981e7f417a416eb25e2caeb1a25524,d7cb2371812e4a12956dd01633a66828,5790b7d946864ec8aed508c9c666e724"
+	property string BlessFx_blue_back = ",,c04b32ee7c41436fa27ccc2ab20d6084,aec302114e1c4e6f975d6232df128029,46ac7211213347f0be509c91e83ecdcb,f4e15c3975184080835151197471087c,3084cf720ecb447ab8c8f1e92c1b0ab6,f751302c725c4383810ea601bcac6ea8,b9cc47c29e09470596e3727715408a3f,787a61aa723e4b0d9cf0aad57e724cb3,e4cf30b51280427d87a37236d4803e94,26722b662b414fffbdde48433d165558,78c06e29e2504ed1bbf2ae89523a4dab"
+	-- 효과 글 속 숫자·% 강조 색(노랑)
+	property string BlessNumColor = "#FFDC5A"
 	-- 보물 방(2026-12-05): 상자 열기 10프레임(output/animations/chest_open_glow) + 프레임 시간(ms), 보상 아이콘·이름
 	property string ChestFrames = "35d6753b40ab48bf93f7c734b4634de3,edc2129dec8e40d4b66b01f229e7e8ea,3dbb94192dea4a19b2ea60800e1a47a9,ef1f24aad19d464587f3c4539b825adf,c1f89dc6e6414f328aad16ab91127148,5849943f535d4433b0feceec2aec0b8d,f84d9d094a54405586250dd1131b9d35,d937666f27e54dbdbf9b6bdcb881245c,bdea221cd6a14c4780391ae85c2b3af1,09f299e5e7c54fd1adcd1925bde00a7a"
 	property string ChestFrameMs = "100,80,60,60,90,110,130,130,150,290"
-	property string TreasureIcons = "meso=7306f177114a4e76a9a172ee5ca61ca5,bless=a3babee80911494f92b7e69b6ba4c821,gear=29f3a39edff04539b8915d50c9d147fd,heal=0387365f25f840f7a11f3830a2ea5fb5,feather=804a3c5f7abe4ad48f6e428e112da0a5"
+	property string TreasureIcons = "meso=87fe31a09da8405c9d494c126bf29e28,bless=a3babee80911494f92b7e69b6ba4c821,gear=29f3a39edff04539b8915d50c9d147fd,heal=0387365f25f840f7a11f3830a2ea5fb5,feather=804a3c5f7abe4ad48f6e428e112da0a5"
 	property string TreasureNames = "meso=메소,bless=축복,gear=장비,heal=회복의 샘,feather=여신의 깃털"
 	-- 2026-12-16 4차 수정: 열린 상자 카드(욕심쟁이 두 번째 고르기·상자 공개) 아래 설명 칸 문구. 줄바꿈은 \n
 	property string TreasureDescs = "meso=메소 획득,bless=축복 1장 고르기,gear=장비 1개,heal=체력 모두 회복\n최대 체력 +5%,feather=여신의 깃털 획득"
@@ -90,6 +130,8 @@ script TarotLogic extends Logic
 	property string CardGradeRings = "passive=0aacf0c90bbd46b4834d47782713f48b|active=01282a12c74443fba53c9d30aeee6154|hyper=e04b1be31b934305bf220a3074e3ecf4|fifth=d344afeb7a5746d99bb144c2bedec5b3"
 	property string CardStarFilled = "e3ee1e458fa84c54b1d8efb534e3fb9e"
 	property string CardStarEmpty = "9e25940fa3404e1390a0151140c5acba"
+	property string BlessStarFilled = "e4fed6e05cf046f799aad5f418d47d63"
+	property string BlessStarEmpty = "383c5bbb787e493693ff31369a0b3f7d"
 	-- 한계돌파 공용 반짝임 (40프레임 60ms 반복)
 	property string CardGlintRUID = "0f170a2d8d2142f9b83309e05d818880"
 	property string StarEmptyRUID = "9e25940fa3404e1390a0151140c5acba"
@@ -141,7 +183,20 @@ script TarotLogic extends Logic
 		local bookReroll = _EntityService:GetEntityByPath(self.BookPath .. "/Reroll")
 		if isvalid(bookReroll) then self:Bind(bookReroll.ButtonComponent, function() self:OnBookReroll() end) end
 		local cards = { self.card1, self.card2, self.card3, self.card4 }
+		self._T.blessUi = false
 		self:InitSwapButtons()
+		-- 축복 선택 카드(BCard1~4): 누름 = 바로 선택, 마우스 올림 = 흰 빛 테두리
+		for i = 1, self.MaxCards do
+			local slot = i
+			local e = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i))
+			if isvalid(e) then
+				local h = e:ConnectEvent(ButtonClickEvent, function() if self._T.blessUi then self:OnCardClick(slot) end end)
+				table.insert(self.clickHandlers, { entity = e, eventHandler = h })
+				local h1 = e:ConnectEvent(UITouchEnterEvent, function() if self._T.blessUi then self:SetCardHover(slot, true) end end)
+				local h2 = e:ConnectEvent(UITouchExitEvent, function() if self._T.blessUi then self:SetCardHover(slot, false) end end)
+				table.insert(self._T.hoverHandlers, { entity = e, enter = h1, exit = h2 })
+			end
+		end
 		self._T.cardVariant = {}
 		self._T.cardMode = {}
 		for i, c in ipairs(cards) do
@@ -662,16 +717,35 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string CardPath(integer slot)
+		-- 지금 화면의 카드 경로: 축복 선택(BLESS)이면 새 카드 BCard<n>, 그 밖(스킬·돌파·보물 상자)은 옛 카드 Card<n>.
+		if self._T.blessUi then return self.BlessPickPath .. "/BCard" .. tostring(slot) end
+		return self.ChoiceCardPath .. tostring(slot)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBlessGlow(integer slot, boolean on)
+		-- 축복 카드의 흰 빛 테두리(원본 layer_mouseOver) 켜고 끄기.
+		local g = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(slot) .. "/Glow")
+		if isvalid(g) and g.Enable ~= on then g:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetCardHover(integer slot, boolean on)
 		-- 마우스를 올린 카드: 위로 CardLift px 뜨고(OnUpdate 에서 부드럽게) 금빛 테두리(Sel)가 맥동한다. 카드 틀 그림은 그대로.
+		-- 축복 카드는 위로 BlessLift px + 흰 빛 테두리(고르는 연출 중에는 바꾸지 않는다).
 		local v = self._T.cardVariant[slot]
 		if v == nil then return end
-		local e = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot))
+		local e = _EntityService:GetEntityByPath(self:CardPath(slot))
 		if not isvalid(e) then return end
 		if self._T.cardHover == nil then self._T.cardHover = {} end
 		local was = self._T.cardHover[slot] == true
 		self._T.cardHover[slot] = on
 		if on and not was then self:PlaySfx(self.SfxHover, self.SfxHoverVol, "hover") end
+		if self._T.blessUi then
+			if self._T.pickAnim == nil then self:SetBlessGlow(slot, on) end
+			return
+		end
 		local sel = e:GetChildByName("Sel")
 		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, on) end
 	end
@@ -701,13 +775,19 @@ script TarotLogic extends Logic
 			self:UpdatePickAnim(delta)
 			return
 		end
+		local baseY = self.CardY
+		local lift = self.CardLift
+		if self._T.blessUi then
+			baseY = self.BlessCardY
+			lift = self.BlessLift
+		end
 		for i = 1, self.MaxCards do
-			local e = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(i))
+			local e = _EntityService:GetEntityByPath(self:CardPath(i))
 			if isvalid(e) and e.Enable and not _MainPanelLogic:UiRiseActive(e) then
 				local rt = e.UITransformComponent
 				local p = rt.anchoredPosition
-				local target = self.CardY
-				if self._T.cardHover ~= nil and self._T.cardHover[i] then target = self.CardY + self.CardLift end
+				local target = baseY
+				if self._T.cardHover ~= nil and self._T.cardHover[i] then target = baseY + lift end
 				if math.abs(p.y - target) > 0.1 then
 					local ny = p.y + (target - p.y) * math.min(1, delta * 14)
 					if math.abs(ny - target) < 0.3 then ny = target end
@@ -856,8 +936,15 @@ script TarotLogic extends Logic
 		local path = self.ChoiceCardPath .. tostring(slot)
 		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
 		-- 보물 상자 카드는 아이콘을 키워 쓰므로, 다른 카드는 원래 크기로 되돌린다
+		-- 축복은 새 카드(BCard)에 그린다
+		if mode == "bless" then
+			self._T.cardJob = self._T.cardJob or {}
+			self._T.cardJob[slot] = "all"
+			self:FillBlessCard(slot, id)
+			return
+		end
 		local iconEnt = sub("Icon")
-		if mode == "chest" or mode == "chestopen" or mode == "bless" then self:SetJobChip(slot, "") end
+		if mode == "chest" or mode == "chestopen" then self:SetJobChip(slot, "") end
 		-- 비행 연출 대상: 축복 = 파티 전원, 상자는 날리지 않음
 		self._T.cardJob = self._T.cardJob or {}
 		if mode == "bless" then self._T.cardJob[slot] = "all" elseif mode == "chest" then self._T.cardJob[slot] = nil end
@@ -875,10 +962,6 @@ script TarotLogic extends Logic
 		end
 		if isvalid(iconEnt) and iconEnt.UITransformComponent.RectSize.x ~= self.CardIconSize then iconEnt.UITransformComponent.RectSize = Vector2(self.CardIconSize, self.CardIconSize) end
 		self:SetIconOffset(slot, 0, 0)
-		if mode == "bless" then
-			self:FillBlessCard(slot, id)
-			return
-		end
 		for i = 1, 3 do
 			local st = sub("Star" .. tostring(i))
 			if isvalid(st) and not st.Enable then st:SetEnable(true) end
@@ -964,7 +1047,8 @@ script TarotLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void UpdateCardShine(number delta)
 		-- 별 3개 카드: 카드 전체 반짝임(1회 9장)을 CardShineGap 초마다 다시 재생. 처음은 바로.
-		if self._T.cardShine == nil then return end
+		-- 축복 선택 카드(새 모양)에는 쓰지 않는다(반짝임 그림이 옛 카드 모양 339×520 전용).
+		if self._T.cardShine == nil or self._T.blessUi then return end
 		local t = self._T.cardShineT or 0
 		local fire = t <= 0
 		t = t + delta
@@ -1196,7 +1280,9 @@ script TarotLogic extends Logic
 			local e = t:GetCell(row, "Eff" .. k) or ""
 			local raw = t:GetCell(row, "Val" .. k) or ""
 			local v = tonumber(raw) or 0
-			if e ~= "" and e ~= "RerollCut" and v ~= 0 then
+			-- 축복 강화 제외 키(TowerRunManager.BlessNoPowerKeys: 가격 감소·지속 초·스테이지 수·대가)는 그대로 둔다
+			local noPower = string.find(mgr.BlessNoPowerKeys or ",RerollCut,", "," .. e .. ",", 1, true) ~= nil
+			if e ~= "" and not noPower and v ~= 0 then
 				local nv = v * mul
 				-- 정수 효과 키(TowerRunManager.BlessIntKeys)는 PickBless 와 같이 반올림
 				local intKeys = mgr.BlessIntKeys or ""
@@ -1234,9 +1320,56 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string HiNums(string text)
+		-- 효과 글의 숫자·%·"N배"를 노랑(BlessNumColor)으로 감싼다. 이미 색 태그 안(축복 강화 초록 숫자)은 그대로 둔다.
+		local out = {}
+		local i = 1
+		local n = string.len(text)
+		local depth = 0
+		local bae = "배"
+		while i <= n do
+			local ch = string.sub(text, i, i)
+			if ch == "<" then
+				local close = string.find(text, ">", i, true) or n
+				local tag = string.sub(text, i, close)
+				if string.sub(tag, 1, 2) == "</" then depth = math.max(0, depth - 1) else depth = depth + 1 end
+				table.insert(out, tag)
+				i = close + 1
+			else
+				local num = nil
+				if depth == 0 then num = string.match(text, "^[%+%-]?%d+%.?%d*%%?", i) end
+				if num ~= nil then
+					local nextAt = i + string.len(num)
+					if string.sub(text, nextAt, nextAt + string.len(bae) - 1) == bae then
+						num = num .. bae
+						nextAt = nextAt + string.len(bae)
+					end
+					table.insert(out, "<color=" .. self.BlessNumColor .. ">" .. num .. "</color>")
+					i = nextAt
+				else
+					table.insert(out, ch)
+					i = i + 1
+				end
+			end
+		end
+		return table.concat(out)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string BlessKindOf(string id)
+		-- 축복 Id → BlessTable Kind(Atk·Guard·Eco). 없으면 "".
+		local t = _DataService:GetTable("BlessTable")
+		if t == nil then return "" end
+		for r = 1, t:GetRowCount() do
+			if t:GetCell(r, "Id") == id then return t:GetCell(r, "Kind") or "" end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
 	method void FillBlessCard(integer slot, string id)
-		-- 축복 카드: BlessTable 아이콘 + 이름 + 효과 한 줄. 틀 색 = 종류(공격 빨강 / 경제 금 / 생존 파랑), 별은 숨김.
-		local path = self.ChoiceCardPath .. tostring(slot)
+		-- 축복 카드(새 모양, BCard<slot>): 이름 띠(종류 색) + 이름 / 아이콘 + 별(효과 등급) / 종류 글자 + 효과 글(숫자 노랑).
+		local path = self.BlessPickPath .. "/BCard" .. tostring(slot)
 		local function sub(name) return _EntityService:GetEntityByPath(path .. "/" .. name) end
 		local t = _DataService:GetTable("BlessTable")
 		if t == nil then return end
@@ -1246,41 +1379,59 @@ script TarotLogic extends Logic
 		end
 		if row == 0 then return end
 		local kind = t:GetCell(row, "Kind") or ""
-		local first = function(x) return string.match(x, "^([^|]+)") or "" end
-		local frame = first(self.CardPassive)
-		if kind == "Atk" then frame = self.CardFrameRed elseif kind == "Eco" then frame = first(self.CardHyper) end
-		local root = _EntityService:GetEntityByPath(path)
-		if isvalid(root) then
-			root.SpriteGUIRendererComponent.ImageRUID = DataRef(frame)
-			root.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		local bandRuid = self:MapGet(self.BlessBands, kind)
+		if bandRuid == "" then bandRuid = self.BlessBandSpare end
+		local band = sub("Band")
+		if isvalid(band) then
+			band.SpriteGUIRendererComponent.ImageRUID = DataRef(bandRuid)
+			band.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+		end
+		-- 카드 바탕 = 종류 색을 옅게 입힌 그림(띠와 같은 종류 색)
+		local cardRuid = self:MapGet(self.BlessCards, kind)
+		if cardRuid == "" then cardRuid = self.BlessCardSpare end
+		local cardRoot = _EntityService:GetEntityByPath(path)
+		if isvalid(cardRoot) then
+			cardRoot.SpriteGUIRendererComponent.ImageRUID = DataRef(cardRuid)
+			cardRoot.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
 		end
 		local desc = string.gsub(t:GetCell(row, "Desc") or "", "\\n", "\n")
 		local name = sub("Name")
 		if isvalid(name) then name.TextGUIRendererComponent.Text = t:GetCell(row, "Name") or id end
+		local kindText = sub("Kind")
+		if isvalid(kindText) then kindText.TextGUIRendererComponent.Text = self:MapGet(self.BlessKindNames, kind) end
 		local d = sub("Desc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = self:BlessPowerDesc(self:WrapDesc(desc), t, row) end
+		if isvalid(d) then d.TextGUIRendererComponent.Text = self:HiNums(self:BlessPowerDesc(self:WrapDesc(desc), t, row)) end
 		local icon = sub("Icon")
 		local ruid = t:GetCell(row, "IconRUID") or ""
 		if isvalid(icon) then
 			icon:SetEnable(ruid ~= "")
 			if ruid ~= "" then _IconLogic:Set(icon, ruid) end
+			-- 2026-12-25 사용자 확정: 축복 카드에 별을 쓰지 않는다 → 아이콘을 위 칸 가운데(BlessIconY)로
+			local itr = icon.UITransformComponent
+			if not self.BlessShowStars and itr.anchoredPosition.y ~= self.BlessIconY then itr.anchoredPosition = Vector2(itr.anchoredPosition.x, self.BlessIconY) end
 		end
-		local badge = sub("Badge")
-		if isvalid(badge) then badge:SetEnable(false) end
-		local glint = sub("Glint")
-		if isvalid(glint) then glint:SetEnable(false) end
-		-- 2026-12-12 사용자 요청: 카드 아래 별 = 효과 등급(좋을수록 3개)
+		-- 2026-12-12 사용자 요청: 별 = 효과 등급(좋을수록 3개, BlessStars)
 		local grade = tonumber(string.match("," .. self.BlessStars .. ",", "," .. id .. "=(%d)")) or 1
+		-- 축복 카드의 별은 층 별점과 같은 그림(플랫포머 별)을 쓴다 (2026-12-25 사용자 확정)
 		for i = 1, 3 do
-			local st = sub("Star" .. tostring(i))
-			if isvalid(st) then st:SetEnable(true) end
+			local star = _EntityService:GetEntityByPath(path .. "/Star" .. tostring(i))
+			if isvalid(star) and not self.BlessShowStars then
+				if star.Enable then star:SetEnable(false) end
+			elseif isvalid(star) then
+				local sr = star.SpriteGUIRendererComponent
+				local ruid = self.BlessStarEmpty
+				if i <= grade then ruid = self.BlessStarFilled end
+				sr.ImageRUID = DataRef(ruid)
+				sr.Color = Color(1, 1, 1, 1)
+				local tr = star.UITransformComponent
+				if tr.RectSize.x ~= 40 then tr.RectSize = Vector2(40, 39) end
+				local sx = (i - 2) * self.BlessStarGap
+				if tr.anchoredPosition.x ~= sx then tr.anchoredPosition = Vector2(sx, tr.anchoredPosition.y) end
+			end
 		end
-		self:SetCardStars(path, grade, false)
-		if self._T.cardShine == nil then self._T.cardShine = {} end
-		self._T.cardShine[slot] = grade >= 3
-		self._T.cardShineT = 0
-		local sel = sub("Sel")
-		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, false) end
+		if self._T.blessInfo == nil then self._T.blessInfo = {} end
+		self._T.blessInfo[slot] = { kind = kind, grade = grade }
+		self:SetBlessGlow(slot, false)
 		self._T.cardVariant[slot] = "hyper"
 		self._T.cardMode[slot] = "bless"
 	end
@@ -1290,12 +1441,26 @@ script TarotLogic extends Logic
 		-- 스킬 카드 3장 (빈 칸은 숨김) + 제목·안내 문구.
 		local shown = {}
 		self._T.cardMode = {}
+		-- 축복 선택(BLESS)은 새 카드 묶음(BlessPick), 그 밖은 옛 카드 묶음(Pick 의 Card1~4)
+		local bless = mgr.RunState == "BLESS"
+		self._T.blessUi = bless
+		local blessRoot = _EntityService:GetEntityByPath(self.BlessPickPath)
+		if isvalid(blessRoot) and blessRoot.Enable ~= bless then blessRoot:SetEnable(bless) end
 		for i = 1, self.MaxCards do
 			local key = tostring(i)
 			local id = mgr.ChoiceIds[key] or ""
-			local path = self.ChoiceCardPath .. key
+			local path = self:CardPath(i)
 			local root = _EntityService:GetEntityByPath(path)
 			if isvalid(root) then root:SetEnable(id ~= "") end
+			-- 쓰지 않는 쪽 카드는 끈다
+			local otherPath = self.BlessPickPath .. "/BCard" .. key
+			if bless then otherPath = self.ChoiceCardPath .. key end
+			local other = _EntityService:GetEntityByPath(otherPath)
+			if isvalid(other) and other.Enable then other:SetEnable(false) end
+			if isvalid(root) and bless then
+				local cg = root.CanvasGroupComponent
+				if isvalid(cg) then cg.Interactable = true end
+			end
 			if id ~= "" then
 				-- 4차 수정: 앞 화면(상자 공개)의 흐린 이름·설명 알파가 다음 카드에 남지 않게 1로 되돌린다
 				for _, cn in ipairs({ "Name", "Desc" }) do
@@ -1305,7 +1470,10 @@ script TarotLogic extends Logic
 						if t.FontColor.a ~= 1 then t.FontColor = Color(t.FontColor.r, t.FontColor.g, t.FontColor.b, 1) end
 					end
 				end
-				self:FillCard(i, id, mgr, mgr.ChoiceOpts[key] or "")
+				-- 축복 선택 상태의 카드는 언제나 축복 카드로 그린다
+				local opt = mgr.ChoiceOpts[key] or ""
+				if bless then opt = "bless" end
+				self:FillCard(i, id, mgr, opt)
 				if isvalid(root) then table.insert(shown, root) end
 			end
 		end
@@ -1314,13 +1482,21 @@ script TarotLogic extends Logic
 		-- 3장 이하는 기존 간격(CardGap), 4장이면 화면 안에 들어가게 좁힌 간격(CardGap4)으로 고르게
 		local gap = self.CardGap
 		local shift = 0
+		local cardY = self.CardY
 		if #shown >= 4 then
 			gap = self.CardGap4
 			shift = self.CardShift4
 		end
+		if bless then
+			-- 새 카드(464 폭): 3장 이하 간격 BlessGap, 4장은 화면 안에 들어가게 BlessGap4. 화면 가운데(밀지 않음)
+			gap = self.BlessGap
+			if #shown >= 4 then gap = self.BlessGap4 end
+			shift = 0
+			cardY = self.BlessCardY
+		end
 		for k, root in ipairs(shown) do
 			local x = (k - (#shown + 1) / 2) * gap + shift
-			root.UITransformComponent.anchoredPosition = Vector2(x, self.CardY)
+			root.UITransformComponent.anchoredPosition = Vector2(x, cardY)
 		end
 		-- '다시 뽑기' 버튼 가로 위치 = 카드 묶음 가운데(3장 이하는 원래 자리)
 		if isvalid(self.rerollBtn) then
@@ -1330,6 +1506,11 @@ script TarotLogic extends Logic
 			-- 4차 수정: 제목이 없는 화면(축복)은 카드 묶음 위(RerollTopY), 제목이 있는 화면은 예전 자리(RerollTitleY)
 			local ry = self.RerollTitleY
 			if mgr.RunState == "BLESS" or mgr.RunState == "TREASURE" then ry = self.RerollTopY end
+			-- 축복 선택(새 모양): 제목 줄과 겹치지 않게 카드 묶음 오른쪽 끝 위
+			if bless then
+				rx = self.BlessRerollX
+				ry = self.BlessRerollY
+			end
 			if rt.anchoredPosition.x ~= rx or rt.anchoredPosition.y ~= ry then rt.anchoredPosition = Vector2(rx, ry) end
 			log("[VRF] tarot layout cards=" .. tostring(#shown) .. " gap=" .. tostring(gap) .. " shift=" .. tostring(shift) .. " rerollX=" .. tostring(rx) .. " rerollY=" .. tostring(ry))
 		end
@@ -1358,11 +1539,29 @@ script TarotLogic extends Logic
 		if isvalid(chips) and chips.Enable then chips:SetEnable(false) end
 		-- 연출: 제목이 먼저 올라오며 나타나고, 이어서 카드가 한 장씩
 		if not noTitle then _MainPanelLogic:UiRiseIn(title, 0, self.RiseDist, self.RiseDur) end
+		if bless then
+			local head = _EntityService:GetEntityByPath(self.BlessPickPath .. "/Head")
+			if isvalid(head) then
+				if self._T.blessHeadBase == nil then self._T.blessHeadBase = head.UITransformComponent.anchoredPosition end
+				_MainPanelLogic:UiTakeBase(head)
+				head.UITransformComponent.anchoredPosition = self._T.blessHeadBase
+				_MainPanelLogic:UiRiseIn(head, 0, self.RiseDist, self.RiseDur)
+			end
+			local parts = {}
+			for i = 1, self.MaxCards do
+				local cid = mgr.ChoiceIds[tostring(i)] or ""
+				if cid ~= "" then table.insert(parts, tostring(i) .. ":" .. cid .. "/" .. self:BlessKindOf(cid)) end
+			end
+			log("[VRF] bless pick open seq=" .. tostring(mgr.ChoiceSeq) .. " cards=" .. tostring(#shown) .. " " .. table.concat(parts, " ") .. " gap=" .. tostring(gap) .. " y=" .. tostring(cardY))
+		end
 		self:PlaySfx(self.SfxOpen, self.SfxOpenVol, "open")
 		self._T.sfxQueue = {}
+		if bless then self:ResetBlessFx(shown) end
 		for k, root in ipairs(shown) do
 			local d = 0.2 + (k - 1) * self.RiseStep
 			_MainPanelLogic:UiRiseIn(root, d, self.RiseDist, self.RiseDur)
+			-- 별 3개 축복 카드: 다 올라온 직후 등급 상승 연출 한 번
+			if bless then self:QueueBlessStarFx(root, d + self.RiseDur) end
 			table.insert(self._T.sfxQueue, { t = d, ruid = self.SfxCard, vol = self.SfxCardVol, tag = "card" .. tostring(k) })
 		end
 		-- 카드 공개 연출 (등급별)
@@ -1389,7 +1588,10 @@ script TarotLogic extends Logic
 			-- 2026-12-12 사용자 확정: 빛 구슬 연출은 상점에서 카드를 살 때만 (카드 선택 화면에서는 나오지 않음)
 			self:PlayPickFx(slot, (self._T.cardMode or {})[slot] or "")
 			self:PlaySfx(self.SfxPick, self.SfxPickVol, "pick")
-			if mgr.RunState == "TREASURE" or self.PickAnimDur <= 0 then
+			if mgr.RunState == "BLESS" and self._T.blessUi then
+				log("[VRF] bless pick select index=" .. tostring(slot) .. " id=" .. tostring(mgr.ChoiceIds[tostring(slot)] or ""))
+				self:StartBlessPick(slot, mgr.ChoiceSeq)
+			elseif mgr.RunState == "TREASURE" or self.PickAnimDur <= 0 then
 				mgr:RequestPick(slot)
 			else
 				self:StartPickAnim(slot, mgr.ChoiceSeq)
@@ -1413,10 +1615,228 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void StartBlessPick(integer slot, integer seq)
+		-- 축복 카드 고름: 고른 카드에 흰 빛 테두리 + 원본 등급 상승 연출(PlayBlessFx)을 붙이고(다른 카드의 빛은 끔) 입력을 막는다. 진행은 UpdateBlessPick.
+		local items = {}
+		for i = 1, self.MaxCards do
+			local e = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i))
+			if isvalid(e) and e.Enable then
+				local base = _MainPanelLogic:UiTakeBase(e)
+				self:SetBlessGlow(i, i == slot)
+				local cg = e.CanvasGroupComponent
+				-- 2026-12-25 사용자 확정: 고른 카드만 남기고 나머지는 연출이 시작될 때 바로 사라진다(알파 0)
+				if i == slot then table.insert(items, { e = e, base = Vector2(base.x, self.BlessCardY) }) end
+				if isvalid(cg) then
+					if i == slot then cg.GroupAlpha = 1 else cg.GroupAlpha = 0 end
+					cg.Interactable = false
+				end
+			end
+		end
+		local head = _EntityService:GetEntityByPath(self.BlessPickPath .. "/Head")
+		if isvalid(head) then
+			local hb = _MainPanelLogic:UiTakeBase(head)
+			if self._T.blessHeadBase ~= nil then hb = self._T.blessHeadBase end
+			local hcg = head.CanvasGroupComponent
+			if isvalid(hcg) then hcg.GroupAlpha = 1 end
+			table.insert(items, { e = head, base = hb })
+		end
+		self._T.pickAnim = { bless = true, slot = slot, seq = seq, t = 0, cards = items }
+		-- 고른 카드에 원본 등급 상승 연출 한 번(기다리던 별 3개 연출은 취소)
+		self._T.blessFxWait = {}
+		self:PlayBlessFx(slot, "select")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table BlessFxList(string color, string layer)
+		-- 연출 프레임 RUID 목록(13칸, 빈 칸 = ""). 속성 BlessFx_<색>_<겹> 의 쉼표 목록을 한 번만 나눠 둔다.
+		if self._T.blessFxLists == nil then self._T.blessFxLists = {} end
+		local key = color .. "_" .. layer
+		local cached = self._T.blessFxLists[key]
+		if cached ~= nil then return cached end
+		local src = ""
+		if key == "gold_front" then src = self.BlessFx_gold_front
+		elseif key == "gold_back" then src = self.BlessFx_gold_back
+		elseif key == "red_front" then src = self.BlessFx_red_front
+		elseif key == "red_back" then src = self.BlessFx_red_back
+		elseif key == "blue_front" then src = self.BlessFx_blue_front
+		elseif key == "blue_back" then src = self.BlessFx_blue_back end
+		local out = {}
+		local pos = 1
+		while pos <= #src + 1 do
+			local comma = string.find(src, ",", pos, true)
+			if comma == nil then comma = #src + 1 end
+			table.insert(out, string.sub(src, pos, comma - 1))
+			pos = comma + 1
+		end
+		self._T.blessFxLists[key] = out
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method string BlessFxColorOf(integer slot)
+		-- 칸의 축복 종류 → 연출 색(gold·red·blue). 표에 없으면 gold.
+		local info = (self._T.blessInfo or {})[slot]
+		local color = ""
+		if info ~= nil then color = self:MapGet(self.BlessFxColors, info.kind) end
+		if color == "" then color = "gold" end
+		return color
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ResetBlessFx(table shown)
+		-- 축복 카드 화면을 새로 그릴 때: 돌던 연출·기다리던 연출을 지우고, 보이는 카드 색의 프레임 그림을 미리 불러 둔다(첫 재생에서 빈 프레임이 나오지 않게).
+		self:StopBlessFx()
+		if self._T.blessFxLoaded == nil then self._T.blessFxLoaded = {} end
+		local list = {}
+		for i = 1, self.MaxCards do
+			local e = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i))
+			if isvalid(e) and e.Enable then
+				local color = self:BlessFxColorOf(i)
+				if not self._T.blessFxLoaded[color] then
+					self._T.blessFxLoaded[color] = true
+					for _, layer in ipairs({ "front", "back" }) do
+						for _, ruid in ipairs(self:BlessFxList(color, layer)) do
+							if ruid ~= "" then table.insert(list, ruid) end
+						end
+					end
+				end
+			end
+		end
+		if #list > 0 then
+			local n = #list
+			_ResourceService:PreloadAsync(list, function(result) log("[VRF] bless fx preloaded n=" .. tostring(n)) end)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void QueueBlessStarFx(Entity root, number delay)
+		-- 별 3개(BlessStars) 카드면 delay 초 뒤(카드가 다 올라온 직후) 연출을 한 번 재생하도록 걸어 둔다. 반복하지 않는다.
+		for i = 1, self.MaxCards do
+			local e = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i))
+			if isvalid(e) and e == root then
+				local info = (self._T.blessInfo or {})[i]
+				if self.BlessShowStars and info ~= nil and info.grade >= 3 then
+					if self._T.blessFxWait == nil then self._T.blessFxWait = {} end
+					table.insert(self._T.blessFxWait, { slot = i, t = delay })
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayBlessFx(integer slot, string why)
+		-- 칸의 카드에 등급 상승 연출을 처음부터 한 번 재생한다. why = "select"(고름) | "star3"(별 3개 등장). 진행은 UpdateBlessFx.
+		local color = self:BlessFxColorOf(slot)
+		if self._T.blessFx == nil then self._T.blessFx = {} end
+		self._T.blessFx[slot] = { t = 0, idx = -1, front = self:BlessFxList(color, "front"), back = self:BlessFxList(color, "back") }
+		self:UpdateBlessFx(0)
+		log("[VRF] bless fx play slot=" .. tostring(slot) .. " kind=" .. why .. " color=" .. color)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBlessFxFrame(Entity e, string ruid)
+		-- 연출 겹 하나의 그림을 바꾼다. 빈 RUID 면 끈다.
+		if not isvalid(e) then return end
+		if ruid == "" then
+			if e.Enable then e:SetEnable(false) end
+			return
+		end
+		e.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid)
+		if not e.Enable then e:SetEnable(true) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBlessFx(number delta)
+		-- 등급 상승 연출 진행: BlessFxFrameSec 초마다 앞·뒤 겹 그림을 다음 프레임으로 바꾸고, 마지막 프레임이 지나면 끈다.
+		-- 뒤 겹(FxBack)은 카드의 형제라 카드 위치·투명도를 따라가게 한다. 기다리던 별 3개 연출도 여기서 시작한다.
+		local wait = self._T.blessFxWait
+		if wait ~= nil and #wait > 0 and delta > 0 then
+			for k = #wait, 1, -1 do
+				local w = wait[k]
+				w.t = w.t - delta
+				if w.t <= 0 then
+					table.remove(wait, k)
+					if self._T.pickAnim == nil then self:PlayBlessFx(w.slot, "star3") end
+				end
+			end
+		end
+		local fx = self._T.blessFx
+		if fx == nil then return end
+		for slot = 1, self.MaxCards do
+			local a = fx[slot]
+			if a ~= nil then
+				local card = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(slot))
+				local front = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(slot) .. "/FxFront")
+				local back = _EntityService:GetEntityByPath(self.BlessPickPath .. "/FxBack" .. tostring(slot))
+				a.t = a.t + delta
+				local idx = math.floor(a.t / math.max(0.01, self.BlessFxFrameSec)) + 1
+				if idx > #a.front or not isvalid(card) or not card.Enable then
+					if isvalid(front) and front.Enable then front:SetEnable(false) end
+					if isvalid(back) and back.Enable then back:SetEnable(false) end
+					fx[slot] = nil
+				else
+					if idx ~= a.idx then
+						a.idx = idx
+						self:SetBlessFxFrame(front, a.front[idx] or "")
+						self:SetBlessFxFrame(back, a.back[idx] or "")
+					end
+					if isvalid(back) and back.Enable then
+						local cp = card.UITransformComponent.anchoredPosition
+						back.UITransformComponent.anchoredPosition = Vector2(cp.x, cp.y - 1)
+						local alpha = 1
+						local cg = card.CanvasGroupComponent
+						if isvalid(cg) then alpha = cg.GroupAlpha end
+						back.SpriteGUIRendererComponent.Color = Color(1, 1, 1, alpha)
+					end
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void StopBlessFx()
+		-- 등급 상승 연출을 모두 끄고 기다리던 것도 지운다.
+		self._T.blessFx = {}
+		self._T.blessFxWait = {}
+		for i = 1, self.MaxCards do
+			local front = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i) .. "/FxFront")
+			if isvalid(front) and front.Enable then front:SetEnable(false) end
+			local back = _EntityService:GetEntityByPath(self.BlessPickPath .. "/FxBack" .. tostring(i))
+			if isvalid(back) and back.Enable then back:SetEnable(false) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBlessPick(number delta)
+		-- 축복 고름 진행: BlessPickHold 초 동안 흰 빛 테두리 + 등급 상승 연출을 보여 주고, 이어서 BlessOutDur 초 동안 제목·카드가 위로 BlessOutRise px 올라가며 사라진다(크기 변화 없음). 끝나면 서버에 선택을 보낸다.
+		local a = self._T.pickAnim
+		if a == nil then return end
+		a.t = a.t + delta
+		local p = math.max(0, math.min(1, (a.t - self.BlessPickHold) / math.max(0.05, self.BlessOutDur)))
+		for _, c in ipairs(a.cards) do
+			if isvalid(c.e) then
+				c.e.UITransformComponent.anchoredPosition = Vector2(c.base.x, c.base.y + self.BlessOutRise * p * p)
+				local cg = c.e.CanvasGroupComponent
+				if isvalid(cg) then cg.GroupAlpha = 1 - p end
+			end
+		end
+		if p < 1 then return end
+		-- 끝: 알파 0 인 채로 둔다(다음에 열릴 때 FillChoice 가 위치·등장 연출을 다시 잡는다)
+		self._T.pickAnim = nil
+		local mgr = self:GetManager()
+		if mgr ~= nil and mgr.ChoiceSeq == a.seq then mgr:RequestPick(a.slot) end
+		log("[VRF] bless pick sent index=" .. tostring(a.slot))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void UpdatePickAnim(number delta)
 		-- 집어 들기 진행: 고른 카드 = 크기 1→PickScale (앞 40%), 위로 PickRise px, 뒤 60% 동안 흐려짐 / 나머지 = 아래로 PickSink px 가라앉으며 앞 70% 동안 흐려짐. 끝나면 서버에 선택을 보낸다.
 		local a = self._T.pickAnim
 		if a == nil then return end
+		if a.bless then
+			self:UpdateBlessPick(delta)
+			return
+		end
 		a.t = a.t + delta
 		local p = math.max(0, math.min(1, a.t / self.PickAnimDur))
 		for _, c in ipairs(a.cards) do
@@ -1477,18 +1897,21 @@ script TarotLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method Entity GetSwap(integer slot)
 		-- 카드 slot 의 '이 카드만 다시 뽑기' 버튼 엔티티.
-		return _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot) .. "/Swap")
+		return _EntityService:GetEntityByPath(self:CardPath(slot) .. "/Swap")
 	end
 
 	@ExecSpace("ClientOnly")
 	method void InitSwapButtons()
 		-- 카드별 작은 리롤 버튼: 클릭 → OnSwap, 호버·눌림 상태 그림 교체(4상태, 비활성은 입력 차단).
+		-- 옛 카드(Card<n>)와 축복 새 카드(BCard<n>) 두 묶음 모두 연결한다. 상태는 칸 번호로 함께 쓴다(한 번에 한 묶음만 보인다).
 		self._T.swapState = {}
-		for i = 1, self.MaxCards do
-			local slot = i
-			local e = self:GetSwap(slot)
+		for n = 1, self.MaxCards * 2 do
+			local slot = (n - 1) % self.MaxCards + 1
+			local swapPath = self.ChoiceCardPath .. tostring(slot) .. "/Swap"
+			if n > self.MaxCards then swapPath = self.BlessPickPath .. "/BCard" .. tostring(slot) .. "/Swap" end
+			local e = _EntityService:GetEntityByPath(swapPath)
 			if isvalid(e) then
-				self._T.swapState[slot] = { hover = false, pressed = false, disabled = false }
+				if self._T.swapState[slot] == nil then self._T.swapState[slot] = { hover = false, pressed = false, disabled = false } end
 				local st = self._T.swapState[slot]
 				local h = e:ConnectEvent(ButtonClickEvent, function() self:OnSwap(slot) end)
 				table.insert(self.clickHandlers, { entity = e, eventHandler = h })
@@ -1580,7 +2003,7 @@ script TarotLogic extends Logic
 		local seqS, slotS, id = string.match(sig, "^(%d+)|(%d+)|(.*)$")
 		local slot = tonumber(slotS or "") or 0
 		if slot <= 0 or id == nil or id == "" then return end
-		local root = _EntityService:GetEntityByPath(self.ChoiceCardPath .. tostring(slot))
+		local root = _EntityService:GetEntityByPath(self:CardPath(slot))
 		if not isvalid(root) then return end
 		self._T.swapAnim = slot
 		_UISoundLogic:PlayBest({ "reroll" })
@@ -1591,6 +2014,7 @@ script TarotLogic extends Logic
 				self:FillCard(slot, id, m, "bless")
 				if self._T.cardHover ~= nil then self._T.cardHover[slot] = false end
 				_MainPanelLogic:UiRiseIn(root, 0, self.RiseDist, self.RiseDur)
+				if self._T.blessUi then self:QueueBlessStarFx(root, self.RiseDur) end
 			end
 			self._T.swapAnim = nil
 			log("[VRF] tarot swap card refilled slot=" .. tostring(slot) .. " id=" .. id)
@@ -1679,6 +2103,7 @@ script TarotLogic extends Logic
 		-- 판 상태에 맞춰 화면 전환: 직업 선택(JOBSELECT) 화면 / 스킬 카드(CHOICE·BREAK) 화면.
 		local mgr = self:GetManager()
 		if mgr == nil then
+			self:SyncBlessDim(false)
 			self:Show("")
 			return
 		end
@@ -1695,6 +2120,7 @@ script TarotLogic extends Logic
 				self:FillChoice(mgr)
 			end
 			self:Show("CHOICE")
+			self:SyncBlessDim(state == "BLESS")
 			self:FlushPendingPick()
 			self:UpdateTreasure(mgr, delta)
 			self:UpdateReroll(mgr)
@@ -1702,10 +2128,31 @@ script TarotLogic extends Logic
 			self:UpdateBook(mgr)
 			self:UpdateChoiceAnim(delta)
 			self:UpdateCardShine(delta)
+			self:UpdateBlessFx(delta)
 			self:UpdateAutoPick(mgr, delta)
 		else
+			self:SyncBlessDim(false)
 			self:Show("")
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SyncBlessDim(boolean bless)
+		-- 축복 선택 화면이면 새 어두운 판(BlessDim)을 켜고 옛 딤은 끈다. 그 밖의 카드 화면은 반대로. 닫힐 때 확인 로그([VRF] bless pick closed).
+		if self._T.blessOpen == bless then return end
+		local was = self._T.blessOpen == true
+		self._T.blessOpen = bless
+		local dim = _EntityService:GetEntityByPath(self.BlessDimPath)
+		if isvalid(dim) and dim.Enable ~= bless then dim:SetEnable(bless) end
+		if not bless then
+			self._T.blessUi = false
+			local root = _EntityService:GetEntityByPath(self.BlessPickPath)
+			if isvalid(root) and root.Enable then root:SetEnable(false) end
+			if self._T.pickAnim ~= nil and self._T.pickAnim.bless then self._T.pickAnim = nil end
+			self:StopBlessFx()
+			if was then log("[VRF] bless pick closed") end
+		end
+		if isvalid(self.dimEntity) and self._T.shown == "CHOICE" then self.dimEntity:SetEnable(not bless) end
 	end
 
 end

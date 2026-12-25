@@ -77,6 +77,7 @@
 | [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
 | [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 현재 기준: 탭 3 × 길 2(공격 상태이상·전투, 방어 생존·회복, 특수 재물·운명) × 4단 × 2칸 = 48칸, 길 안 왼쪽·오른쪽 = 상반되는 두 갈래, 4단 핵심은 같은 갈래 아래 2칸 이상, 계정 2레벨마다 1점, 저장 `OrbisTalentV4`, 규칙 칸(`TalentTable`) |
+| [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md) | 판 안 축복 20종(공격 8·방어 6·특수 6)과 받는 시점(5·15·25 정예 클리어 직후): 효과 키·발동 위치·디버그 방법 — 구현 완료, Maker 확인 전 |
 | [Plans/20261215-Talent-Build.md](Plans/20261215-Talent-Build.md) | 특성 빌드 개편 1차(축복 다시 뽑기·덤·축복의 손·아슬아슬·복리·금빛 축복 등 14칸) — 구현·확인 완료 |
 | [Plans/20261216-Status-Talent-V3.md](Plans/20261216-Status-Talent-V3.md) | 상태이상 시스템(화상·독·출혈 / 둔화·약화·취약·기절, 레벨제) + 특성 3차(계정 2레벨마다 1점, 12길×4단×2칸, 맞수 길 — **B절은 V4로 대체됨**) — 구현·Maker 통합 테스트 완료(결과 [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md)) |
 | [Plans/20261216-Talent-V4-Branch.md](Plans/20261216-Talent-V4-Branch.md) | 특성 4차 설계: 탭마다 3길(9길) × 4단 × 2칸 = 72칸, 길 안 상반되는 두 갈래(왼쪽 A·오른쪽 B, 예 상태이상 = 지속 피해 / 디버프), 4단 핵심은 같은 갈래 아래 2칸 이상, 맞수 규칙 없음, 저장 `OrbisTalentV3` — 구현·Maker 확인 완료. 끝 변경 기록에 2026-12-17 6길로 줄이기(현재 기준) |
@@ -91,7 +92,7 @@
 | ★ [Quest-System-Design.md](Quest-System-Design.md) | 퀘스트·미션 구조 |
 | [Account-System-UI-Implementation-Handoff.md](Account-System-UI-Implementation-Handoff.md) | 계정 레벨·계정 정보 UI 구현 기록 |
 
-콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 시작 튜토리얼(슬롯·유물·출석·파견 보상·상점, 순서는 Quest-System-Design.md) · 특성 5 · 심연 6 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김.
+콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 시작 튜토리얼(슬롯·유물·출석·파견 보상·상점, 순서는 Quest-System-Design.md) · 특성 5 · 심연 6 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김. 첫 퀘스트 달성 전(시작 구간)에는 로비에 플레이·퀘스트 버튼만 남기고 퀘스트 버튼 → 플레이 → 입장 순서로 강조한다(Quest-System-Design.md "시작 구간").
 
 ## 7. UI 기준
 | 문서 | 내용 |

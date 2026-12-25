@@ -87,9 +87,9 @@
 | 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
 | 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |
 | 전투 직업 | `Tower/HeroCombat` · `BishopCombat` · `JobCombat` |
-| 카드 팝업(축복 등) | `Tarot/TarotLogic.mlua` (상점 판의 돌파는 하단 상점의 돌파 상점) |
+| 카드 팝업(축복 등) | `Tarot/TarotLogic.mlua` (상점 판의 돌파는 하단 상점의 돌파 상점) · 축복 20종·시점(5·15·25 정예 클리어 뒤)·효과 키 = `Docs/Plans/20261225-Bless-20.md` |
 | 툴팁·아이콘·소리 | `Tooltip/TooltipLogic` · `UI/IconLogic` · `Game/UISoundLogic`(소리 키 표 = `Docs/UI/UI-Kit-Guide.md` "UI 소리 기준") |
 | 닉네임(첫 입장 이름·랭킹 이름 읽기) | `Account/PlayerNickname.mlua`(`Nick`, 디버그 `DebugClearNick`) · `Account/NicknameLogic.mlua`(규칙·`GetNameAndWait`) · `Account/NicknameUILogic.mlua` · 기록 `Docs/Plans/20261215-Nickname.md` |
-| 디버그 판·값 주입 | `DebugStartFloor(1)`·`PickBless(1)`·`DebugGod(true)`·`ShopDebugPut`. `DebugSetBonus`는 **다음 틱**에 들어가니 다음 스크립트에서 확인하거나 `_T.debugBonus`에 직접. 각 Plans 문서 "디버그 방법" 절 |
+| 디버그 판·값 주입 | `DebugStartFloor(1)`·`PickBless(1)`·`DebugGiveBless("축복Id")`(전투·정비 중 바로 지급)·`DebugOfferBless()`(정비 중 축복 3택)·`DebugGod(true)`·`ShopDebugPut`. `DebugSetBonus`는 **다음 틱**에 들어가니 다음 스크립트에서 확인하거나 `_T.debugBonus`에 직접. 각 Plans 문서 "디버그 방법" 절 |
 | 결과 보고 스크린샷 | `output/verification/<주제>/` |
 | 미리보기 | `output/preview/` |

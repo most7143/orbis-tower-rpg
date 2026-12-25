@@ -51,9 +51,9 @@
 | 넓은 축복 `BlessFour` | 축복 카드를 낼 때마다 v% 확률로 4장(100 이상 확정, `OfferBless`). 4장이면 카드 간격 380 + 오른쪽으로 115 밀기(3장 이하는 463 그대로). 다시 뽑기는 장 수 유지 | `BlessFourCards` 4 |
 | 덤 `FreeReroll` | 상점 판 시작에 무료 리롤 n회(`ShopFreeLeft`). 남아 있으면 리롤 가격 칸이 초록 0, 메소가 모자라도 리롤 가능. 황금 진열 k에 센다 | — |
 | 깨달음 `BreakBoth` | 돌파 상점에서 확률로 두 장 모두(기존 키) | — |
-| 축복 한 번 더 `BlessExtraStage` | 판마다 한 번 굴려 당첨이면 21스테이지 첫 몬스터 전에 축복 3택(100 이상 확정) | `BlessExtraStageNo` 21 |
+| 축복 한 번 더 `BlessExtraStage` | 판마다 한 번 굴려 당첨이면 20스테이지(정예)를 클리어한 직후 축복 3택(100 이상 확정. 2026-12-25: 축복 시점이 정예 클리어 뒤로 바뀌며 21 시작 전 → 20 클리어 뒤) | `BlessExtraStageNo` 20 |
 | 금빛 축복 `BlessGold` | 축복을 고를 때마다 확률로 다음 스테이지 클리어 진열이 황금(돌파 상점 중이면 그다음) | — |
-| 축복 강화 `BlessPower` | 고른 축복 수치 × (1 + v/100), `RerollCut` 제외 | — |
+| 축복 강화 `BlessPower` | 고른 축복 수치 × (1 + v/100). 제외(`BlessNoPowerKeys`): 가격 감소 `RerollCut`·지속 초 `OpenAtkSec`·스테이지 수 `NoInterestStages`·대가(`DmgTaken`·`CoinAtkDown`) | — |
 | 축복의 손 `BlessDouble` | 축복 3택에서 한 장 고르면 남은 카드로 한 장 더(사이에 다시 뽑기 가능), 배너 두 번. 물음표(우물) 축복에는 적용 안 함 | — |
 | 복리 `Compound` | 이자 상한 × 2(`TalentInterestCap`), 클리어 기본 메소 −2 | `CompoundCapMul` 2 · `CompoundMesoCut` 2 |
 | 피의 대가 `BloodPrice` | 클리어 메소 +v, 클리어 회복 −v×5%p | `BloodHealPer` 5 |

@@ -102,7 +102,7 @@
 | 메소 획득 % | 위 기본 × `Bonus("MesoPct")` × `ShopMesoPctRate`(1) %를 더함, 소수점은 확률 반올림(계정 15·50·95, 펫 눈냥냥, 유물 도깨비 망토, 은총, 망토 단계, 거래) | `ShopMesoPctRate` 1 |
 | 붉은 길 | 위 결과 × (2 + `Bonus("TrialMesoUp")`/100, 내림. 특성 '붉은 전리품') | — |
 | 특성 규칙 칸 | 복리 `Compound`: 기본 메소 −2(최소 0) · 피의 대가 `BloodPrice`: 기본 메소 +레벨(대신 클리어 회복 −5%p×레벨). 메소 획득 % 적용 전에 더한다(`TalentStageMeso`) | `CompoundMesoCut` 2 · `BloodHealPer` 5 |
-| 이자 | 클리어 직전 보유 메소 10당 1(층 장비 레전더리 **황금돼지 허리띠** L05를 끼우면 5당 1 = `ShopInterestPerNow`, 상한 +5. 칩·툴팁도 같은 단위 `FloorGearInterestPer`), 상한 = (10 + `Bonus("InterestMax")`(각인 '알뜰', 옷 25단계, 축복 '행운의 이자' +5)) × 특성 '복리'면 2 — 계산은 `TalentInterestCap` 한 곳. 보유 메소 칩에 다음 이자 `+n`(초록)과 이자 점 10개, 칩 툴팁에 상한 미만이면 "다음 +1까지 n메소" | `ShopInterestPer` 10 · `ShopInterestMax` 10 |
+| 이자 | 클리어 직전 보유 메소 10당 1(층 장비 레전더리 **황금돼지 허리띠** L05를 끼우면 5당 1 = `ShopInterestPerNow`, 상한 +5. 칩·툴팁도 같은 단위 `FloorGearInterestPer`), 상한 = (10 + `Bonus("InterestMax")`(각인 '알뜰', 옷 25단계, 축복 '저축' +5)) × 특성 '복리'면 2 — 계산은 `TalentInterestCap` 한 곳. 보유 메소 칩에 다음 이자 `+n`(초록)과 이자 점 10개, 칩 툴팁에 상한 미만이면 "다음 +1까지 n메소". 축복 **선불**(`NoInterestStages`)을 받으면 받은 다음 스테이지부터 3스테이지 동안 이자 0(칩 상한도 0으로 표시, `BlessNoInterestNow`) | `ShopInterestPer` 10 · `ShopInterestMax` 10 |
 | 상점 경험치 | 클리어마다 +2. 강제 리롤은 클리어 때가 아니라 **다음 스테이지 페이드가 끝난 뒤**(`ShopStageRefresh`, 잠근 칸은 그대로 남고 잠금도 유지) | `ShopStageXp` 2 |
 | 장학금 | 돌파 상점이 열릴 때 + `Bonus("BreakMeso")`(운명 루트 13점 보너스) | — |
 | 처치 메소 | 상점 판에서는 0 | — |
@@ -148,7 +148,7 @@
 |---|---|---|
 | `StartMeso` | 시작 자금, 재물 루트 5점 | — |
 | `StageMeso` | 큰손, 재물 루트 13점 | 망토 25단계, 축복 |
-| `InterestMax` | 알뜰 | 옷 25단계, 축복 '행운의 이자' |
+| `InterestMax` | 알뜰 | 옷 25단계, 축복 '저축' |
 | `MesoPct` | — | 계정 15·50·95, 펫 눈냥냥, 유물 도깨비 망토, 은총 '메소 획득', 망토 5·10·15단계 |
 | `PiggyGrowUp` / `PiggyBigUp` | 저금 습관 / 황금 돼지 | 옷 10단계 / — |
 | `GoldLuck` / `GoldStageUp` | 대박 / 눈썰미 | 장갑 5단계 / 장갑 10단계, 은총 '진열 황금 확률', 유물 응원수건, 펫 마족 메투스 |

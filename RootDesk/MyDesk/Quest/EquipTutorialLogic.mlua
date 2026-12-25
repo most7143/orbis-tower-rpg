@@ -3,16 +3,43 @@ script EquipTutorialLogic extends Logic
 
 	-- 장착 튜토리얼 (2026-12-22): 합성 퀘스트로 만든 장비를 낄 때까지 성장 > 장비 화면에서 누를 곳만 남기고 막는다.
 	-- 시작·끝은 서버 PlayerQuest.TutEquip(장비 번호, 0 = 없음)만 본다. 나갔다 들어와도 이어진다.
-	-- 두 걸음: 보유 칸의 그 장비 → [장착] 버튼. 화면은 ui/EquipTutorialUI (.builder-work/equip_tutorial/build.cjs).
+	-- 두 걸음: 보유 칸의 그 장비 → [장착] 버튼. 화면은 ui/EquipTutorialUI (.builder-work/equip_tutorial/build.cjs 다음 start_tutorial/build.cjs).
+	-- 시작 튜토리얼 (2026-12-25): 같은 가림막으로 첫 퀘스트(시작 구간, _UnlockRules:StarterLocal) 동안 누를 곳만 남긴다.
+	-- 강조 모양 (2026-12-25 사용자 확정 A안): 어두운 판 4장 + 흰 둥근 테두리 + 원본 화살표(위아래로 오감) + 안내원 말풍선.
+	-- 안내원 그림은 퀘스트 대화와 같은 출처(_QuestUILogic:SetNpc)를 쓴다. 문구·안내원·자리는 GuideList 한곳에.
+	-- 덧붙인 화면 조각: .builder-work/start_tutorial/build.cjs, 그림 output/ui/start_tutorial/manifest.json
+	-- 걸음: 받기 전 = 로비 퀘스트 버튼 → (대화·수락 중에는 가림막 끔) → 진행 중 = 플레이 버튼 → 지역 선택 창의 [입장].
 	property string RootPath = "/ui/EquipTutorialUI/Root"
 	property string LobbyMapName = "Lobby"
 	-- 합성 성공 연출을 보여 준 뒤 시작
 	property number StartDelay = 1.4
+	-- 시작 튜토리얼: 이름 창·대화 창이 닫힌 뒤 이만큼 기다렸다 띄운다
+	property number StarterDelay = 0.5
 	property number FadeTime = 0.2
 	-- 이만큼 지나도 끝나지 않으면 이번 접속에서는 풀어 준다 (화면이 갇히지 않게)
 	property number GiveUpTime = 90
 	property number HolePad = 8
 	property number LineWidth = 4
+	-- false 면 옛 모양(노란 줄 + 글자 칸)으로 돌아간다
+	property boolean GuideOn = true
+	-- 걸음=안내원|자리|말풍선 폭|첫 줄|둘째 줄(작게, 없으면 빈칸). 걸음: 1·2 장착 튜토리얼, 11·12·13 시작 튜토리얼.
+	-- 자리: left 대상 왼쪽 / right 오른쪽 / rightBelow 오른쪽 아래 / above 위 / below 아래 (안 들어가면 다음 자리로 넘어간다)
+	property string GuideList = "11=ifp|rightBelow|540|퀘스트를 눌러 이야기를 들어 보세요|;12=ifp|left|520|플레이를 눌러 탑에 들어가 보세요|져도 괜찮아요!;13=ifp|left|460|입장을 누르면 탑에 들어가요|;1=neri|left|400|합성한 장비를 고르세요|;2=neri|left|340|장착을 누르세요|"
+	property string ArrowDownRUID = "f05ce8234c494de0b7b8794f44105d59"
+	property string ArrowUpRUID = "510ed376a8fd4dedb53b2ab79b126816"
+	property number ArrowW = 59
+	property number ArrowH = 65
+	property number ArrowGap = 10
+	-- 화살표가 위아래로 오가는 폭의 절반(px)과 한 번 오가는 시간(초). 크기는 바꾸지 않는다
+	property number ArrowBob = 3.5
+	property number ArrowPeriod = 1.4
+	property number GuideGap = 28
+	property number NpcBoxW = 140
+	property number NpcBoxH = 176
+	-- 말풍선 등장: 아래 GuideRise px 에서 올라오며 나타남 / 사라짐: 위로 GuideOut px 올라가며 흐려짐
+	property number GuideRise = 24
+	property number GuideRiseTime = 0.25
+	property number GuideOut = 16
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -24,9 +51,12 @@ script EquipTutorialLogic extends Logic
 		self._T.gaveUp = 0
 		self._T.step = 0
 		self._T.resort = 0
+		self._T.sTime = 0
+		self._T.sGaveUp = false
+		self._T.sStep = 0
 		local root = self:E("")
 		if isvalid(root) then root:SetEnable(false) end
-		log("[VRF] equip tutorial begin root=" .. tostring(isvalid(root)))
+		log("[VRF] equip tutorial begin root=" .. tostring(isvalid(root)) .. " starter=on")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -60,6 +90,46 @@ script EquipTutorialLogic extends Logic
 			end
 		end
 		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity StarterTarget(integer step)
+		-- 시작 튜토리얼 걸음별 누를 곳: 1 퀘스트 버튼 / 2 플레이 버튼 / 3 지역 선택 창의 입장 버튼.
+		if step == 1 then
+			if isvalid(_QuestUILogic.btnQuest) then return _QuestUILogic.btnQuest.Entity end
+		elseif step == 2 then
+			if isvalid(_LobbyUILogic.btnPlay) then return _LobbyUILogic.btnPlay.Entity end
+		elseif step == 3 then
+			return _RegionSelectLogic:E("enter")
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer StarterStep()
+		-- 시작 튜토리얼의 지금 걸음 (0 = 띄우지 않음). 로비가 아니거나 다른 창(이름·레벨업·퀘스트 대화·팝업)이 떠 있으면 0.
+		if self._T.sGaveUp == true then return 0 end
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) or player.CurrentMap.Name ~= self.LobbyMapName then return 0 end
+		if not _UnlockRules:StarterLocal() then return 0 end
+		if _NicknameUILogic:IsBlocking() then return 0 end
+		local lv = _LevelUpUILogic.root
+		if isvalid(lv) and lv.Enable then return 0 end
+		if _QuestUILogic:IsOpen() or _MainPanelLogic:PopupOpenName("") ~= "" then return 0 end
+		---@type PlayerQuest
+		local pq = player:GetComponent("script.PlayerQuest")
+		if pq == nil then return 0 end
+		local step = 1
+		if _RegionSelectLogic:IsOpen() then
+			-- 입장 요청 뒤(화면 전환 중)에는 띄우지 않는다
+			if pq.QuestState ~= 1 or _RegionSelectLogic._T.entering == true then return 0 end
+			step = 3
+		elseif pq.QuestState == 1 then
+			step = 2
+		end
+		local target = self:StarterTarget(step)
+		if not isvalid(target) or not target.EnabledInHierarchy then return 0 end
+		return step
 	end
 
 	@ExecSpace("ClientOnly")
@@ -113,8 +183,83 @@ script EquipTutorialLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method table GuideSpec(integer step)
+		-- 걸음의 안내 { npc, place, w, l1, l2 }. 표(GuideList)에 없으면 nil.
+		for entry in string.gmatch(self.GuideList, "[^;]+") do
+			local k, v = string.match(entry, "^([^=]+)=(.*)$")
+			if tonumber(k) == step then
+				local p = {}
+				for part in string.gmatch(v .. "|", "([^|]*)|") do table.insert(p, part) end
+				return { npc = p[1] or "", place = p[2] or "left", w = tonumber(p[3]) or 480, l1 = p[4] or "", l2 = p[5] or "" }
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Hit(number ax0, number ay0, number ax1, number ay1, number bx0, number by0, number bx1, number by1)
+		-- 두 사각형이 겹치는지.
+		return ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PlaceGuide(string prefer, number w, number h, table t, table a)
+		-- 말풍선 묶음(w×h)의 왼쪽 아래 자리 { x, y, place }. t = 대상 테두리, a = 피할 곳(대상 + 화살표).
+		-- 바라는 자리부터 차례로 화면 안에 넣어 보고, 대상·화살표·시스템 버튼 자리(x≥740, y≥410)와 안 겹치는 첫 자리를 쓴다.
+		local gap = self.GuideGap
+		local first = nil
+		for _, p in ipairs({ prefer, "left", "right", "above", "below", "rightBelow" }) do
+			local x = (t.x0 + t.x1) / 2 - w / 2
+			local y = t.y0
+			if p == "left" then
+				x = a.x0 - gap - w
+			elseif p == "right" then
+				x = a.x1 + gap
+			elseif p == "rightBelow" then
+				x = t.x1 + gap
+				y = t.y0 - 16 - h
+			elseif p == "above" then
+				y = a.y1 + gap
+			else
+				y = a.y0 - gap - h
+			end
+			x = math.max(-940, math.min(940 - w, x))
+			y = math.max(-520, math.min(520 - h, y))
+			local rec = { x = x, y = y, place = p }
+			if first == nil then first = rec end
+			if not self:Hit(x, y, x + w, y + h, a.x0, a.y0, a.x1, a.y1) and not self:Hit(x, y, x + w, y + h, 740, 410, 960, 540) then return rec end
+		end
+		return first
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetPos(string name, number x, number y, number w, number h)
+		-- 가운데 기준으로 조각 하나 놓기 (w 가 0 이면 크기는 그대로).
+		local e = self:E(name)
+		if not isvalid(e) then return end
+		local tr = e.UITransformComponent
+		if w > 0 then tr.RectSize = Vector2(w, h) end
+		tr.anchoredPosition = Vector2(x, y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowParts(boolean guide, boolean tip)
+		-- 새 모양(테두리·화살표·말풍선)과 옛 모양(노란 줄·글자 칸) 중 쓸 것만 켠다.
+		for _, n in ipairs({ "/Ring", "/Arrow", "/Guide" }) do
+			local e = self:E(n)
+			if isvalid(e) and e.Enable ~= guide then e:SetEnable(guide) end
+		end
+		for _, n in ipairs({ "/LineT", "/LineB", "/LineL", "/LineR" }) do
+			local e = self:E(n)
+			if isvalid(e) and e.Enable == guide then e:SetEnable(not guide) end
+		end
+		local tipE = self:E("/Tip")
+		if isvalid(tipE) and tipE.Enable ~= tip then tipE:SetEnable(tip) end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void PointAt(Entity target, integer step, string text)
-		-- 대상만 뚫린 가림막 + 노란 테두리 + 안내 한 줄.
+		-- 대상만 뚫린 가림막 + 흰 둥근 테두리 + 화살표 + 안내원 말풍선 (GuideOn 이 꺼져 있으면 옛 노란 줄 + 글자 칸).
 		local r = _TooltipLogic:TargetRect(target)
 		if r == nil then return end
 		local p = self.HolePad
@@ -125,23 +270,94 @@ script EquipTutorialLogic extends Logic
 		self:Box("/DimL", -far, y0, x0, y1)
 		self:Box("/DimR", x1, y0, far, y1)
 		local w = self.LineWidth
-		self:Box("/LineT", x0 - w, y1, x1 + w, y1 + w)
-		self:Box("/LineB", x0 - w, y0 - w, x1 + w, y0)
-		self:Box("/LineL", x0 - w, y0, x0, y1)
-		self:Box("/LineR", x1, y0, x1 + w, y1)
-		if self._T.step ~= step then
+		local spec = nil
+		if self.GuideOn then spec = self:GuideSpec(step) end
+		local changed = self._T.step ~= step
+		if changed then
 			self._T.step = step
-			local tip = self:E("/Tip")
-			if isvalid(tip) then
-				local tr = tip.UITransformComponent
-				local half = tr.RectSize.x / 2
-				local x = math.max(-940 + half, math.min(940 - half, (x0 + x1) / 2))
-				tr.anchoredPosition = Vector2(x, y1 + w + 12 + tr.RectSize.y / 2)
-				tip:GetChildByName("Text").TextGUIRendererComponent.Text = text
-				_MainPanelLogic:UiRiseIn(tip, 0, 24, 0.25)
-			end
-			log("[VRF] equip tutorial step=" .. tostring(step) .. " rect=" .. tostring(math.floor(x0)) .. "," .. tostring(math.floor(y0)) .. "," .. tostring(math.floor(x1)) .. "," .. tostring(math.floor(y1)))
+			self:ShowParts(spec ~= nil, spec == nil and text ~= "")
+			self._T.gStart = _UtilLogic.ElapsedSeconds
+			self._T.arrowUp = nil
 		end
+		if spec == nil then
+			-- 옛 모양
+			self:Box("/LineT", x0 - w, y1, x1 + w, y1 + w)
+			self:Box("/LineB", x0 - w, y0 - w, x1 + w, y0)
+			self:Box("/LineL", x0 - w, y0, x0, y1)
+			self:Box("/LineR", x1, y0, x1 + w, y1)
+			if changed then
+				local tip = self:E("/Tip")
+				if isvalid(tip) and text ~= "" then
+					local tr = tip.UITransformComponent
+					local half = tr.RectSize.x / 2
+					local x = math.max(-940 + half, math.min(940 - half, (x0 + x1) / 2))
+					tr.anchoredPosition = Vector2(x, y1 + w + 12 + tr.RectSize.y / 2)
+					tip:GetChildByName("Text").TextGUIRendererComponent.Text = text
+					_MainPanelLogic:UiRiseIn(tip, 0, 24, 0.25)
+				end
+				log("[VRF] equip tutorial step=" .. tostring(step) .. " rect=" .. tostring(math.floor(x0)) .. "," .. tostring(math.floor(y0)) .. "," .. tostring(math.floor(x1)) .. "," .. tostring(math.floor(y1)))
+			end
+			return
+		end
+		-- 흰 둥근 테두리: 뚫린 곳 바로 바깥
+		local t = { x0 = x0 - w, y0 = y0 - w, x1 = x1 + w, y1 = y1 + w }
+		self:Box("/Ring", t.x0, t.y0, t.x1, t.y1)
+		-- 화살표: 대상 위에서 아래를 가리킨다. 위에 자리가 없으면(화면 위쪽 버튼) 아래에서 위를 가리킨다
+		local ah = self.ArrowH
+		local amp = self.ArrowBob
+		local up = t.y1 + self.ArrowGap + ah + amp * 2 > 530
+		local ax = math.max(-930, math.min(930, (x0 + x1) / 2))
+		local ay = t.y1 + self.ArrowGap + amp + ah / 2
+		if up then ay = t.y0 - self.ArrowGap - amp - ah / 2 end
+		local bob = math.sin(_UtilLogic.ElapsedSeconds * 6.2832 / math.max(0.2, self.ArrowPeriod)) * amp
+		self:SetPos("/Arrow", ax, ay + bob, self.ArrowW, ah)
+		if self._T.arrowUp ~= up then
+			self._T.arrowUp = up
+			_IconLogic:Set(self:E("/Arrow"), up and self.ArrowUpRUID or self.ArrowDownRUID)
+		end
+		-- 안내원 말풍선: 말풍선 판 + 꼬리 + 그 아래 안내원을 한 묶음으로 놓는다
+		local a = { x0 = math.min(t.x0, ax - self.ArrowW / 2), x1 = math.max(t.x1, ax + self.ArrowW / 2), y0 = math.min(t.y0, ay - ah / 2 - amp), y1 = math.max(t.y1, ay + ah / 2 + amp) }
+		local bh = 76
+		if spec.l2 ~= "" then bh = 108 end
+		local tailH = 17
+		local gw = spec.w
+		local gh = bh + tailH + self.NpcBoxH
+		local place = self:PlaceGuide(spec.place, gw, gh, t, a)
+		-- 안내원은 대상 쪽에 선다
+		local npcX = -gw / 2 + 90
+		if place.place == "left" then npcX = gw / 2 - 90 end
+		local guide = self:E("/Guide")
+		if not isvalid(guide) then return end
+		if changed then
+			local bubbleY = gh / 2 - bh / 2
+			self:SetPos("/Guide/Bubble", 0, bubbleY, gw, bh)
+			self:SetPos("/Guide/Tail", npcX, gh / 2 - bh + 3 - 10, 0, 0)
+			local l1y = bubbleY
+			if spec.l2 ~= "" then l1y = bubbleY + 15 end
+			self:SetPos("/Guide/Line1", 0, l1y, gw - 56, 36)
+			self:SetPos("/Guide/Line2", 0, bubbleY - 22, gw - 56, 28)
+			self:E("/Guide/Line1").TextGUIRendererComponent.Text = spec.l1
+			local line2 = self:E("/Guide/Line2")
+			line2.TextGUIRendererComponent.Text = spec.l2
+			line2:SetEnable(spec.l2 ~= "")
+			local npc = self:E("/Guide/Npc")
+			local spr = npc.SpriteGUIRendererComponent
+			_QuestUILogic:SetNpc(spr, spec.npc, self.NpcBoxW, self.NpcBoxH)
+			spr.Color = Color(1, 1, 1, 1)
+			-- 원본 NPC 는 왼쪽을 본다 → 대상이 오른쪽이면 뒤집는다
+			spr.FlipX = place.place == "left"
+			npc.UITransformComponent.anchoredPosition = Vector2(npcX, -gh / 2)
+			log("[VRF] tutorial guide step=" .. tostring(step) .. " npc=" .. spec.npc .. " place=" .. place.place .. " guide=" .. tostring(math.floor(place.x)) .. "," .. tostring(math.floor(place.y)) .. "," .. tostring(gw) .. "x" .. tostring(gh) .. " arrow=" .. (up and "up" or "down") .. "@" .. tostring(math.floor(ax)) .. "," .. tostring(math.floor(ay)) .. " rect=" .. tostring(math.floor(x0)) .. "," .. tostring(math.floor(y0)) .. "," .. tostring(math.floor(x1)) .. "," .. tostring(math.floor(y1)))
+		end
+		-- 등장: 아래에서 올라오며 나타남 (크기 변화 없음)
+		local k = math.min(1, (_UtilLogic.ElapsedSeconds - (self._T.gStart or 0)) / math.max(0.05, self.GuideRiseTime))
+		k = 1 - (1 - k) * (1 - k)
+		local gx = place.x + gw / 2
+		local gy = place.y + gh / 2
+		self._T.gX = gx
+		self._T.gY = gy
+		self:SetPos("/Guide", gx, gy - self.GuideRise * (1 - k), gw, gh)
+		guide.CanvasGroupComponent.GroupAlpha = k
 	end
 
 	@ExecSpace("ClientOnly")
@@ -150,23 +366,62 @@ script EquipTutorialLogic extends Logic
 		local root = self:E("")
 		if not isvalid(root) then return end
 		local t = self:Target()
-		if t == nil then
+		-- 시작 튜토리얼 걸음 (장착 튜토리얼 대상이 없을 때만)
+		local s = 0
+		if t == nil then s = self:StarterStep() end
+		if t == nil and s == 0 then
+			if self._T.on then
+				-- 사라지는 동안 아래 화면 입력을 막지 않는다
+				root.CanvasGroupComponent.BlocksRaycasts = false
+				if self._T.sStep ~= 0 then log("[VRF] start tutorial hide step=" .. tostring(self._T.sStep)) end
+			end
 			self._T.on = false
 			self._T.wait = 0
 			self._T.time = 0
+			self._T.sStep = 0
 		elseif not self._T.on then
 			local lv = _LevelUpUILogic.root
 			if _NicknameUILogic:IsBlocking() or (isvalid(lv) and lv.Enable) then self._T.wait = 0 end
 			self._T.wait = self._T.wait + delta
-			if self._T.wait >= self.StartDelay then
-				self:ShowGear(t)
+			local need = self.StartDelay
+			if t == nil then need = self.StarterDelay end
+			if self._T.wait >= need then
+				if t ~= nil then self:ShowGear(t) end
 				self._T.on = true
 				self._T.step = 0
 				root:SetEnable(true)
+				root.CanvasGroupComponent.BlocksRaycasts = true
 				self._T.resort = 0.35
 				self:ToFront()
-				log("[VRF] equip tutorial start id=" .. tostring(t.id) .. " part=" .. t.part .. " no=" .. tostring(t.no))
+				if t ~= nil then
+					log("[VRF] equip tutorial start id=" .. tostring(t.id) .. " part=" .. t.part .. " no=" .. tostring(t.no))
+				else
+					-- 켜는 프레임에 바로 자리를 잡는다 (앞 걸음의 구멍이 한 프레임 남지 않게)
+					self._T.sStep = s
+					self:PointAt(self:StarterTarget(s), 10 + s, "")
+					log("[VRF] start tutorial show step=" .. tostring(s))
+				end
 			end
+		elseif t == nil then
+			-- 시작 튜토리얼: 걸음의 버튼만 뚫어 둔다 (창 열림 연출로 버튼이 움직이면 따라간다)
+			self._T.sTime = self._T.sTime + delta
+			if self._T.resort > 0 then
+				self._T.resort = self._T.resort - delta
+				if self._T.resort <= 0 then self:ToFront() end
+			end
+			if self._T.sTime > self.GiveUpTime then
+				self._T.sGaveUp = true
+				log_warning("[VRF] start tutorial give up step=" .. tostring(s))
+				return
+			end
+			if self._T.sStep ~= s then
+				-- 걸음이 바뀌면(지역 선택 창이 막 켜짐 등) 가림막을 다시 맨 앞으로
+				self._T.sStep = s
+				self._T.resort = 0.35
+				self:ToFront()
+				log("[VRF] start tutorial step=" .. tostring(s))
+			end
+			self:PointAt(self:StarterTarget(s), 10 + s, "")
 		else
 			self._T.time = self._T.time + delta
 			-- 막 켜진 아래 화면(전투력 판 등)이 가림막 위에 그려지는 엔진 현상 → 잠시 뒤 한 번 더 맨 앞으로
@@ -192,8 +447,15 @@ script EquipTutorialLogic extends Logic
 			local d = delta / math.max(0.01, self.FadeTime)
 			if want == 1 then self._T.alpha = math.min(1, self._T.alpha + d) else self._T.alpha = math.max(0, self._T.alpha - d) end
 			root.CanvasGroupComponent.GroupAlpha = self._T.alpha
+			-- 사라짐: 말풍선은 위로 살짝 올라가며 흐려진다
+			if want == 0 and self._T.gX ~= nil then
+				local guide = self:E("/Guide")
+				if isvalid(guide) and guide.Enable then guide.UITransformComponent.anchoredPosition = Vector2(self._T.gX, self._T.gY + self.GuideOut * (1 - self._T.alpha)) end
+			end
 			if self._T.alpha <= 0 then
 				root:SetEnable(false)
+				-- 다음에 켤 때 같은 걸음이어도 말풍선이 다시 올라오게
+				self._T.step = 0
 				log("[VRF] equip tutorial closed")
 			end
 		end

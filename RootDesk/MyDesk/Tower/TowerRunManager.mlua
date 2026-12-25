@@ -321,7 +321,10 @@ script TowerRunManager extends Component
 	property string ShopXpTable = "2|6|10|20|36|56"
 	-- 판 다양화(2026-12-04): 붉은 길 = 위험한 갈림길. 층의 기운(판마다 규칙 1개)은 2026-12-12 사용자 요청으로 제거
 	property string BlessTableName = "BlessTable"
-	property string BlessStages = "1,11"
+	-- 축복 3택 시점(2026-12-25 사용자 확정 A안): BlessAfterStages(5·15·25 정예) 스테이지를 클리어한 직후 한 번씩 = 한 판 3번. RunConfig 같은 이름 줄("5|15|25")과 같게.
+	-- BlessStages = 스테이지 시작 전(첫 몬스터 전)에 주는 옛 방식 목록. 지금은 비워 둔다.
+	property string BlessStages = ""
+	property string BlessAfterStages = "5|15|25"
 	@Sync
 	property boolean TrialStage = false
 	property string TrialAfter = "7,13"
@@ -409,7 +412,9 @@ script TowerRunManager extends Component
 	@Sync
 	property number BlessPowerNow = 0
 	-- 축복 강화 배율 뒤 반올림해 정수로 쓰는 효과 키(메소·상한·횟수). 카드 표시(TarotLogic)도 같은 목록을 읽는다 (2026-12-15 다듬기 2차)
-	property string BlessIntKeys = ",StageMeso,InterestMax,RerollCut,"
+	property string BlessIntKeys = ",StageMeso,InterestMax,RerollCut,InstantMeso,NoInterestStages,OpenAtkSec,"
+	-- 축복 강화 배율을 받지 않는 효과 키: 가격 감소·지속 초·스테이지 수·대가(받는 피해 증가, 동전 뒷면). 카드 표시(TarotLogic)도 같은 목록을 읽는다 (2026-12-25 축복 20종)
+	property string BlessNoPowerKeys = ",RerollCut,OpenAtkSec,NoInterestStages,DmgTaken,CoinAtkDown,"
 	-- 판 시작 핵심 특성 배너 "번호;아이콘|이름;..." (빈 문자열 = 없음, 다듬기 P2)
 	@Sync
 	property string TalentCoreBanner = ""
@@ -587,8 +592,8 @@ script TowerRunManager extends Component
 	property number PortalCrowdLastX = 3.35
 	property number PortalCrowdLeft = 1.0
 	-- 특성 빌드(2026-12-15, Docs/Plans/20261215-Talent-Build.md): RunConfig 같은 이름 줄과 기본값을 같게
-	-- 축복 한 번 더(BlessExtraStage): 이 스테이지에도 확률로 축복 3택
-	property integer BlessExtraStageNo = 21
+	-- 축복 한 번 더(BlessExtraStage): 이 스테이지(20 정예)를 클리어한 직후에도 확률로 축복 3택 (2026-12-25: 21 시작 전 → 20 클리어 뒤)
+	property integer BlessExtraStageNo = 20
 	-- 개업 할인(OpenSale): 처음 사는 카드 가격 감소량 (클라이언트 가격 표시도 씀)
 	@Sync
 	property integer OpenSaleCut = 1
@@ -1343,6 +1348,7 @@ script TowerRunManager extends Component
 			self:ReviveCompanion(pct)
 			log("[VRF] party resurrect members")
 		end
+		self:BlessLastCheck()
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1737,6 +1743,7 @@ script TowerRunManager extends Component
 			self:ReviveCompanion(self.ReviveHpPct)
 			log("[VRF] party revive members")
 		end
+		self:BlessLastCheck()
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1817,9 +1824,17 @@ script TowerRunManager extends Component
 			self:SetMateHp(i, math.max(1, math.floor(self:MateMax(i) * resPct / 100)))
 			return
 		end
+		-- 축복 '부활'(ReviveOnce): 판마다 한 번, 쓰러지는 대신 그 자리에서 체력 v%로 (전멸 판정보다 먼저)
+		local blessRev = self:BlessReviveTry("member" .. tostring(i + 1))
+		if blessRev > 0 then
+			self:SetMateHp(i, math.max(1, math.floor(self:MateMax(i) * blessRev / 100 + 0.5)))
+			_EffectService:PlayEffectAttached(self.UndyingFxRUID, comp, Vector3(0, 0.25, 0), 0, Vector3(0.9, 0.9, 1), false)
+			return
+		end
 		self:SetMateDown(i, true)
 		if tp ~= nil then tp:SetDownPose(true) end
 		log("[VRF] party member " .. tostring(i + 1) .. " down")
+		self:BlessLastCheck()
 		if self.PlayerDown and not self:AnyMateUp() then
 			-- 펫 P-C: 쁘띠 데스 — 판마다 1회 전멸 대신 부활
 			if self:TryPetRevive() then
@@ -3447,6 +3462,7 @@ script TowerRunManager extends Component
 			local v = ds:GetCell(r, "Value") or ""
 			local num = tonumber(v)
 			if k == "BlessExtraStageNo" and num ~= nil then self.BlessExtraStageNo = math.floor(num)
+			elseif k == "BlessAfterStages" and v ~= "" then self.BlessAfterStages = v
 			elseif k == "OpenSaleCut" and num ~= nil then self.OpenSaleCut = math.max(0, math.floor(num))
 			elseif k == "CompoundCapMul" and num ~= nil then self.CompoundCapMul = math.max(1, num)
 			elseif k == "CompoundMesoCut" and num ~= nil then self.CompoundMesoCut = math.max(0, math.floor(num))
@@ -3777,7 +3793,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean TalentExtraBless()
-		-- 축복 한 번 더: BlessExtraStageNo 스테이지에서 판마다 한 번 굴려 당첨이면 true.
+		-- 축복 한 번 더: BlessExtraStageNo 스테이지(20 정예)를 클리어한 직후 판마다 한 번 굴려 당첨이면 true (MaybeOfferBlessAfter 가 부른다).
 		if self.Stage ~= self.BlessExtraStageNo or self._T.blessExtraRolled then return false end
 		local p = self:Bonus("BlessExtraStage")
 		if p <= 0 then return false end
@@ -3815,8 +3831,8 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number TalentBlessMul(string effKey)
-		-- 축복 강화: 축복 수치 배율 (RerollCut 같은 정수 가격 감소는 제외).
-		if effKey == "RerollCut" then return 1 end
+		-- 축복 강화: 축복 수치 배율 (BlessNoPowerKeys = 가격 감소·지속 초·스테이지 수·대가는 제외).
+		if string.find(self.BlessNoPowerKeys, "," .. effKey .. ",", 1, true) ~= nil then return 1 end
 		return 1 + self:Bonus("BlessPower") / 100
 	end
 
@@ -5812,6 +5828,7 @@ script TowerRunManager extends Component
 		-- 축복 3택: 이번 판 고른 축복 초기화, 리롤 비용 원래대로
 		if self._T.baseRerollCost ~= nil then self.ShopRerollCost = self._T.baseRerollCost end
 		self._T.bless = { eff = {}, taken = {}, offered = {} }
+		self._T.blessAfterClear = nil
 		self:TalentRunReset()
 		-- 직업 선택 카드를 보여주고, 고르면(RequestPickJob) 스킬 카드 → 전투 시작
 		self:RollJobChoices()
@@ -6165,18 +6182,47 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean MaybeOfferBless()
-		-- 축복 3택: BlessStages(1·11) 스테이지의 첫 몬스터 전에 한 번 카드 3장을 보여 준다. 보여 줬으면 true.
+		-- 옛 방식(스테이지 시작 전 축복): BlessStages 스테이지의 첫 몬스터 전에 한 번 카드 3장. 2026-12-25부터 목록이 비어 있어 아무것도 하지 않는다(시점은 MaybeOfferBlessAfter).
 		if self.RunMode == "boss" or self.RunMode == "abyss" or (self._T.waveLeft or 0) > 0 then return false end
 		if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
 		local hit = false
-		for x in string.gmatch(self.BlessStages or "", "[^,]+") do
+		for x in string.gmatch(self.BlessStages or "", "[^,|]+") do
 			if tonumber(x) == self.Stage then hit = true end
 		end
-		-- 특성 '축복 한 번 더'(BlessExtraStage): 21스테이지에도 확률로
-		if not hit and not self._T.bless.offered[self.Stage] and self:TalentExtraBless() then hit = true end
 		if not hit or self._T.bless.offered[self.Stage] then return false end
 		self._T.bless.offered[self.Stage] = true
 		return self:OfferBless()
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean BlessAfterHere()
+		-- 지금 스테이지가 클리어 뒤 축복을 주는 스테이지(BlessAfterStages)인지.
+		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		for x in string.gmatch(self.BlessAfterStages or "", "[^,|]+") do
+			if tonumber(x) == self.Stage then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean MaybeOfferBlessAfter()
+		-- 축복 3택(2026-12-25 A안): BlessAfterStages(5·15·25 정예) 스테이지를 클리어한 직후(클리어 메소·이자 정산 뒤, 상점 정비 전) 한 번 카드 3장. 보여 줬으면 true.
+		-- 특성 '축복 한 번 더'(BlessExtraStage)는 BlessExtraStageNo(20 정예) 클리어 뒤 확률로. 보스전·심연은 축복 없음.
+		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
+		local key = "after" .. tostring(self.Stage)
+		if self._T.bless.offered[key] then return false end
+		local hit = false
+		for x in string.gmatch(self.BlessAfterStages or "", "[^,|]+") do
+			if tonumber(x) == self.Stage then hit = true end
+		end
+		if not hit and self:TalentExtraBless() then hit = true end
+		if not hit then return false end
+		self._T.bless.offered[key] = true
+		if not self:OfferBless() then return false end
+		self._T.blessAfterClear = true
+		log("[VRF] bless after clear stage=" .. tostring(self.Stage) .. " kind=" .. tostring(self.StageKind))
+		return true
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6278,11 +6324,25 @@ script TowerRunManager extends Component
 				if e == "RerollCut" then
 					if self._T.baseRerollCost == nil then self._T.baseRerollCost = self.ShopRerollCost end
 					self.ShopRerollCost = math.max(0, self.ShopRerollCost - math.floor(v))
+				elseif e == "InstantMeso" then
+					-- 선불: 받는 즉시 메소 지급
+					local gain = math.floor(v)
+					self.Meso = self.Meso + gain
+					self.RunMeso = self.RunMeso + gain
+					self.MesoProcSeq = self.MesoProcSeq + 1
+					log("[VRF] bless prepaid meso+" .. tostring(gain) .. " meso=" .. tostring(self.Meso))
+				elseif e == "NoInterestStages" then
+					-- 선불: 받은 다음 스테이지부터 v 스테이지 동안 클리어 이자 없음
+					b.noInterestLeft = (b.noInterestLeft or 0) + math.floor(v)
+					b.noInterestFrom = self.Stage + 1
+					log("[VRF] bless prepaid no interest left=" .. tostring(b.noInterestLeft) .. " from stage=" .. tostring(b.noInterestFrom))
 				else
 					b.eff[e] = (b.eff[e] or 0) + v
 				end
 			end
 		end
+		-- 스테이지마다 변하는 축복(선제공격·연승·동전 던지기·뒷심) 상태 칸: 다음 스테이지 시작(BlessStageStart)부터 돈다
+		self:BlessDynEnsure()
 		-- 특성 '금빛 축복'(BlessGold) / '축복의 손'(BlessDouble: 남은 카드로 한 장 더)
 		self:TalentBlessGold()
 		if self:TalentBlessAgain(slot, t:GetCell(row, "Name") or id) then
@@ -6300,13 +6360,266 @@ script TowerRunManager extends Component
 		self.RunShopSeq = self.RunShopSeq + 1
 		if self:ShopOn() then self:ShopUpdateInterestCap() end
 		log("[VRF] bless pick " .. id .. " atk=" .. tostring(self:Bonus("AtkPct")) .. " crit=" .. tostring(self:Bonus("Crit")) .. " hpPct=" .. tostring(self:Bonus("HpPct")) .. " reroll=" .. tostring(self.ShopRerollCost))
-		-- 물음표(상인·우물)에서 온 축복이면 길 고르기로, 아니면 전투 시작
+		-- 물음표(상인·우물)에서 온 축복이면 길 고르기로, 정예 클리어 뒤 축복이면 기존 클리어 후 흐름(카드 → 상점 정비 → 갈림길)으로, 아니면 전투 시작
 		if self._T.blessFromMystery then
 			self._T.blessFromMystery = nil
+			self._T.blessAfterClear = nil
 			self:OfferRoute()
 			return
 		end
+		if self._T.blessAfterClear then
+			self._T.blessAfterClear = nil
+			log("[VRF] bless after clear done -> continue stage=" .. tostring(self.Stage))
+			self:ContinueAfterReward()
+			return
+		end
 		self:SpawnMonster()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessDynEnsure()
+		-- 스테이지마다 변하는 축복(선제공격 OpenAtk·연승 KillAtk·동전 던지기 CoinAtkUp·뒷심 LastStandAtk/Guard)을 하나라도 가졌으면 상태 칸(bless.dyn)을 만든다.
+		local b = self._T.bless
+		if b == nil or b.dyn ~= nil then return end
+		local e = b.eff
+		if (e.OpenAtk or 0) > 0 or (e.KillAtk or 0) > 0 or (e.CoinAtkUp or 0) > 0 or (e.CoinAtkDown or 0) > 0 or (e.LastStandAtk or 0) > 0 or (e.LastStandGuard or 0) > 0 then
+			b.dyn = { openLeft = 0, kill = 0, coin = 0, lastOn = false, stageKey = "" }
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessAtkRefresh()
+		-- 축복으로 공격력 %가 바뀐 직후: 메인 표시 값(PlayerAtk·PlayerAtkMin)을 다시 맞춘다. 실제 피해는 ActorAtk 가 매번 계산한다.
+		if not isvalid(self._T.player) then return end
+		self.PlayerAtk = self:ActorAtk(self._T.player)
+		self.PlayerAtkMin = math.max(1, math.floor(self.PlayerAtk * (0.2 + 0.8 * self.Mastery / 100) + 0.5))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessStageStart()
+		-- 스테이지 시작(첫 웨이브 BeginWave): 연승 초기화, 선제공격 시간 채움, 동전 던지기 굴림. 스테이지마다 한 번.
+		local b = self._T.bless
+		if b == nil then return end
+		self:BlessDynEnsure()
+		local d = b.dyn
+		if d == nil then return end
+		local key = tostring(self.Floor) .. "-" .. tostring(self.Stage) .. "-" .. tostring(self._T.stageLoadNo or 0)
+		if d.stageKey == key then return end
+		d.stageKey = key
+		local e = b.eff
+		if (d.kill or 0) > 0 then log("[VRF] bless streak reset from=" .. tostring(d.kill)) end
+		d.kill = 0
+		d.killLogN = 0
+		d.openLeft = 0
+		if (e.OpenAtk or 0) > 0 then
+			d.openLeft = math.max(0, e.OpenAtkSec or 0)
+			log("[VRF] bless first strike start atk+" .. tostring(e.OpenAtk) .. " sec=" .. tostring(d.openLeft) .. " stage=" .. tostring(self.Stage))
+		end
+		d.coin = 0
+		if (e.CoinAtkUp or 0) > 0 or (e.CoinAtkDown or 0) > 0 then
+			local up = _UtilLogic:RandomDouble() < 0.5
+			if up then d.coin = e.CoinAtkUp or 0 else d.coin = -(e.CoinAtkDown or 0) end
+			local txt = self:ShopNumText(math.abs(d.coin))
+			if up then self:SetEnhanceMsg("동전 앞면! 공격력 +" .. txt .. "%") else self:SetEnhanceMsg("동전 뒷면… 공격력 -" .. txt .. "%") end
+			log("[VRF] bless coin flip stage=" .. tostring(self.Stage) .. " up=" .. tostring(up) .. " atk=" .. tostring(d.coin))
+		end
+		self:BlessAtkRefresh()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessTick(number delta)
+		-- 전투 중(FIGHT) 매 프레임: 선제공격 남은 시간을 줄이고 끝나면 공격력 표시를 되돌린다.
+		local b = self._T.bless
+		if b == nil or b.dyn == nil then return end
+		local d = b.dyn
+		if (d.openLeft or 0) <= 0 then return end
+		d.openLeft = d.openLeft - delta
+		if d.openLeft <= 0 then
+			d.openLeft = 0
+			log("[VRF] bless first strike end stage=" .. tostring(self.Stage))
+			self:BlessAtkRefresh()
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessOnKill()
+		-- 몬스터 처치마다: 연승(KillAtk) 공격력 +v%, 최대 KillAtkMax%. 스테이지가 바뀌면 BlessStageStart 가 0으로.
+		local b = self._T.bless
+		if b == nil or b.dyn == nil then return end
+		local per = b.eff.KillAtk or 0
+		if per <= 0 then return end
+		local d = b.dyn
+		local cap = b.eff.KillAtkMax or 0
+		local nv = math.min(cap, (d.kill or 0) + per)
+		if nv == d.kill then return end
+		d.kill = nv
+		d.killLogN = (d.killLogN or 0) + 1
+		if d.killLogN <= 5 or nv >= cap then log("[VRF] bless streak atk+" .. tostring(nv) .. " max=" .. tostring(cap) .. " stage=" .. tostring(self.Stage)) end
+		self:BlessAtkRefresh()
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean BlessLastOne(Entity actor)
+		-- 뒷심 판정: 파티(2명 이상)에서 서 있는 캐릭터가 actor 한 명뿐인지.
+		if not isvalid(actor) then return false end
+		local actors = self:Actors()
+		if #actors < 2 then return false end
+		local alive = 0
+		local last = nil
+		for _, a in ipairs(actors) do
+			if not self:IsDown(a) then
+				alive = alive + 1
+				last = a
+			end
+		end
+		return alive == 1 and last == actor
+	end
+
+	@ExecSpace("ServerOnly")
+	method void BlessLastCheck()
+		-- 파티원이 쓰러지거나 일어난 직후: 뒷심(LastStandAtk·LastStandGuard) 켜짐·꺼짐을 기록하고 공격력 표시를 맞춘다.
+		local b = self._T.bless
+		if b == nil or b.dyn == nil then return end
+		if (b.eff.LastStandAtk or 0) <= 0 and (b.eff.LastStandGuard or 0) <= 0 then return end
+		local on = false
+		local who = ""
+		for _, a in ipairs(self:Actors()) do
+			if self:BlessLastOne(a) then
+				on = true
+				who = a.Name
+			end
+		end
+		local d = b.dyn
+		if on == (d.lastOn == true) then return end
+		d.lastOn = on
+		if on then
+			self:SetEnhanceMsg("뒷심!")
+			log("[VRF] bless last stand on who=" .. who .. " atk+" .. tostring(b.eff.LastStandAtk or 0) .. " reduce=" .. tostring(b.eff.LastStandGuard or 0))
+		else
+			log("[VRF] bless last stand off")
+		end
+		self:BlessAtkRefresh()
+	end
+
+	@ExecSpace("ServerOnly")
+	method number BlessDynAtk(Entity actor)
+		-- 스테이지마다 변하는 축복 공격력 %(AtkPct 와 같은 계층, ActorAtk 가 더한다): 동전 던지기 + 연승 + 선제공격(남은 시간 동안) + 뒷심(혼자 남은 캐릭터만).
+		local b = self._T.bless
+		if b == nil or b.dyn == nil then return 0 end
+		local d = b.dyn
+		local v = (d.coin or 0) + (d.kill or 0)
+		if (d.openLeft or 0) > 0 then v = v + (b.eff.OpenAtk or 0) end
+		local ls = b.eff.LastStandAtk or 0
+		if ls > 0 and self:BlessLastOne(actor) then v = v + ls end
+		return v
+	end
+
+	@ExecSpace("ServerOnly")
+	method number BlessLastGuard(Entity victim)
+		-- 뒷심: 혼자 남은 캐릭터가 맞을 때 받는 피해 감소 %p (DmgReduce 와 같은 합).
+		local b = self._T.bless
+		if b == nil then return 0 end
+		local v = b.eff.LastStandGuard or 0
+		if v <= 0 or not self:BlessLastOne(victim) then return 0 end
+		return v
+	end
+
+	@ExecSpace("ServerOnly")
+	method number BlessReviveTry(string who)
+		-- 부활(ReviveOnce): 판마다 한 번, 쓰러지는 순간 그 자리에서 되살아날 체력 %를 돌려준다(이미 썼거나 없으면 0). 전멸 판정보다 먼저 부른다.
+		local b = self._T.bless
+		if b == nil then return 0 end
+		local pct = b.eff.ReviveOnce or 0
+		if pct <= 0 or b.reviveUsed then return 0 end
+		b.reviveUsed = true
+		self:SetEnhanceMsg("부활!")
+		log("[VRF] bless revive who=" .. who .. " hpPct=" .. tostring(pct))
+		return pct
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean BlessNoInterestNow()
+		-- 선불: 지금 스테이지의 클리어 이자가 막혀 있는지 (받은 다음 스테이지부터 남은 수만큼).
+		local b = self._T.bless
+		return b ~= nil and (b.noInterestLeft or 0) > 0 and self.Stage >= (b.noInterestFrom or 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugGiveBless(string id)
+		-- 테스트(Maker 전용): 축복 id 를 지금 바로 준다(카드 선택 없이, 이미 가진 축복도 다시 더함). 전투 중(FIGHT)·상점 정비 중에 부른다. 다음 틱 타이머 안에서 실행.
+		-- 스테이지마다 도는 축복(선제공격·연승·동전 던지기)은 그 자리에서 BlessStageStart 를 한 번 돌려 바로 확인할 수 있게 한다.
+		_TimerService:SetTimerOnce(function()
+			if not Environment:IsMakerPlay() then return end
+			if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
+			local prevState = self.RunState
+			if prevState == "BLESS" or prevState == "CHOICE" or prevState == "BREAK" or prevState == "TREASURE" then
+				log_warning("[VRF] debug give bless skipped: card open state=" .. prevState)
+				return
+			end
+			local b = self._T.bless
+			local t = _DataService:GetTable(self.BlessTableName)
+			local row = 0
+			if t ~= nil then
+				for r = 1, t:GetRowCount() do
+					if t:GetCell(r, "Id") == id then row = r end
+				end
+			end
+			if row == 0 then
+				log_warning("[VRF] debug give bless unknown id=" .. id)
+				return
+			end
+			b.taken[id] = true
+			for _, k in ipairs({ "1", "2" }) do
+				local e = t:GetCell(row, "Eff" .. k) or ""
+				local v = tonumber(t:GetCell(row, "Val" .. k)) or 0
+				if e ~= "" then v = v * self:TalentBlessMul(e) end
+				if e ~= "" and string.find(self.BlessIntKeys, "," .. e .. ",", 1, true) ~= nil then v = math.floor(v + 0.5) end
+				if e ~= "" and v ~= 0 then
+					if e == "RerollCut" then
+						if self._T.baseRerollCost == nil then self._T.baseRerollCost = self.ShopRerollCost end
+						self.ShopRerollCost = math.max(0, self.ShopRerollCost - math.floor(v))
+					elseif e == "InstantMeso" then
+						self.Meso = self.Meso + math.floor(v)
+						self.RunMeso = self.RunMeso + math.floor(v)
+						self.MesoProcSeq = self.MesoProcSeq + 1
+						log("[VRF] bless prepaid meso+" .. tostring(math.floor(v)) .. " meso=" .. tostring(self.Meso))
+					elseif e == "NoInterestStages" then
+						b.noInterestLeft = (b.noInterestLeft or 0) + math.floor(v)
+						b.noInterestFrom = self.Stage + 1
+						log("[VRF] bless prepaid no interest left=" .. tostring(b.noInterestLeft) .. " from stage=" .. tostring(b.noInterestFrom))
+					else
+						b.eff[e] = (b.eff[e] or 0) + v
+					end
+				end
+			end
+			self:BlessDynEnsure()
+			if b.dyn ~= nil then b.dyn.stageKey = "" end
+			self:RecalcStats()
+			self:BlessStageStart()
+			self:BlessLastCheck()
+			self.RunShopSeq = self.RunShopSeq + 1
+			if self:ShopOn() then self:ShopUpdateInterestCap() end
+			local parts = {}
+			for k2, v2 in pairs(b.eff) do table.insert(parts, tostring(k2) .. "=" .. tostring(v2)) end
+			log("[VRF] debug give bless " .. id .. " state=" .. prevState .. " eff " .. table.concat(parts, ",") .. " atk=" .. tostring(self.PlayerAtk))
+		end, 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugOfferBless()
+		-- 테스트(Maker 전용): 정예 클리어 뒤와 같은 축복 3택을 지금 띄운다(상점 정비 SHOPREST 중에 부르면 고른 뒤 정비가 다시 시작된다). 다음 틱 타이머 안에서 실행.
+		_TimerService:SetTimerOnce(function()
+			if not Environment:IsMakerPlay() then return end
+			if self.RunState ~= "SHOPREST" then
+				log_warning("[VRF] debug offer bless skipped state=" .. self.RunState .. " (상점 정비 중에만)")
+				return
+			end
+			if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
+			if self:OfferBless() then
+				self._T.blessAfterClear = true
+				log("[VRF] debug offer bless stage=" .. tostring(self.Stage))
+			end
+		end, 0)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6896,6 +7209,8 @@ script TowerRunManager extends Component
 		end
 		self._T.groups = groups
 		if (self._T.waveNo or 1) <= 1 then self._T.stageAt = _UtilLogic.ElapsedSeconds end
+		-- 축복 20종: 스테이지마다 변하는 축복(선제공격·연승·동전 던지기) 시작·초기화 (같은 스테이지의 다음 웨이브에서는 다시 하지 않음)
+		self:BlessStageStart()
 		self._T.groupIdx = 1
 		self._T.released = groups[1] or size
 		self._T.nextGroupAt = _UtilLogic.ElapsedSeconds + self.WaveGroupInterval
@@ -7347,7 +7662,8 @@ script TowerRunManager extends Component
 			if minfo ~= nil and minfo.atkType == "M" then def = def * cmc.magicDef end
 			local reduce = def / (def + self.DefConstant)
 			-- 직업 스킬 '철벽 자세': 받는 피해 감소
-			local reduceSum = self:Bonus("DmgReduce") + self:SlotMileDelta(player, "DmgReduce")
+			-- 축복 '뒷심': 혼자 남은 캐릭터는 받는 피해 감소
+			local reduceSum = self:Bonus("DmgReduce") + self:SlotMileDelta(player, "DmgReduce") + self:BlessLastGuard(player)
 			if self:ActorHp(player) >= self:ActorMaxHp(player) * 0.5 then reduceSum = reduceSum + self:Bonus("HighHpReduce") end
 			if self:ActorHp(player) <= self:ActorMaxHp(player) * 0.3 then reduceSum = reduceSum + self:Bonus("LowHpReduce") end
 			if front and self.MonsterElite then reduceSum = reduceSum + self:Bonus("EliteReduce") + self:SlotMileDelta(player, "EliteReduce") end
@@ -7630,6 +7946,7 @@ script TowerRunManager extends Component
 			if isvalid(corpse) then corpse:Destroy() end
 		end, math.max(0.1, dieDur))
 		self._T.waveLeft = math.max(0, (self._T.waveLeft or 1) - 1)
+		self:BlessOnKill()
 		local elite = self.MonsterElite
 		local qElite = self._T.eliteOf ~= nil and self._T.eliteOf[e] == true
 		self.MonsterElite = qElite
@@ -8187,6 +8504,7 @@ script TowerRunManager extends Component
 		end
 		local bossKilled = self.MonsterElite
 		self._T.waveLeft = math.max(0, (self._T.waveLeft or 1) - 1)
+		self:BlessOnKill()
 		-- 보스 개편: 보스를 잡으면 기믹·소환물 정리, 필드보스 첫 처치 기록(보스 탭 해금, 디버그 판 제외)
 		if self.MonsterBoss then
 			local mech = self:GetMech()
@@ -8317,6 +8635,14 @@ script TowerRunManager extends Component
 			self.PlayerHp = math.max(1, math.floor(self.PlayerMaxHp * resPct / 100))
 			return
 		end
+		-- 축복 '부활'(ReviveOnce): 판마다 한 번, 쓰러지는 대신 그 자리에서 체력 v%로 (전멸 판정보다 먼저)
+		local blessRev = self:BlessReviveTry("member1")
+		if blessRev > 0 then
+			self.PlayerHp = math.max(1, math.floor(self.PlayerMaxHp * blessRev / 100 + 0.5))
+			local rp = self._T.player
+			if isvalid(rp) then _EffectService:PlayEffectAttached(self.UndyingFxRUID, rp, Vector3(0, 0.25, 0), 0, Vector3(0.9, 0.9, 1), false) end
+			return
+		end
 		-- 2인 편성: 동료가 살아 있으면 메인만 쓰러지고 전투는 계속된다 (웨이브를 끝내면 일어남)
 		if self:AnyMateUp() then
 			self.PlayerDown = true
@@ -8324,6 +8650,7 @@ script TowerRunManager extends Component
 			local player = self._T.player
 			if isvalid(player) and isvalid(player.StateComponent) then player.StateComponent:ChangeState("DEAD") end
 			log("[VRF] party member 1 down, others fight on")
+			self:BlessLastCheck()
 			return
 		end
 		-- 펫 P-C: 쁘띠 데스 — 판마다 1회 전멸 대신 부활
@@ -10621,7 +10948,9 @@ script TowerRunManager extends Component
 		self._T.holdEntry = false
 		if isvalid(player) then self:ClientStageFadeIn(player.PlayerComponent.UserId) end
 		-- 화면 신호가 오지 않아도 진열은 바뀌게 (검은 화면 최대 8초 + 여유)
-		_TimerService:SetTimerOnce(function() if self._T.stageLoadNo == loadNo then self:ShopStageRefresh("timeout") end end, 10)
+		-- 예약이 이 스테이지를 불러올 때의 것일 때만 굴린다 (10초 안에 클리어하면 그 클리어의 새 예약을 정비 중에 미리 써 버리던 문제)
+		local rfAtLoad = self._T.shopRefresh
+		_TimerService:SetTimerOnce(function() if self._T.stageLoadNo == loadNo and rfAtLoad ~= nil and self._T.shopRefresh == rfAtLoad then self:ShopStageRefresh("timeout") end end, 10)
 		log("[VRF] stage load " .. choice .. " stage=" .. tostring(self.Stage) .. " kind=" .. self.StageKind)
 	end
 
@@ -10902,6 +11231,7 @@ script TowerRunManager extends Component
 			end
 			self._T.stuckTime = 0
 
+			self:BlessTick(delta)
 			self:TickSkills(delta)
 			self:TickMission(delta)
 			self:CleanupStrays(delta)
@@ -11048,7 +11378,8 @@ script TowerRunManager extends Component
 				if self:ShopOn() then
 					-- 3단계: 레벨업(돌파) 카드 대신 하단 상점 (고정 메소 + 이자, 상점 경험치, 강제 리롤)
 					self:ShopStageClear(isBoss)
-				elseif self:IsHeroRun() and not isBoss and (self.Stage % 2 == 0 or self.StageKind == "elite") then
+				elseif self:IsHeroRun() and not isBoss and (self.Stage % 2 == 0 or self.StageKind == "elite") and not self:BlessAfterHere() then
+					-- (상점 없는 옛 판) 축복을 주는 정예(5·15·25)는 축복이 카드 보상을 대신한다
 					self.PendingPicks = 1
 					-- 각인·은총 '추가 카드 확률'(ExtraPick): 4단계부터 돌파 선택 +1 확률
 					if _UtilLogic:RandomDouble() * 100 < self:Bonus("ExtraPick") and self:HasBreakLeft() then self.PendingPicks = 2 end
@@ -11086,6 +11417,8 @@ script TowerRunManager extends Component
 				end
 				-- 레벨업 카드(돌파) 선택을 마치면 갈림길 포탈
 				self._T.routePending = true
+				-- 축복 3택(2026-12-25 A안): 5·15·25 정예를 깬 직후. 고르면 PickBless 가 ContinueAfterReward 로 이어 간다(상점 정비 → 갈림길)
+				if self:MaybeOfferBlessAfter() then return end
 				self:ContinueAfterReward()
 			end
 		elseif self.RunState == "SHOPREST" then
@@ -11219,7 +11552,8 @@ script TowerRunManager extends Component
 		-- 구성원별 공격력 (4단계: 구성원 자기 캐릭터 스탯 기준값)
 		local base = ((self._T.actorBase or {})[actor] or {}).atk or self._T.goddessAtkBase
 		if base == nil then return self.PlayerAtk end
-		local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(actor, "AtkPct")
+		-- 축복 20종(2026-12-25): 스테이지마다 변하는 축복 공격력 %(선제공격·연승·동전 던지기·뒷심)도 AtkPct 와 같은 계층
+		local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(actor, "AtkPct") + self:BlessDynAtk(actor)
 		local hpToAtk = self:ActorMaxHp(actor) * self:Bonus("HpToAtk") / 100
 		-- 성장 체감 개편 B(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 5-2): 판 밖 7축은 축마다 따로 곱한다.
 		-- 공격력 = A0 × (1 + 판 안 증가 %/100) × OutMul + 체력→공격. 판 안 % = 옛 합 − 판 밖 7축 몫. OutAxisOn = 0 이면 옛 식 그대로.
@@ -11277,7 +11611,7 @@ script TowerRunManager extends Component
 		for _, e in ipairs(self:Actors()) do
 			local no = self:ActorSlotNo(e)
 			local base = ((self._T.actorBase or {})[e] or {}).atk or 0
-			local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(e, "AtkPct")
+			local pct = self:Bonus("AtkPct") + self:Bonus("WeaponEnhAtk") * (self.EquipEnh["Weapon"] or 0) + self:GoddessBonus(e, "AtkPct") + self:BlessDynAtk(e)
 			local axes = self:OutAxes(e)
 			local sum = _PowerCalc:AxisSum(axes)
 			local inPct = pct - sum
@@ -13310,6 +13644,8 @@ script TowerRunManager extends Component
 		-- 이자 상한(기본 + 축복·층의 기운) 을 클라이언트 표시용으로 갱신.
 		-- 3단계 A3: Bonus 는 RuleVal(축복·층의 기운) + 각인 '알뜰'을 함께 더한다
 		local cap = self:TalentInterestCap()
+		-- 축복 '선불': 이자가 막힌 스테이지 동안은 상한 0 으로 보여 준다
+		if self:BlessNoInterestNow() then cap = 0 end
 		if self.ShopInterestCap ~= cap then self.ShopInterestCap = cap end
 	end
 
@@ -13997,6 +14333,13 @@ script TowerRunManager extends Component
 		local iper = self:ShopInterestPerNow()
 		local interest = math.min(imax, math.floor(math.min(self.Meso, iper * imax) / iper))
 		if self.FloorGearInterestPer > 0 then log("[VRF] gear interest per=" .. tostring(iper) .. " meso=" .. tostring(self.Meso) .. " interest=" .. tostring(interest) .. " cap=" .. tostring(imax)) end
+		-- 축복 '선불'(NoInterestStages): 받은 다음 스테이지부터 남은 수만큼 이자 없음
+		if self:BlessNoInterestNow() then
+			local bl = self._T.bless
+			bl.noInterestLeft = bl.noInterestLeft - 1
+			log("[VRF] bless prepaid interest blocked stage=" .. tostring(self.Stage) .. " lost=" .. tostring(interest) .. " left=" .. tostring(bl.noInterestLeft))
+			interest = 0
+		end
 		local base = self.ShopStageMesoNormal
 		if isBoss then base = self.ShopStageMesoBoss elseif self.StageKind == "elite" then base = self.ShopStageMesoElite end
 		base = base + math.floor(self:Bonus("StageMeso"))

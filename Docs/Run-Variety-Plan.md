@@ -77,7 +77,7 @@ StageClear → 결과 팝업(별 3개: 클리어·제한 시간 1800초·남은 
 | # | 이름 | 한 줄 설명 | 판 다양성 효과 | 난이도 | MSW 구현 메모(어디에 붙일지) |
 |---|---|---|---|---|---|
 | A1 | ~~**층의 기운**(층 규칙)~~ **2026-12-12 사용자 요청으로 제거** | 판 시작 때 그 층에 규칙 1개가 무작위로 붙는다. 예: "불 약점(불 속성 +30%)", "몬스터 빠름 + 메소 +2", "정예 2배 + 장비 드롭 2배" | 높음. 같은 층도 판마다 유리한 직업·스킬이 달라짐 | 중 | 새 표 `FloorRuleTable`(Id·아이콘·효과1~2·값). `StartRun` 끝에서 굴려 `_T.runBonus`(이미 `Bonus()`가 읽음)와 몬스터 배율에 넣음. HUD 왼쪽 위에 아이콘 1개 + 툴팁 |
-| A2 | **축복 3택**(증강) | 스테이지 1 시작과 스테이지 11 시작에 큰 효과 카드 3장 중 1장. 예: "스킬 카드 비용 -1", "이자 상한 20", "궁극기 게이지 2배", "체력 30% 이하 공격 +40%" | 매우 높음. 이번 판의 빌드 방향이 처음부터 갈림 | 중 | 기존 돌파 카드 UI(`LevelUpUI`/`TarotUI`의 카드 3장 틀)를 재사용. 새 표 `BlessTable`. 효과 종류는 `Bonus()` 키와 상점 함수(`ShopRollCard`·`ShopStageClear`)에 연결. 오토는 첫 장 자동 선택 |
+| A2 | **축복 3택**(증강) | **5·15·25 정예 스테이지를 클리어한 직후** 큰 효과 카드 3장 중 1장(한 판 3번, 2026-12-25 사용자 확정). 20종(공격 8·방어 6·특수 6) — 목록·효과 키는 [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md) | 매우 높음. 이번 판의 빌드 방향이 처음부터 갈림 | 중 | 기존 돌파 카드 UI(`LevelUpUI`/`TarotUI`의 카드 3장 틀)를 재사용. 새 표 `BlessTable`. 효과 종류는 `Bonus()` 키와 상점 함수(`ShopRollCard`·`ShopStageClear`)에 연결. 오토는 첫 장 자동 선택 |
 | A3 | **위험 갈림길**(시련 포탈) | 일반 스테이지 7·13 뒤에 포탈 2개: 평범한 길 / 붉은 길(다음 스테이지 몬스터 강화, 클리어 메소 2배·장비 드롭 확률↑) | 높음. 판마다 위험을 다르게 고름 | 하 | `OfferRoute`에 조건 하나 추가 → `PlaceRoutePortals({"normal","trial"})`. 포탈 그림은 원본 포탈 색만 다른 것(Map 포탈 리소스). 다음 스테이지 `_T.trial=true`면 `SpawnMonster` 체력·공격 배율과 `ShopStageClear` 메소 배율 적용 |
 | A4 | **정예 변형** | 정예 몬스터에 행동형 접두사 추가: 방어막(일정 피해 막음), 분열(죽으면 작은 2마리), 흡혈, 소환, 가시(근접 반사) | 중간. 정예 3번이 매번 다른 대응을 요구 | 중 | `MonsterPrefixTable`에 Stat 대신 Type 열 추가. `AssignElitePrefix`·`AttachEliteTag`에서 행동 연결, 처리는 `ApplyMonsterDamage`·`KillQueued`. 표식은 원본 버프 아이콘 + 접두사 색 테두리 |
 | A5 | **보스 변형** | 층 보스에 원본 패턴 2~3종 중 1~2개를 무작위로 붙임(예고 광역·분노·소환) | 중간. 판 끝이 매번 다름 | 중 | 이미 있는 `BossMechanics`(Fly·Breath·Enrage)와 `BossSummon`을 탑 판 보스에도 켬. `BossConfig`/`BossStepTable`에 층 보스용 패턴 풀 줄 추가 |
@@ -118,12 +118,14 @@ StageClear → 결과 팝업(별 3개: 클리어·제한 시간 1800초·남은 
 | 1-3. 목표 미달·초과 시 `RunConfig` 값만 조정(WaveGroups, WaveGroupInterval, WavesPerStage) | 세 층 모두 13~17분 안. 코드 수정 없이 표만 바뀜 |
 | 1-4. 별 제한 시간 `StarTimeLimit`을 실측 평균 × 1.2로 | 표 값 변경, 결과 팝업 별 판정 로그 확인 |
 
-### Top 2. 축복 3택(판 시작·중반 방향 선택)
+### Top 2. 축복 3택(정예 처치 보상으로 방향 선택)
+
+> 아래 표는 2026-12-04 첫 구현 때의 작업 목록이다. **지금 규칙(2026-12-25)**: 20종, 5·15·25 정예 클리어 직후 3택 — [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md).
 
 | 작업 | 완료 기준 |
 |---|---|
-| 2-1. `BlessTable.csv` + `.userdataset` 12종(공격형 4·경제형 4·생존형 4). 열: Id, Icon(원본 스킬·버프 아이콘 RUID), Effect, Value, Grade | 표 로드 로그 `[VRF] bless table n=12` |
-| 2-2. 서버: 스테이지 1·11 시작 직전 3장 굴림, 선택 처리, 효과를 `_T.runBonus`·상점 변수에 반영 | 고른 축복이 `Bonus()` 값으로 보이는 로그, 같은 판에 같은 축복 두 번 안 나옴 |
+| 2-1. `BlessTable.csv` + `.userdataset` (처음 12종 → 지금 20종: 공격 8·방어 6·특수 6). 열: Id, Icon(원본 스킬·버프 아이콘 RUID), Effect, Value, Grade | 표 로드 로그 `[VRF] bless table n=12` |
+| 2-2. 서버: (처음 스테이지 1·11 시작 직전 → 지금 5·15·25 정예 클리어 직후 `MaybeOfferBlessAfter`) 3장 굴림, 선택 처리, 효과를 `_T.bless.eff`(`RuleVal` → `Bonus`)·상점 변수에 반영 | 고른 축복이 `Bonus()` 값으로 보이는 로그, 같은 판에 같은 축복 두 번 안 나옴 |
 | 2-3. 화면: 기존 돌파 카드 3장 틀 재사용. 카드 = 아이콘 + 등급 테두리만, 길게 누르면 툴팁 | 스크린샷에 글자 없는 카드 3장, 툴팁 표시 확인 |
 | 2-4. 오토: 3초 뒤 첫 장 자동 선택 | 오토 판에서 선택 창이 자동으로 닫히는 로그 |
 | 2-5. 원본 아이콘 미리보기 `output/preview/bless_icons.png` | 원본·MSW 썸네일 나란히 12개 |
@@ -298,7 +300,7 @@ StageClear → 결과 팝업(별 3개: 클리어·제한 시간 1800초·남은 
 |---|---|---|
 | A1 층의 기운 | **제거됨(2026-12-12 사용자 요청)** — `RollFloorRule`·`FloorRule`·HUD `RuleBadge`·층의 기운 배너 삭제. `RuleVal`은 축복 효과만 더함. 첫 전투 때 고른 축복 배너(`BattleHUDLogic:QueueBlessBanner`)만 나온다. 데이터 `FloorRuleTable.csv`는 다른 작업이 수정 중이라 파일만 남겨 둠(코드에서 안 읽음) | Maker 스크린샷 `output/preview/ui_review/83_no_floor_rule_band.png` |
 | A3 붉은 길 | 완료 — 스테이지 7·13 뒤 포탈 2개, 몬스터 ×1.5·메소 2배(상점 판: 클리어 메소에 메소 획득 %까지 더한 뒤 ×2)·장비 드롭 2배, 오토는 체력 70% 이상이면 붉은 길. 포탈 그림(2026-12-10): 보스 포탈과 같던 원본 `MapHelper.img/portal/game/pv/9`의 검은 네모 조각만 투명하게 한 수정본 14프레임(`TowerPortal.TrialFrameRUIDs`, `PortalRUIDs`의 `trial:` 첫 프레임, 배너 아이콘 `BattleHUDLogic.TrialIconRUID`). 보스 포탈은 원본 그대로. 수정본은 SSD `수정한리소스/_Resources/Map/_Canvas/MapHelper.img/portal/game/pv/9/`·`수정한리소스/route_portals/trial/`, 사본 `output/animations/route_portals/trial/`, 전·후 `output/preview/red_portal_fix.png` | 포탈 2개 스크린샷, 배너 |
-| A2 축복 3택 | 완료 — `BlessTable` 12종(공격·경제·생존 각 4), 스테이지 1·11 첫 몬스터 전, 종류마다 1장씩 섞어 3장, 같은 판 중복 없음, 오토 1초 안 자동 선택. TarotUI 카드 틀 재사용(틀 색 = 종류, 별·제목 숨김) | `[VRF] bless offer/pick`, 스크린샷 |
+| A2 축복 3택 | 완료 — `BlessTable` **20종(공격 8·방어 6·특수 6, 2026-12-25 이름 단순화 + 새 8종: 선제공격·연승·올인·약점·부활·뒷심·선불·동전 던지기)**, **5·15·25 정예 스테이지 클리어 직후**(`BlessAfterStages`, 클리어 메소·이자 정산 뒤 → 축복 3택 → 상점 정비 → 갈림길. 한 판 3번. 옛 1·11 시작 전 축복은 없앰. 특성 "한 번 더 축복"은 20 정예 클리어 뒤), 종류마다 1장씩 섞어 3장, 같은 판 중복 없음, 오토 1초 안 자동 선택. 효과 키·발동 위치·디버그(`DebugGiveBless(id)`·`DebugOfferBless()`)는 [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md). TarotUI 카드 틀 재사용(틀 색 = 종류, 별·제목 숨김) | `[VRF] bless offer/pick`, 스크린샷 **선택 화면(2026-12-25 사용자 확정 시안 C-1)**: 원본 잠재능력 선택 상자 카드(464×510) — 이름 띠(공격 빨강·방어 파랑·특수 금, `Kind` Atk·Guard·Eco) + 아이콘(별은 2026-12-25부터 쓰지 않음, `BlessShowStars=false`) + 종류 글자·효과 글(숫자 노랑, 축복 강화 수치는 초록). 카드를 누르면 바로 선택(흰 빛 0.25초 뒤 위로 사라짐), 선택 결과·서버 `PickBless`·수치는 그대로. 규칙·배치는 `UI-Design-System.md` "판 안 선택 카드", 빌드 `.builder-work/bless_pick/build.cjs`. 확인 로그 `[VRF] bless pick open`(카드 id/kind)·`select`(index·id)·`sent`·`closed`. Maker 실행 확인은 아직(작성 시점에 사용자가 플레이 중). |
 | F2 정예 경고 | 완료 — 정예 스테이지 첫 전투에 배너 + 약한 화면 흔들림. 보스는 기존 원본 WARNING 연출만 | `[VRF] stage alert elite` |
 | 상점 중복 | 완료 — 한 번 굴림에 같은 소비 아이템·같은 스킬 카드 1장까지 | 굴림 로그 |
 | A6 물음표 8종 | 완료 — 보물 상자·도박꾼(2026-12-10 3단계: 보유 절반·상점 판 상한 `GambleBetCap` 25를 걸고 **안전** 70% 두 배 / **대박** 30% 다섯 배 / 지나친다, (옛 각인 행운아 +10%p는 2026-12-15 칸 삭제), 파랑 대박 버튼 `Win/Bet2`, 결과는 머리 위 글자 + 소리(대박 `gold_jackpot`·성공 `meso_get`·실패 `fail`), 대박이면 배너 "대박 +n", 오토는 지나침)·저주받은 제단 + 회복의 샘(전원 회복·최대 체력 +5%)·떠돌이 상인(메소 → 축복 3택)·피의 계약(체력 −15%·공격 +20%)·소원의 우물(메소 → 무작위 축복)·수상한 상자(50% 큰 메소 / 파티 −25%). 직전 사건 반복 회피. 오토는 손해 없는 4종만 수락 | 8종 강제 실행 결과 로그, 우물 화면 스크린샷 |
