@@ -41,8 +41,8 @@
 |---|---|
 | ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
 | ★ [Floor/Region-Floor-Redesign.md](Floor/Region-Floor-Redesign.md) | 층 = 지역, 층별 맵 선택 |
-| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·갈림길(붉은 길 포탈 수정본)·미스터리(도박꾼 두 갈래)·연출 (4절 스킬 뽑기는 폐지) |
-| [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 포탈 RUID·마법의 서 참고 (정비소 규칙 폐지) |
+| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·미스터리(도박꾼 두 갈래)·연출 (갈림길 포탈은 2026-12-26 폐지 → `Stage-Route-Portal-Design.md`, 4절 스킬 뽑기는 폐지) |
+| [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 층 안 스테이지 진행(갈림길 포탈 폐지): 정예 뒤 일정(5·15·25 축복, 10·20·25 돌파 상점), 돌파석·하단 띠 돌파 상점, 돌발 사건(물음표·여신의 제안·붉은 길) 확률, 디버그·로그 |
 | ★ [Combat-NoCell-Plan.md](Combat-NoCell-Plan.md) | 몬스터 칸 없는 전투 배치·대상·피해 구역 |
 | ★ [Combat/Difficulty-Floor1.md](Combat/Difficulty-Floor1.md) | 1층 난이도: 몬스터 체력 ×4·공격력, 스테이지당 몬스터 10마리, 빈 계정이 쓰러지는 지점·한 판 시간 |
 | [Combat/Stat-Redesign-Spec.md](Combat/Stat-Redesign-Spec.md) | 물리/마법·속성·명중/회피 능력치 |
@@ -77,6 +77,8 @@
 | [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
 | [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 현재 기준: 탭 3 × 길 2(공격 상태이상·전투, 방어 생존·회복, 특수 재물·운명) × 4단 × 2칸 = 48칸, 길 안 왼쪽·오른쪽 = 상반되는 두 갈래, 4단 핵심은 같은 갈래 아래 2칸 이상, 계정 2레벨마다 1점, 저장 `OrbisTalentV4`, 규칙 칸(`TalentTable`) |
+| [Plans/20261225-Combat-Tempo.md](Plans/20261225-Combat-Tempo.md) | 전투 템포 개편: 기본 공격 1초, 몬스터 모두 맨 앞 칸(사거리는 대상 선택만), 캐릭터 체력 −30%, 1·2층 몬스터 체력 ×0.5·×0.75, 휴식 3초·걷는 속도 3.5, 직업별 기본 공격 동작(나이트로드 표창 던지기) — 구현 완료, Maker 확인 전 |
+| [Plans/20261225-Book-Shop.md](Plans/20261225-Book-Shop.md) | 돌파 상점 = 하단 띠 "LIMIT BREAK": 10·20·25 정예를 깬 그 자리에서 띠가 금색 상점으로 바뀐다(포탈 선택 폐지). 띠 위 초상 버튼으로 구성원 고르기(구성원별 진열 기억), 돌파석으로 구매(값 4 → 6 → 8 …), 돌파석 1개로 다시 뽑기, [출발], 거래·물음표·붉은 길은 일반 스테이지 뒤 돌발 사건 | 구현 완료 · Maker 확인 전 |
 | [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md) | 판 안 축복 20종(공격 8·방어 6·특수 6)과 받는 시점(5·15·25 정예 클리어 직후): 효과 키·발동 위치·디버그 방법 — 구현 완료, Maker 확인 전 |
 | [Plans/20261215-Talent-Build.md](Plans/20261215-Talent-Build.md) | 특성 빌드 개편 1차(축복 다시 뽑기·덤·축복의 손·아슬아슬·복리·금빛 축복 등 14칸) — 구현·확인 완료 |
 | [Plans/20261216-Status-Talent-V3.md](Plans/20261216-Status-Talent-V3.md) | 상태이상 시스템(화상·독·출혈 / 둔화·약화·취약·기절, 레벨제) + 특성 3차(계정 2레벨마다 1점, 12길×4단×2칸, 맞수 길 — **B절은 V4로 대체됨**) — 구현·Maker 통합 테스트 완료(결과 [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md)) |

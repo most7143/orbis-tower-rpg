@@ -9,6 +9,8 @@ script TowerPlayer extends AttackComponent
 	property number CurrentCritDmg = 150
 	property string HitSkinRUID = "3271c3e79bf04ecba9a107d55495970d"
 	property string HealSkinRUID = "d58b67cf0f3a4eaf9fe1ad87c0ffac8a"
+	-- 받는 피해 숫자 스킨(보라색). 동료(2·3번 자리)가 맞을 때도 리더와 같은 색으로 보이게 한다
+	property string TakenSkinRUID = "02c22d93421b4038b3c413b3e40b57ec"
 	-- 타격 동기화: 서버는 타격을 '대기'로만 두고, 클라이언트에서 공격 동작(=엔진 무기 공격 소리)이 시작될 때 요청을 받아 적용한다
 	-- HitSyncDelay: 공격 동작 시작 후 몇 초 뒤에 요청할지(소리와 미세 조정용), HitTimeout: 요청이 안 오면 서버가 직접 적용하는 시간
 	property number HitSyncDelay = 0.3
@@ -18,10 +20,17 @@ script TowerPlayer extends AttackComponent
 	-- 든 무기의 동작 계열: O 한손(swingO) / T 두손(swingT) / P 창·폴암(swingP). 무기마다 그림이 있는 동작이 달라 스킬 프레임을 이 계열로 바꿔 재생한다
 	@Sync
 	property string WeaponFamily = "O"
-	-- 기본 공격을 활 쏘기 동작으로 하는 직업 (쉼표 구분)과 그 동작 프레임·시간
-	property string ShootJobs = "Bowmaster"
-	property string ShootFrames = "shoot1:0:-150|shoot1:1:-150|shoot1:2:300"
-	property number ShootTime = 0.6
+	-- 직업별 기본 공격 동작 (2026-12-25): "직업=프레임@길이(초)" 를 쉼표로 잇는다. 여기 없는 직업은 아바타 기본 ATTACK(휘두르기).
+	-- 프레임 = "액션:프레임:ms|..." (스킬 동작과 같은 형식. 음수 ms = 타격 전, 처음 양수 프레임이 시작되는 순간이 타격·발사체 출발 = HitTimeOf).
+	-- 길이는 프레임 ms 절댓값 합과 같게 적는다. 공격 속도에 맞춰 길이 ÷ 기본 공격 주기 배속으로 재생한다.
+	-- 조작 캐릭터·구성원(2·3번) 모두 PlayAttackMotion → PlayAction 한 경로로 재생한다 (상태 머신 ATTACK 을 쓰지 않음).
+	-- 액션은 그 직업 무기 계열에 그림이 있는 동작이어야 한다 (없으면 무기가 사라짐. FamilyAction 이 계열에 맞게 바꿔 주고, stabO1·stabO2 는 프레임 2장뿐).
+	-- 나이트로드(아대 = 한손 O 계열) 표창 던지기 후보 — 값만 바꿔 시험:
+	--   1) NightLord=swingO1:0:-150|swingO1:1:-150|swingO1:2:300@0.6   (지금 값. 럭키 세븐 N01 과 같은 던지기 동작, 타격 0.30초)
+	--   2) NightLord=swingO2:0:-180|swingO2:1:-180|swingO2:2:300@0.66  (팔을 뒤로 크게 뺐다가 내미는 동작. 트리플 스로우 N06 과 같음, 타격 0.36초)
+	--   3) NightLord=stabO1:0:-180|stabO1:1:300@0.48                   (앞으로 찌르듯 내미는 2프레임, 타격 0.18초)
+	--   4) NightLord=swingO3:0:-150|swingO3:1:-150|swingO3:2:300@0.6   (위에서 아래로 내려치는 동작)
+	property string BasicActionByJob = "Bowmaster=shoot1:0:-150|shoot1:1:-150|shoot1:2:300@0.6,NightLord=swingO1:0:-150|swingO1:1:-150|swingO1:2:300@0.6"
 	-- 스킬 동작 재생 순번 (클라이언트 전용: 상태 머신 복구 타이머가 다음 동작을 끊지 않게)
 	@HideFromInspector
 	property integer ActionSeq = 0
@@ -29,6 +38,9 @@ script TowerPlayer extends AttackComponent
 	property string MeleeHitClips = "Hero=cfd9a3d3b88d4d62b27e264e0e8d77fb|c169afca54a84af68854a5c6cf9e16de|eec72b689f1e479d9dbffd2e523d482c,Viper=4245c33f98bf4f3f8e73c87d251be0e2|90c971bbd6a3400c95aa62f6d2500623|3701d9a61a1d44a986a8a3cae3ba4576"
 	-- 아바타 굳음 복구(2026-12-23): 공격 동작을 시켰는데 이 시간(초) 동안 몸 그림이 한 번도 안 바뀌면 아바타 그림 부품을 다시 붙인다
 	property number AvatarStuckTime = 1.2
+	-- 계속 감시 주기(초)와, 몇 번 연속 그림이 안 바뀌면 다시 붙일지 (서기 동작은 0.5초쯤마다 그림이 바뀐다)
+	property number AvatarDogSec = 0.6
+	property integer AvatarDogMiss = 2
 	-- 2인 편성 동료(플레이어가 아닌 아바타)일 때: 연출·타격 요청을 주고받을 주인 플레이어 UserId
 	@Sync
 	property string OwnerUserId = ""
@@ -128,19 +140,35 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("ServerOnly")
-	method boolean IsShooterJob()
-		-- 이 캐릭터(플레이어·동료)의 편성 직업이 활 계열(ShootJobs)인지.
+	method table BasicActionOf()
+		-- 이 캐릭터(플레이어·동료) 편성 직업의 기본 공격 동작 { frames, time } (BasicActionByJob). 지정이 없으면 nil = 아바타 기본 ATTACK.
 		local map = self.Entity.CurrentMap
-		if not isvalid(map) then return false end
+		if not isvalid(map) then return nil end
 		local mgr = map:GetComponent("script.TowerRunManager")
-		if mgr == nil then return false end
+		if mgr == nil then return nil end
 		local h = mgr:HeroOf(self.Entity)
-		if h == nil then return false end
+		if h == nil then return nil end
 		local job = h.JobId or ""
-		for j in string.gmatch(self.ShootJobs, "[^,]+") do
-			if j == job then return true end
+		if job == "" then return nil end
+		if self._T.basicActs == nil then
+			local acts = {}
+			for entry in string.gmatch(self.BasicActionByJob, "[^,]+") do
+				local k, frames, sec = string.match(entry, "^%s*([^=%s]+)%s*=%s*([^@]+)@?%s*([%d%.]*)%s*$")
+				if k ~= nil and frames ~= nil and frames ~= "" then
+					-- 길이를 안 적었으면 프레임 ms 절댓값 합
+					local t = tonumber(sec) or 0
+					if t <= 0 then
+						for _, _, ms in string.gmatch(frames, "([^:|]+):(%d+):(-?%d+)") do t = t + math.abs(tonumber(ms)) / 1000 end
+					end
+					if t > 0 then
+						acts[k] = { frames = frames, time = t }
+						log("[VRF] basic action job=" .. k .. " frames=" .. frames .. " time=" .. tostring(t) .. " hitAt=" .. string.format("%.2f", self:HitTimeOf(frames)))
+					end
+				end
+			end
+			self._T.basicActs = acts
 		end
-		return false
+		return self._T.basicActs[job]
 	end
 
 	@ExecSpace("ServerOnly")
@@ -153,10 +181,16 @@ script TowerPlayer extends AttackComponent
 		-- 기본 공격(스킬 동작 없음)은 동작 길이(공속 반영)에 맞춰 재생 속도를 바꾼다. 0 = 원래 속도(스킬 동작).
 		local basicRate = 0
 		local bt = self._T.basicTime or 0
+		-- 직업별 기본 공격 동작 (보우마스터 활 쏘기·나이트로드 표창 던지기). 스킬 동작이 있으면 쓰지 않는다
+		local basicAct = nil
+		if actionFrames == nil or actionFrames == "" then basicAct = self:BasicActionOf() end
 		if (actionFrames == nil or actionFrames == "") and bt > 0 then
-			if self:IsShooterJob() then
-				basicRate = self.ShootTime / bt
-				timeout = math.max(self.HitTimeout, self:HitTimeOf(self.ShootFrames) / basicRate + 0.5)
+			if basicAct ~= nil then
+				basicRate = basicAct.time / bt
+				-- 타격 전(음수) 프레임이 없는 동작은 HitSyncDelay 뒤에 타격 요청이 온다
+				local ht = self:HitTimeOf(basicAct.frames)
+				if ht <= 0 then ht = self.HitSyncDelay end
+				timeout = math.max(self.HitTimeout, ht / basicRate + 0.5)
 			else
 				basicRate = self.NativeAttackTime / bt
 				timeout = math.max(self.HitTimeout, self.HitSyncDelay / basicRate + 0.5)
@@ -170,10 +204,12 @@ script TowerPlayer extends AttackComponent
 		self._T.pending[self.HitSeq] = { seq = self.HitSeq, target = target, miss = miss, damage = damage, critRate = critRate, critDmg = critDmg, t = _UtilLogic.ElapsedSeconds, timer = timeout }
 		local controller = self.Entity.PlayerControllerComponent
 		if isvalid(controller) then controller.LookDirectionX = 1 end
-		-- 궁수 계열 기본 공격: 아바타 기본 ATTACK(휘두르기) 대신 활 쏘기(shoot1) 프레임으로 재생
-		if (actionFrames == nil or actionFrames == "") and self:IsShooterJob() then
-			actionFrames = self.ShootFrames
-			actionTime = self.ShootTime
+		-- 직업별 기본 공격 동작: 아바타 기본 ATTACK(휘두르기) 대신 지정 프레임으로 재생 (조작 캐릭터·구성원 같은 경로)
+		if basicAct ~= nil then
+			actionFrames = basicAct.frames
+			actionTime = basicAct.time
+			self._T.basicActLog = (self._T.basicActLog or 0) + 1
+			if self._T.basicActLog <= 3 then log("[VRF] basic action play " .. self.Entity.Name .. " frames=" .. actionFrames .. " rate=" .. string.format("%.2f", basicRate) .. " member=" .. tostring(not isvalid(self.Entity.PlayerComponent))) end
 		end
 		if not isvalid(self.Entity.PlayerComponent) and (actionFrames == nil or actionFrames == "") then self:MemberAttackState(basicRate, bt) end
 		self:PlayAttackMotion(self.HitSeq, actionFrames, actionTime, casterFx, self._T.castSounds or "", v2.fxId or "", serverHit, v2.rate or 1, basicRate, self:Uid())
@@ -182,7 +218,7 @@ script TowerPlayer extends AttackComponent
 
 	@ExecSpace("Multicast")
 	method void SetWalkPose(boolean walk)
-		-- 포탈로 걸어가는 동안 걷기 자세 (조작 컴포넌트가 없는 구성원용, 끝나면 서기).
+		-- 다음 스테이지로(화면 밖으로) 걸어가는 동안 걷기 자세 (조작 컴포넌트가 없는 구성원용, 끝나면 서기).
 		self.ActionSeq = self.ActionSeq + 1
 		self:SetBodySelector(true)
 		local ev = BodyActionStateChangeEvent()
@@ -194,7 +230,7 @@ script TowerPlayer extends AttackComponent
 
 	@ExecSpace("Client")
 	method void ClientWalkTo(number targetX, number speed)
-		-- 조작 캐릭터(구성원 1)를 포탈까지 걷게 한다: 위치는 조작 클라이언트가 옮겨야 서버에 반영된다.
+		-- 조작 캐릭터(구성원 1)를 x 까지(다음 스테이지로 갈 때는 화면 오른쪽 밖) 걷게 한다: 위치는 조작 클라이언트가 옮겨야 서버에 반영된다.
 		-- 방향 이동 명령은 조작 컴포넌트가 막으므로, 매 프레임 조금씩 위치를 옮기고 이동(MOVE) 상태로 걷기 동작을 낸다.
 		local movement = self.Entity.MovementComponent
 		if not isvalid(movement) then return end
@@ -267,8 +303,11 @@ script TowerPlayer extends AttackComponent
 		if rate > 0 then dur = motionTime end
 		_TimerService:SetTimerOnce(function()
 			if self._T.atkSeq ~= mySeq then return end
-			if isvalid(ar) and rate > 0 then ar.PlayRate = 1 end
 			if isvalid(sc) and sc.CurrentStateName == "ATTACK" then sc:ChangeState("IDLE") end
+			-- 재생 속도는 서기로 돌아간 뒤 조금 있다가 되돌린다 (동작이 끝나는 바로 그 순간에 속도를 바꾸면 그림 재생이 멈추는 것으로 의심, 2026-12-25)
+			_TimerService:SetTimerOnce(function()
+				if self._T.atkSeq == mySeq and isvalid(ar) and rate > 0 then ar.PlayRate = 1 end
+			end, 0.2)
 		end, dur)
 	end
 
@@ -709,6 +748,50 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("ClientOnly")
+	method void StartAvatarWatchdog()
+		-- 구성원(2·3번) 아바타 굳음 계속 감시(2026-12-25): 공격 직후 한 번만 보던 검사가 "마지막 공격 뒤 서기로 돌아오다 멈춘" 경우를 놓쳤다.
+		-- AvatarDogSec 초마다 몸 그림 재생 신호 수를 보고, 서 있어야 할 때(쓰러짐·동작 중 아님) AvatarDogMiss 번 연속 그대로면 다시 붙인다.
+		if self._T.dogTimer ~= nil then return end
+		self._T.dogLast = -1
+		self._T.dogMiss = 0
+		self._T.dogTimer = _TimerService:SetTimerRepeat(function()
+			if not isvalid(self.Entity) then return end
+			local renderer = self.Entity.AvatarRendererComponent
+			if not isvalid(renderer) then return end
+			local body = renderer:GetBodyEntity()
+			if not isvalid(body) then return end
+			if self._T.watchBody ~= body then
+				self._T.watchBody = body
+				self._T.bodyTicks = 0
+				body:ConnectEvent(SpriteAnimPlayerStartEvent, function(ev) self._T.bodyTicks = self._T.bodyTicks + 1 end)
+				body:ConnectEvent(SpriteAnimPlayerChangeFrameEvent, function(ev) self._T.bodyTicks = self._T.bodyTicks + 1 end)
+				self._T.dogLast = -1
+				self._T.dogMiss = 0
+				return
+			end
+			local busy = self._T.downPose == true or not self.Entity.Visible or _UtilLogic.ElapsedSeconds < (self._T.motionEnd or 0) + 0.3
+			local dsc = self.Entity.StateComponent
+			if isvalid(dsc) and dsc.CurrentStateName == "DEAD" then busy = true end
+			if busy or self._T.bodyTicks ~= self._T.dogLast then
+				self._T.dogLast = self._T.bodyTicks
+				self._T.dogMiss = 0
+				return
+			end
+			self._T.dogMiss = self._T.dogMiss + 1
+			-- 리더: 그림이 멈춘 채 ATTACK·HIT 상태로 남아 있으면 먼저 서기로 되돌린다 (동작이 끝나야 풀리는 상태라 그림이 멈추면 영영 안 끝난다)
+			if isvalid(self.Entity.PlayerComponent) and isvalid(dsc) and (dsc.CurrentStateName == "ATTACK" or dsc.CurrentStateName == "HIT") then
+				log_warning("[VRF] state stuck " .. dsc.CurrentStateName .. " -> idle " .. self.Entity.Name)
+				dsc:ChangeState("IDLE")
+			end
+			if self._T.dogMiss >= self.AvatarDogMiss then
+				self._T.dogMiss = 0
+				log_warning("[VRF] avatar stuck(idle) -> rebuild " .. self.Entity.Name)
+				self:RebuildAvatarLocal()
+			end
+		end, self.AvatarDogSec)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void HideDefaultFx()
 		-- 엔진 기본 이펙트 끄기 (사용자 확정 2026-12-24): 무기 휘두름 궤적과 맞을 때 터지는 반짝이. 공용 히트 이펙트(MeleeHitFx)와 스킬 이펙트만 남긴다.
 		local ar = self.Entity.AvatarRendererComponent
@@ -742,8 +825,8 @@ script TowerPlayer extends AttackComponent
 
 	@ExecSpace("Server")
 	method void RequestAvatarRebuild()
-		-- 굳은 구성원 아바타 복구: 그림 부품을 떼었다가 같은 설정으로 다시 붙인다 (3초에 한 번까지).
-		if senderUserId ~= self:Uid() or isvalid(self.Entity.PlayerComponent) then return end
+		-- 굳은 아바타 복구: 그림 부품을 떼었다가 같은 설정으로 다시 붙인다 (3초에 한 번까지). 리더도 같은 방법으로 풀린다(2026-12-26 실제 화면에서 확인).
+		if senderUserId ~= self:Uid() then return end
 		local now = _UtilLogic.ElapsedSeconds
 		if now < (self._T.rebuildAt or 0) + 3 then return end
 		local ar = self.Entity.AvatarRendererComponent
@@ -770,7 +853,12 @@ script TowerPlayer extends AttackComponent
 		self:HideDefaultFx()
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:HideDefaultFx() end end, 0.3)
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:HideDefaultFx() end end, 1.0)
-		if isvalid(self.Entity.PlayerComponent) then return end
+		if isvalid(self.Entity.PlayerComponent) then
+			-- 리더도 굳음 감시(2026-12-26): 내 화면의 내 캐릭터만 본다
+			if self.Entity == _UserService.LocalPlayer then self:StartAvatarWatchdog() end
+			return
+		end
+		self:StartAvatarWatchdog()
 		self:FaceRight()
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:FaceRight() end end, 0.3)
 		_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:FaceRight() end end, 1.0)
@@ -778,6 +866,10 @@ script TowerPlayer extends AttackComponent
 
 	method void OnEndPlay()
 		-- 끝날 때 남은 화면 흔들림 측정 타이머(반복)를 지운다 (LEA-3051 누수 방지, 2026-12-16 3차).
+		if self._T.dogTimer ~= nil then
+			_TimerService:ClearTimer(self._T.dogTimer)
+			self._T.dogTimer = nil
+		end
 		local tids = self._T.shakeTids
 		if tids == nil then return end
 		local n = 0
@@ -926,6 +1018,13 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("Client")
+	method void ShowTakenDamage(Entity target, integer amount)
+		-- 파티원이 받은 피해 숫자 (보라색 받는 피해 스킨). 몬스터에게 준 피해 숫자와 색으로 구분한다.
+		if not isvalid(target) then return end
+		_DamageSkinService:Play(target, self.TakenSkinRUID, 0, { amount }, DamageSkinTweenType.Default, false, Vector2(0, 0.8), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+	end
+
+	@ExecSpace("Client")
 	method void ShowProcDamageAt(Entity target, integer amount, boolean crit, number yOff)
 		-- 연타 피해 숫자: 같은 스킬의 타격 순서마다 위로 yOff만큼 띄워 겹치지 않게 한다.
 		if not isvalid(target) then return end
@@ -995,6 +1094,16 @@ script TowerPlayer extends AttackComponent
 				end, motionDur)
 			end
 			sc:ChangeState("ATTACK")
+			-- 공격 동작은 쓰러진 경우가 아니면 반드시 끝난다(사용자 확정 2026-12-26): 엔진이 그림 재생을 멈춰 ATTACK이 스스로 안 끝나도 동작 길이 뒤 서기로 되돌린다.
+			self._T.atkEndSeq = (self._T.atkEndSeq or 0) + 1
+			local es = self._T.atkEndSeq
+			_TimerService:SetTimerOnce(function()
+				if self._T.atkEndSeq ~= es or not isvalid(sc) then return end
+				if sc.CurrentStateName == "ATTACK" then
+					log_warning("[VRF] attack state forced end " .. self.Entity.Name)
+					sc:ChangeState("IDLE")
+				end
+			end, motionDur + 0.15)
 		end
 		-- 스킬 V2: 시전 연출 시간표 재생 (받은 순간 = 0ms)
 		if fxId ~= nil and fxId ~= "" then self:PlaySkillFx(fxId, fxRate or 1, nil) end
@@ -1308,6 +1417,7 @@ script TowerPlayer extends AttackComponent
 	@ExecSpace("Multicast")
 	method void SetDownPose(boolean down)
 		-- 동료 쓰러짐·일어남 자세 (플레이어 컨트롤러가 없어 상태 머신 대신 몸통 동작을 직접 바꾼다).
+		self._T.downPose = down
 		self.ActionSeq = self.ActionSeq + 1
 		self:SetBodySelector(true)
 		local ev = BodyActionStateChangeEvent()

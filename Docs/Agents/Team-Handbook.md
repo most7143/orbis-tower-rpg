@@ -12,7 +12,7 @@
 
 ## 1. 게임 한눈에
 - MSW(메이플스토리 월드) 2D 횡스크롤 **자동전투 로그라이트**. 맵은 모두 MapleTile(TileMapMode 0), Body = `RigidbodyComponent`. 화면 1920×1080 가로, 솔로(5직업 파티는 AI 동료).
-- 루프: [로비] 지역(층)·배수 선택(에너지 5×배수) → [판] 층당 30스테이지 자동전투(5배수 정예, 30 보스) + **하단 상점(롤토체스식)**·장비 드롭·돌파·돌발 미션·보물 방·갈림길 → [결과] 별 3개·금색 메소·비약·첫 클리어 다이아 → [로비] 캐릭터 레벨·스킬 메소 확률 강화·장신구/펫/유물 뽑기·각인·축복·큐브 → 한 판 더.
+- 루프: [로비] 지역(층)·배수 선택(에너지 5×배수) → [판] 층당 30스테이지 자동전투(5배수 정예, 30 보스) + **하단 상점(롤토체스식)**·장비 드롭·돌파·돌발 미션·보물 방·정예 뒤 축복/돌파 상점·돌발 사건(갈림길 포탈 없음) → [결과] 별 3개·금색 메소·비약·첫 클리어 다이아 → [로비] 캐릭터 레벨·스킬 메소 확률 강화·장신구/펫/유물 뽑기·각인·축복·큐브 → 한 판 더.
 - 판 안 메소: 스테이지 클리어마다 일반 5·정예 8·보스 10 + **이자(보유 10당 1, 최대 10)**, 상점 경험치 +2, 강제 리롤. 처치 메소는 0.
 - 기준 문서 색인: [../README.md](../README.md). 구현 위치 지도: [../../Archive/As-built.md](../../Archive/As-built.md). 기획서: [../OrbisTower-M2-GDD.md](../OrbisTower-M2-GDD.md).
 
@@ -75,7 +75,7 @@
 | 판 진행·메소·이자·상점 판정 | `RootDesk/MyDesk/Tower/TowerRunManager.mlua` (약 1만 줄. `ShopStageClear`·`ShopReroll`·`ShopLuckFor`·`ShopGoldResult`·`ShopRoll`·`ShopPiggy*`·`ShopGreedUpdate`·`ShopOpenBreak`/`ShopBreakReroll`/`ShopPickBreak`·`ShopUpdateLevelCost`·`ShopAutoBuyRun`/`ShopAutoBuyLater`, 판 밖 효과 합 `Bonus(키)`, 축복·층의 기운 `RuleVal`) |
 | 하단 상점 UI | `Tower/RunShopUILogic.mlua`(금테 연출 `StartGoldFx`, 카드 글자 두 줄 `WrapTag`, 무료 리롤 초록 0, 이자·행운 툴팁) · `ui/RunShopUI` — 패치 `.builder-work/run_shop/build_RunShopUI.cjs` · `gold_shop/patch_gold.cjs`(멱등) · `simplicity/luck_bar_f4.cjs` |
 | 판 설정 값 | `Data/RunConfig.csv` (키=값, TowerRunManager가 읽음. `Gold*`·`Piggy*`·`Greed*`·`Gamble*`·`ShopLevel*`·`ShopMesoPctRate`·`ShopFreeRerollCap`. 속성 기본값과 같게) |
-| 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugOpenMystery` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
+| 도박꾼·미스터리 사건 | `Tower/MysteryUILogic.mlua`(3버튼 배치 `LayoutButtons`, 결과 소리·"대박" 배너) · 서버 `TowerRunManager.OpenMystery`/`RequestGamble`/`DoGamble`/`DebugStageEvent`(옛 이름 `DebugOpenMystery`) · 일반 스테이지 뒤 돌발 사건 `RollStageEvent` · `ui/MysteryUI` 패치 `.builder-work/mystery/gamble2.cjs`(멱등, 흰 안쪽 기준 안전 검사) |
 | 여신의 제안 | `Tower/DealUILogic` |
 | 판 밖 → 판 안 효과 표 | 각인 `Data/TalentTable.csv`(`Rule` 열 = 규칙 칸 금색 테두리, 설명 `{c:RunConfig키=기본값}` 자리표)·`TalentRouteTable.csv`(`Character/PlayerTalent` — 6길(2026-12-17): 계정 2레벨마다 1점·탭마다 길 2×4단·길 안 왼쪽/오른쪽 두 갈래(`BranchA/B` 열, 4단 핵심은 같은 갈래 아래 2칸 이상 `err_branch`)·맞수 없음·저장 `OrbisTalentV3`, 표 생성 `.builder-work/talent_v4/gen_tables.cjs`, 화면 `Engrave/EngraveUILogic`, 빌드 `.builder-work/talent_v4/build.cjs`) · 슬롯 단계 `Data/SlotMilestoneTable.csv`(`PlayerGear.MileData`, 1칸 장비 단계 기준) · 은총 `GraceOptionTable.csv` · 유물 `RelicTable.csv` · 펫 `PetTable.csv`(`PlayerPet`, `PetEffect`) · 계정 레벨 `Account/AccountRules.mlua` |
 | **판 밖 공격력 = 축별 곱**(2026-12-22) | 공용 식 `Account/PowerCalc.mlua`(`OutMulOf`·`AxisMul`·`Calc`). 판 안 `TowerRunManager.ActorAtk`·`OutAxes` = `A0` × (1 + 판 안 %) × Π 7축(장비·장신구·유물·축복·특성·펫·레벨 효과) (1 + `OutAxisRate` 0.42 × 축 안 `AtkPct`/100, 레벨 효과 축만 1.0). 새 판 밖 공격력 출처는 축에 넣어야 로비 전투력과 판 안 피해가 같다. 디버그 `DebugAtkSplit()`(탑), `DebugPowerDump()`(로비 `PlayerRoster`). 기록 `Docs/Plans/20261222-Growth-Feel.md`, 키 뜻 `Docs/Plans/20261212-Effect-Key-Unify.md` 3절 |
@@ -84,7 +84,7 @@
 | **효과 키 기준표**(같은 뜻은 한 키: EliteDmg·MesoPct·ClearHeal·CdReduce·Crit·Acc, 남긴 비슷한 키와 이유) | `Docs/Plans/20261212-Effect-Key-Unify.md` |
 | **층 장비**(판 안 장비 카드 `gear` → 파티 공용 3칸 무기·방패·부적, 합치기·교체, 판이 끝나면 비움) | 서버 `TowerRunManager.FloorGear*`(`FloorGearLoad`·`FloorGearCard`·`FloorGearBuy`·`FloorGearRecalc`·`FloorGearClear`·`FloorGearStageClear`·`ShopInterestPerNow`, 디버그 `DebugFloorGear(id, 등급)`·`ShopDebugPut(칸, "gear", 등급)`) · 표 `Data/FloorGearTable.csv` · 설정 `RunConfig` `FloorGear*` · HUD `Tower/FloorGearHUDLogic.mlua`(표 정의·툴팁도 상점 카드와 같이 씀) · 칸 `ui/BattleHUD/GearSlots` 빌드 `.builder-work/floor_gear/build.cjs --write`(멱등) · 아이콘 `output/ui/floor_gear_icons/manifest.json` · 기록 `Docs/Plans/20261215-Floor-Gear.md` |
 | 판 안 알림·배너 | 머리 위 글자 `TowerRunManager.SetEnhanceMsg`(상점 판이면 `ShowPlayerText`) · 큰 순간 `Tower/BattleHUDLogic.ShowRuleBanner`(설명 없으면 낮은 배너 `SetBannerCompact`, 대기열 `EnqueueBanner`/`DrainBanners`, 바탕 차콜 panel_outer + 흰 글자 + 윗줄 Edge 초록=펫·금색=핵심 특성) |
-| 갈림길 포탈 그림 | `Tower/TowerPortal.mlua`(붉은 길 수정본 `TrialFrameRUIDs`) · `TowerRunManager.PortalRUIDs` · 원본·수정본 `output/animations/route_portals/` |
+| 스테이지 진행·돌파 상점·돌발 사건 | `Docs/Stage-Route-Portal-Design.md` · `TowerRunManager`(`PlanAfterStage`·`AfterRewards`·`OpenBook`·`RollStageEvent`·`GoNextStage`) · `Tower/RunShopUILogic.mlua`(`UpdateBook`·`UpdateBookWho`) · 화면 패치 `.builder-work/route_removal/build.cjs`. 갈림길 포탈은 폐지(`Tower/TowerPortal.mlua` 는 펫 그림 전용) |
 | 돌파·스킬 | `Data/SkillBreakTable.csv` · `CharSkillPoolTable.csv` · `SkillBuildTable.csv` |
 | 전투 직업 | `Tower/HeroCombat` · `BishopCombat` · `JobCombat` |
 | 카드 팝업(축복 등) | `Tarot/TarotLogic.mlua` (상점 판의 돌파는 하단 상점의 돌파 상점) · 축복 20종·시점(5·15·25 정예 클리어 뒤)·효과 키 = `Docs/Plans/20261225-Bless-20.md` |

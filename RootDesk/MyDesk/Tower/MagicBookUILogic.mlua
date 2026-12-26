@@ -1,13 +1,16 @@
 @Logic
 script MagicBookUILogic extends Logic
 
-	-- 마법의 서 1단계 화면 (MagicBookUI.ui, 사용자 확정 2026-11-29): 판 상태가 BOOK일 때 열린다 (휴식 스테이지에서 정비소 다음).
-	-- 파티 구성원 3명의 직업 카드 → 고르면 서버가 그 직업 장착 스킬의 남은 돌파 중 무작위 3장을 돌파 카드 화면(TarotUI)에 띄운다.
-	-- 돌파 카드 화면의 뒤로·리롤·비용 표시는 TarotLogic(마법의 서 카드 모드)이 맡는다.
-	-- 직업군별 카드 틀(옛 원본 characterCard/CardBackgrnd 확대본): 전사 빨강 / 마법사 파랑 / 궁수 초록 / 도적 보라 / 해적 금
-	property string JobFrames = "Hero=009cdc869efb47d19aa5044abe413ceb,Bishop=b7e6df4ff54343269fe58af24d058113,Bowmaster=22def805ba6f451792f737af4b1ff939,NightLord=113898baa9444c418de97ef354733f3f,Viper=a392c241fbf94cd586805a0613e611a0"
+	-- 마법의 서 큰 캐릭터 카드 화면 (MagicBookUI 화면 파일). **2026-12-26 A안부터 쓰지 않는다(항상 꺼 둠).**
+	-- 돌파 상점은 정해진 정예를 깬 그 자리에서 하단 상점 띠가 바뀌는 방식이고, 캐릭터 고르기는 띠 위 초상 버튼이 맡는다
+	--   (RunShopUILogic UpdateBook·UpdateBookWho + 서버 TowerRunManager OpenBook·RequestBookWho·RequestBookClose).
+	-- 화면 파일과 아래 그리기 코드는 남겨 두었고, OnUpdate 가 이 화면을 켜지 않는다(직업 카드 선택 요청도 보내지 않는다).
+	-- 카드 틀(사용자 확정 B안 2026-12-25): 원본 유니온 카드(작은 표시 지움) 3배 354×537 한 장을 모든 직업이 같이 쓴다(그림은 화면 파일에 들어 있음).
+	-- 직업 구분 = 이름 아래 얇은 띠(Band) 색: 전사 빨강 / 마법사 파랑 / 궁수 초록 / 도적 보라 / 해적 금 (RRGGBB)
+	property string JobColors = "Hero=E0453F,Bishop=3FA4E8,Bowmaster=6FC44A,NightLord=9A6BE6,Viper=F0BE3C"
 	property string RootPath = "/ui/MagicBookUI"
 	property string JobTableName = "CharJobTable"
+	-- 카드 중심 y · 카드 중심 사이 간격(카드 폭 354 + 사이 109). 화면 파일 배치(.builder-work/limit_break_card/build.cjs)와 같게
 	property number CardY = -65
 	property number CardGap = 463
 	property number CardLift = 16
@@ -23,7 +26,6 @@ script MagicBookUILogic extends Logic
 	property string RoundPortraits = "Hero=8adb87d0782d4e129f138023291abceb,Bishop=eb64210c4e5746bbb0f37ceafbad6acc,Bowmaster=c0bab83c99b24d49806292f876f475fc,NightLord=abdeb3d30803415cab2d24267c83031c,Viper=71841e8e4d874d9083538350e7b27ff2"
 	-- 고를 돌파가 없는 직업 카드 색
 	property Color DisabledTint = Color(0.45, 0.45, 0.45, 1)
-
 	@HideFromInspector
 	property table handlers = {}
 
@@ -54,6 +56,9 @@ script MagicBookUILogic extends Logic
 				table.insert(self.handlers, { entity = e, evt = UITouchExitEvent, h = h2 })
 			end
 		end
+		self:Bind("Win/Leave", function() self:OnLeave() end)
+		local shop = self:Find("Win/Shop")
+		if isvalid(shop) then shop:SetEnable(false) end
 		self._T.shown = nil
 		-- 시작할 때는 연출 없이 바로 숨긴다
 		for _, n in ipairs({ "Dim", "Win" }) do
@@ -126,6 +131,8 @@ script MagicBookUILogic extends Logic
 		end
 		if not on then
 			self._T.key = nil
+			self._T.step = nil
+			_TooltipLogic:Hide()
 			for i = 1, 3 do self:SetHover(i, false) end
 		end
 	end
@@ -155,6 +162,7 @@ script MagicBookUILogic extends Logic
 		-- 1단계 직업 카드 채우기 + 열림 연출(팝업 열림 → 제목·칩·카드가 올라오며 나타남).
 		local members = self:Parse(mgr.BookInfo)
 		self._T.mems = members
+		self._T.step = "jobs"
 		local stoneText = self:Find("Win/Stone/Text")
 		if isvalid(stoneText) then stoneText.TextGUIRendererComponent.Text = tostring(mgr.SkillStone) end
 		local shown = {}
@@ -177,10 +185,19 @@ script MagicBookUILogic extends Logic
 						_IconLogic:Set(portrait, icon)
 						portrait.SpriteGUIRendererComponent.Color = ok and Color(1, 1, 1, 1) or self.DisabledTint
 					end
-					-- 카드 틀 색 = 직업군 (돌파 카드와 같은 표, TarotLogic.CardFrameForJob)
-					-- 2026-12-12: 선택 카드 화면은 새 카드 틀(다람쥐 레벨업 카드)로 바뀌었지만, 이 화면은 초상 배치가 옛 틀에 맞춰져 있어 옛 틀을 그대로 쓴다
-					local frame = string.match("," .. self.JobFrames .. ",", "," .. m.job .. "=([%w]+),") or ""
-					if frame ~= "" then card.SpriteGUIRendererComponent.ImageRUID = DataRef(frame) end
+					-- 직업 색 띠(이름 아래). 고를 돌파가 없으면 카드와 같이 어둡게
+					local band = card:GetChildByName("Band")
+					if isvalid(band) then
+						local hex = string.match("," .. self.JobColors .. ",", "," .. m.job .. "=(%x%x%x%x%x%x),")
+						if band.Enable ~= (hex ~= nil) then band:SetEnable(hex ~= nil) end
+						if hex ~= nil then
+							local k = ok and 1 or self.DisabledTint.r
+							local r = (tonumber(string.sub(hex, 1, 2), 16) or 255) / 255
+							local g = (tonumber(string.sub(hex, 3, 4), 16) or 255) / 255
+							local bl = (tonumber(string.sub(hex, 5, 6), 16) or 255) / 255
+							band.SpriteGUIRendererComponent.Color = Color(r * k, g * k, bl * k, 1)
+						end
+					end
 					-- 고를 돌파가 없는 직업: 어둡게 + 입력 차단
 					card.SpriteGUIRendererComponent.Color = ok and Color(1, 1, 1, 1) or self.DisabledTint
 					card.ButtonComponent.Enable = ok
@@ -202,12 +219,13 @@ script MagicBookUILogic extends Logic
 			_MainPanelLogic:UiRiseIn(card, d, self.RiseDist, self.RiseDur)
 			table.insert(self._T.sfxQueue, { t = d, tag = "card" .. tostring(k) })
 		end
+		_MainPanelLogic:UiRiseIn(self:Find("Win/Leave"), 0.2 + #shown * self.RiseStep, self.RiseDist, self.RiseDur)
 		log("[VRF] book jobs shown n=" .. tostring(#shown) .. " stone=" .. tostring(mgr.SkillStone) .. " info=" .. mgr.BookInfo)
 	end
 
 	@ExecSpace("ClientOnly")
 	method void SetHover(integer slot, boolean on)
-		-- 마우스를 올린 카드: 위로 뜨고(OnUpdate) 금빛 테두리(Sel) 맥동.
+		-- 마우스를 올린 카드: 위로 뜨고(OnUpdate) 카드 틀과 같은 모양의 금빛 테두리(Sel) 알파 맥동.
 		local card = self:Find("Win/Card" .. slot)
 		if not isvalid(card) then return end
 		if on and not card.ButtonComponent.Enable then on = false end
@@ -220,14 +238,8 @@ script MagicBookUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnCard(integer slot)
-		-- 직업 카드 선택 → 서버가 그 직업의 돌파 카드를 뽑는다.
-		local mgr = self:GetManager()
-		if mgr == nil or mgr.RunState ~= "BOOK" then return end
-		local m = (self._T.mems or {})[slot]
-		if m == nil or m.remain <= 0 then return end
-		self:PlaySfx(self.SfxPick, "pick")
-		mgr:RequestBookJob(slot)
-		log("[VRF] book job clicked " .. tostring(slot) .. " " .. m.job)
+		-- (쓰지 않음, 2026-12-26) 직업 카드 선택. 지금은 띠 위 초상 버튼(RequestBookWho)이 맡아 이 화면이 뜨지 않으므로 아무것도 하지 않는다.
+		log("[VRF] book job card ignored (screen retired) slot=" .. tostring(slot))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -245,7 +257,7 @@ script MagicBookUILogic extends Logic
 		end
 		for i = 1, 3 do
 			local e = self:Find("Win/Card" .. i)
-			if isvalid(e) and e.Enable and not _MainPanelLogic:UiRiseActive(e) then
+			if self._T.step == "jobs" and isvalid(e) and e.Enable and not _MainPanelLogic:UiRiseActive(e) then
 				local rt = e.UITransformComponent
 				local p = rt.anchoredPosition
 				local target = self.CardY
@@ -260,10 +272,20 @@ script MagicBookUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void OnUpdate(number delta)
-		-- BOOK 상태에서만 보이고, 열릴 때마다(BookSeq) 다시 채운다.
+	method void OnLeave()
+		-- (쓰지 않음, 2026-12-26) 이 화면의 나가기. 지금은 하단 띠 위 [출발](RunShopUILogic)이 맡는다. 화면이 뜨지 않아 불리지 않는다.
 		local mgr = self:GetManager()
-		local on = mgr ~= nil and mgr.RunState == "BOOK"
+		if mgr == nil or mgr.RunState ~= "BOOK" then return end
+		_TooltipLogic:Hide()
+		mgr:RequestBookClose()
+		log("[VRF] book leave clicked step=" .. tostring(self._T.step) .. " stone=" .. tostring(mgr.SkillStone))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 2026-12-26 A안: 큰 캐릭터 카드 화면은 쓰지 않는다(항상 꺼 둠). 캐릭터 고르기는 하단 띠 위 초상 버튼(RunShopUILogic.UpdateBookWho).
+		local mgr = self:GetManager()
+		local on = false
 		self:Show(on)
 		if not on then return end
 		local key = tostring(mgr.BookSeq)

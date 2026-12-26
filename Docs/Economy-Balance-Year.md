@@ -32,7 +32,8 @@
 
 ### 0-2. 몬스터 능력치 공식
 - `TowerRunManager.mlua:5227`, `5152`:
-  - 체력 = `(MonsterHpBase + MonsterHpPerLevel × statLv) × 타입배율 × stageMul × 등급배율 × FloorDiffMul`
+  - 체력 = `(MonsterHpBase + MonsterHpPerLevel × statLv) × 타입배율 × stageMul × 등급배율 × FloorDiffMul × EarlyHpMul`
+    - `EarlyHpMul`(2026-12-25 초반 템포): `RunConfig.EarlyFloorHpMul` `0.5|0.75` = 1층 ×0.5·2층 ×0.75·3층부터 ×1. 체력에만 곱하고 심연·보스전 판은 1.
   - 공격력도 같은 구조다.
 - `statLv`(`StageMonsterLevel`, `:5015`)는 FloorsPerStage=1이라 **항상 1층 몬스터 레벨(1)**이다.
   - 그래서 기본 체력 120, 공격력 2.5로 고정된다(2026-12-09 난이도 상향: 30·6 → 120·2.5, `Combat/Difficulty-Floor1.md`).

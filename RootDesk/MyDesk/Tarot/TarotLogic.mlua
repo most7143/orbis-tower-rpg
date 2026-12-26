@@ -11,7 +11,7 @@ script TarotLogic extends Logic
 	property ButtonComponent card1 = "ea9a3b4f-dcc6-48c8-a724-697d94190910"
 	property ButtonComponent card2 = "c8fa7ddc-bda1-44af-8e21-a1ed67e1227e"
 	property ButtonComponent card3 = "f7b353c6-daf6-4d67-ab87-1e1a0c5bc2d8"
-	-- 특성 3차(2026-12-15): 축복 4장(넓은 축복)·돌파 4장(쁘띠 초롱·유물 Book3)용 4번째 카드 (빌드 .builder-work/talent_build3/build_tarot.cjs)
+	-- 특성 3차(2026-12-15): 축복 4장(넓은 축복)·돌파 4장(쁘띠 초롱)용 4번째 카드 (빌드 .builder-work/talent_build3/build_tarot.cjs)
 	property ButtonComponent card4 = "a8f11e42-c8d2-4614-aaab-06d12d1fce5c"
 	-- 카드 자리 수(ChoiceIds "1"~"4"). 4장일 때 카드 간격 (3장 이하는 CardGap 그대로)
 	property integer MaxCards = 4
@@ -161,10 +161,8 @@ script TarotLogic extends Logic
 
 	@HideFromInspector
 	property table clickHandlers = {}
-	-- 마법의 서 2단계(사용자 확정 2026-11-29): 돌파 카드 아래 뒤로(직업 선택) · 다시 뽑기(스킬석) · 비용 칩
+	-- (2026-12-25 폐지) 옛 마법의 서 2단계 묶음(뒤로·다시 뽑기·비용 칩). 마법의 서 2단계는 MagicBookUI 의 돌파 상점이 맡으므로 늘 꺼 둔다
 	property string BookPath = "/ui/TarotUI/Choice/Pick/Book"
-	property Color BookCostColor = Color(1, 1, 1, 1)
-	property Color BookCostLackColor = Color(0.85, 0.27, 0.27, 1)
 	-- 오토 모드: 카드 등장 연출이 끝난 뒤 고르기까지 기다리는 시간(초)
 	property number AutoPickDelay = 0.6
 	-- 카드 설명 한 줄 최대 글자 수(넘으면 띄어쓰기에서 두 줄로)
@@ -178,10 +176,8 @@ script TarotLogic extends Logic
 		self._T.hoverHandlers = {}
 		self:InitJobSelect()
 		self:Bind(self.rerollBtn, function() self:OnReroll() end)
-		local bookBack = _EntityService:GetEntityByPath(self.BookPath .. "/Back")
-		if isvalid(bookBack) then self:Bind(bookBack.ButtonComponent, function() self:OnBookBack() end) end
-		local bookReroll = _EntityService:GetEntityByPath(self.BookPath .. "/Reroll")
-		if isvalid(bookReroll) then self:Bind(bookReroll.ButtonComponent, function() self:OnBookReroll() end) end
+		local oldBook = _EntityService:GetEntityByPath(self.BookPath)
+		if isvalid(oldBook) and oldBook.Enable then oldBook:SetEnable(false) end
 		local cards = { self.card1, self.card2, self.card3, self.card4 }
 		self._T.blessUi = false
 		self:InitSwapButtons()
@@ -1517,9 +1513,7 @@ script TarotLogic extends Logic
 		self._T.swapSeen = mgr.RerollOneSig
 		self._T.swapAnim = nil
 		local subText = "Lv." .. tostring(mgr.Level) .. " — 스킬 강화"
-		if self:IsBook(mgr) then
-			subText = self:BookJobName(mgr.BookJob)
-		elseif mgr.RunState == "BREAK" then
+		if mgr.RunState == "BREAK" then
 			local sk = self:ViewSkill(mgr, mgr.BreakSkill)
 			if sk ~= nil then subText = sk.name .. " 돌파" else subText = "구성원마다 1장 — 하나를 고르세요" end
 		end
@@ -2035,67 +2029,12 @@ script TarotLogic extends Logic
 		-- 재추첨 버튼: 스킬 카드에서 남은 횟수가 있을 때만 보이고 횟수를 표시한다.
 		if not isvalid(self.rerollBtn) then return end
 		local e = self.rerollBtn.Entity
-		local show = (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS") and mgr.Rerolls > 0 and not self:IsBook(mgr)
+		local show = (mgr.RunState == "CHOICE" or mgr.RunState == "BREAK" or mgr.RunState == "BLESS") and mgr.Rerolls > 0
 		if e.Enable ~= show then e:SetEnable(show) end
 		if show then
 			local s = "다시 뽑기 (" .. tostring(mgr.Rerolls) .. ")"
 			if e.TextGUIRendererComponent.Text ~= s then e.TextGUIRendererComponent.Text = s end
 		end
-	end
-
-	@ExecSpace("ClientOnly")
-	method boolean IsBook(Component mgr)
-		-- 마법의 서 돌파 카드(2단계)인지: BREAK 상태 + 고른 직업이 있음.
-		return mgr ~= nil and mgr.RunState == "BREAK" and (mgr.BookJob or "") ~= ""
-	end
-
-	@ExecSpace("ClientOnly")
-	method string BookJobName(string id)
-		-- 마법의 서 칩에 보일 직업 이름.
-		local names = { Hero = "히어로", Bishop = "비숍", NightLord = "나이트로드", Bowmaster = "보우마스터", Viper = "바이퍼" }
-		local j = self._T.jobById ~= nil and self._T.jobById[id] or nil
-		return names[id] or (j ~= nil and j.name) or id
-	end
-
-	@ExecSpace("ClientOnly")
-	method void UpdateBook(Component mgr)
-		-- 마법의 서 카드 모드: 뒤로·다시 뽑기·비용(스킬석 아이콘 + 수). 스킬석이 모자라면 다시 뽑기 비활성(입력 차단) + 수 빨강.
-		local root = _EntityService:GetEntityByPath(self.BookPath)
-		if not isvalid(root) then return end
-		local on = self:IsBook(mgr)
-		if root.Enable ~= on then root:SetEnable(on) end
-		if not on then return end
-		local cost = mgr.BookRerollCost
-		local lack = mgr.SkillStone < cost
-		local key = tostring(cost) .. "|" .. tostring(lack)
-		if self._T.bookKey == key then return end
-		self._T.bookKey = key
-		local t = _EntityService:GetEntityByPath(self.BookPath .. "/Cost/Text")
-		if isvalid(t) then
-			t.TextGUIRendererComponent.Text = tostring(cost)
-			t.TextGUIRendererComponent.FontColor = lack and self.BookCostLackColor or self.BookCostColor
-		end
-		_UIButtonLogic:SetDisabled(_EntityService:GetEntityByPath(self.BookPath .. "/Reroll"), lack)
-		log("[VRF] book reroll ui cost=" .. tostring(cost) .. " stone=" .. tostring(mgr.SkillStone) .. " disabled=" .. tostring(lack))
-	end
-
-	@ExecSpace("ClientOnly")
-	method void OnBookReroll()
-		-- 마법의 서 다시 뽑기: 스킬석으로 지금 직업의 돌파 카드를 다시 뽑는다 (서버가 비용 확인).
-		local mgr = self:GetManager()
-		if not self:IsBook(mgr) or mgr.SkillStone < mgr.BookRerollCost then return end
-		_MainPanelLogic:UiFx(_EntityService:GetEntityByPath(self.BookPath .. "/Reroll/FxExec"), "fx_execute")
-		mgr:RequestBookReroll()
-		log("[VRF] book reroll clicked cost=" .. tostring(mgr.BookRerollCost))
-	end
-
-	@ExecSpace("ClientOnly")
-	method void OnBookBack()
-		-- 마법의 서 뒤로: 직업 선택(1단계)으로.
-		local mgr = self:GetManager()
-		if not self:IsBook(mgr) then return end
-		mgr:RequestBookBack()
-		log("[VRF] book back clicked")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2125,7 +2064,6 @@ script TarotLogic extends Logic
 			self:UpdateTreasure(mgr, delta)
 			self:UpdateReroll(mgr)
 			self:UpdateSwap(mgr)
-			self:UpdateBook(mgr)
 			self:UpdateChoiceAnim(delta)
 			self:UpdateCardShine(delta)
 			self:UpdateBlessFx(delta)
