@@ -1,0 +1,79 @@
+@Logic
+script BgmLogic extends Logic
+	-- 배경 음악 (2026-12-27). 클라이언트에서만 재생한다.
+	-- 로비 = RunConfig.LobbyBgmRUID, 탑 = FloorTable.BgmRUID(지금 층). 층 칸이 비면 그 아래 층 중 가장 가까운 곡을 쓴다.
+	-- 곡은 SSD 원본 Sound/Bgm*.img 를 ogg 로 바꿔 직접 올린 RUID 만 쓴다 (MSW 공용 소리는 재생돼도 들리지 않는다).
+	property number Volume = 0.5
+	property number CheckInterval = 0.5
+	property string TowerMapName = "OrbisTower"
+	property string LobbyMapName = "Lobby"
+	@HideFromInspector
+	property string CurrentRUID = ""
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 곡 표를 읽는다.
+		self._T.floorBgm = {}
+		self._T.lobbyBgm = ""
+		self._T.timer = 0
+		local ft = _DataService:GetTable("FloorTable")
+		if ft ~= nil then
+			for i = 1, ft:GetRowCount() do
+				local f = tonumber(ft:GetCell(i, "Floor")) or i
+				self._T.floorBgm[f] = ft:GetCell(i, "BgmRUID") or ""
+			end
+		end
+		local rc = _DataService:GetTable("RunConfig")
+		if rc ~= nil then
+			for i = 1, rc:GetRowCount() do
+				local k = rc:GetCell(i, "Key")
+				if k == "LobbyBgmRUID" then self._T.lobbyBgm = rc:GetCell(i, "Value") or "" end
+				if k == "BgmVolume" then self.Volume = tonumber(rc:GetCell(i, "Value")) or self.Volume end
+			end
+		end
+		log("[VRF] bgm table loaded lobby=" .. self._T.lobbyBgm .. " vol=" .. tostring(self.Volume))
+	end
+
+	@ExecSpace("ClientOnly")
+	method string FloorBgm(integer floor)
+		-- 그 층의 곡. 비어 있으면 아래 층으로 내려가며 찾는다.
+		local t = self._T.floorBgm
+		if t == nil then return "" end
+		local f = floor
+		while f >= 1 do
+			local r = t[f]
+			if r ~= nil and r ~= "" then return r end
+			f = f - 1
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 지금 있는 맵·층에 맞는 곡으로 바꾼다.
+		if self._T.floorBgm == nil then return end
+		self._T.timer = (self._T.timer or 0) + delta
+		if self._T.timer < self.CheckInterval then return end
+		self._T.timer = 0
+		local lp = _UserService.LocalPlayer
+		if not isvalid(lp) then return end
+		local map = lp.CurrentMap
+		if not isvalid(map) then return end
+		local want = self.CurrentRUID
+		if map.Name == self.TowerMapName then
+			local mgr = map:GetComponent("script.TowerRunManager")
+			if mgr ~= nil then want = self:FloorBgm(mgr.Floor) end
+		elseif map.Name == self.LobbyMapName then
+			want = self._T.lobbyBgm or ""
+		end
+		if want == self.CurrentRUID then return end
+		self.CurrentRUID = want
+		if want == "" then
+			_SoundService:StopBGM(false)
+			log("[VRF] bgm stop map=" .. tostring(map.Name))
+		else
+			_SoundService:PlayBGM(want, self.Volume)
+			log("[VRF] bgm play " .. want .. " map=" .. tostring(map.Name))
+		end
+	end
+end
