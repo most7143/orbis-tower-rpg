@@ -1,0 +1,362 @@
+@Logic
+script RunGearRules extends Logic
+
+	-- 탑 장비(판 안 장비) 4단계 공용 규칙 — Docs/Plans/20261226-Run-Gear-V2.md 6절.
+	-- 서버(PlayerEngrave 뽑기·편성, TowerRunManager 판 시작)와 화면(도감·확률 툴팁)이 같은 함수를 쓴다.
+	-- 상태 표 state = { [Id] = { lv = 판 밖 레벨, cnt = 조각 } }. 유니크·레전더리는 줄이 있으면 해금, 일반·레어·에픽은 늘 해금.
+	-- 저장·동기화 글자 "Id:레벨:조각|…", 편성 글자 "어깨 유니크,어깨 레전더리,벨트 유니크,벨트 레전더리,신발 유니크,신발 레전더리"(빈 칸 = 자동).
+	property string TableName = "FloorGearTable"
+	property string ConfigName = "RunConfig"
+
+	method void Ensure()
+		-- 표(FloorGearTable)와 설정(RunConfig RunGear*·FloorGearOut*)을 처음 한 번 읽는다.
+		if self._T.ready then return end
+		local cfg = { drawPct = 50, rate = { 32, 27, 20, 14, 7 }, pity = 15, newFirst = 1, outStep = 0.046, outMax = 10, lockOn = 1, need = {} }
+		local needText = { "1,1,2,2,3,3,4,4,5,5", "1,1,2,2,3,3,4,4,5,5", "1,1,1,2,2,2,3,3,4,4", "1,1,1,1,2,2,2,2,3,3", "1,1,1,1,1,1,2,2,2,2" }
+		local ds = _DataService:GetTable(self.ConfigName)
+		if ds ~= nil then
+			for r = 1, ds:GetRowCount() do
+				local k = ds:GetCell(r, "Key") or ""
+				local v = ds:GetCell(r, "Value") or ""
+				local num = tonumber(v)
+				if k == "RunGearDrawPct" and num ~= nil then cfg.drawPct = math.max(0, math.min(100, num))
+				elseif k == "RunGearPity" and num ~= nil then cfg.pity = math.max(0, math.floor(num))
+				elseif k == "RunGearNewFirst" and num ~= nil then cfg.newFirst = math.floor(num)
+				elseif k == "RunGearLockOn" and num ~= nil then cfg.lockOn = math.floor(num)
+				elseif k == "FloorGearOutStep" and num ~= nil then cfg.outStep = math.max(0, num)
+				elseif k == "FloorGearOutMax" and num ~= nil then cfg.outMax = math.max(0, math.floor(num))
+				elseif k == "RunGearRate" and v ~= "" then
+					local rate = {}
+					for x in string.gmatch(v, "[^|,]+") do table.insert(rate, math.max(0, tonumber(x) or 0)) end
+					if #rate >= 5 then cfg.rate = rate end
+				else
+					local tier = tonumber(string.match(k, "^RunGearNeed(%d)$") or "")
+					if tier ~= nil and tier >= 1 and tier <= 5 and v ~= "" then needText[tier] = v end
+				end
+			end
+		end
+		for tier = 1, 5 do
+			local list = {}
+			for x in string.gmatch(needText[tier], "[^|,]+") do table.insert(list, math.max(1, math.floor(tonumber(x) or 1))) end
+			if #list == 0 then list = { 1 } end
+			cfg.need[tier] = list
+		end
+		local list = {}
+		local byId = {}
+		local t = _DataService:GetTable(self.TableName)
+		if t ~= nil then
+			for r = 1, t:GetRowCount() do
+				local id = t:GetCell(r, "Id") or ""
+				if id ~= "" then
+					local d = { id = id, idx = #list + 1, slot = math.max(1, math.min(3, math.floor(tonumber(t:GetCell(r, "Slot") or "") or 1))), tier = math.max(1, math.min(5, math.floor(tonumber(t:GetCell(r, "Grade") or "") or 0) + 1)), name = t:GetCell(r, "Name") or id, icon = t:GetCell(r, "IconRUID") or "", openFloor = math.max(0, math.floor(tonumber(t:GetCell(r, "OpenFloor") or "") or 0)) }
+					table.insert(list, d)
+					byId[id] = d
+				end
+			end
+		end
+		self._T.cfg = cfg
+		self._T.list = list
+		self._T.byId = byId
+		self._T.ready = t ~= nil
+	end
+
+	method table List()
+		-- 장비 39종 (표 순서). 칸: id, idx, slot(1 어깨·2 벨트·3 신발), tier(1~5), name, icon, openFloor.
+		self:Ensure()
+		return self._T.list or {}
+	end
+
+	method any Def(string id)
+		-- 장비 정의 하나 (없으면 nil).
+		self:Ensure()
+		return (self._T.byId or {})[id]
+	end
+
+	method table SlotList(integer slot)
+		-- 그 부위 장비를 도감 순서(등급 → 표 순서)로.
+		local out = {}
+		for tier = 1, 5 do
+			for _, d in ipairs(self:List()) do
+				if d.slot == slot and d.tier == tier then table.insert(out, d) end
+			end
+		end
+		return out
+	end
+
+	method any Cfg()
+		-- 설정 값 표 (drawPct, rate, pity, newFirst, outStep, outMax, lockOn, need).
+		self:Ensure()
+		return self._T.cfg
+	end
+
+	method boolean LockOn()
+		-- RunGearLockOn (0 이면 4단계 끔: 39종 전부 판에 나오고 판 밖 배율 1, 뽑기에 탑 장비 없음).
+		return self:Cfg().lockOn > 0
+	end
+
+	method integer MaxLv()
+		-- 판 밖 최대 레벨 (FloorGearOutMax).
+		return self:Cfg().outMax
+	end
+
+	method number OutMul(integer lv)
+		-- 판 밖 배율 = 1 + FloorGearOutStep × 레벨 (최대 레벨까지).
+		local c = self:Cfg()
+		return 1 + c.outStep * math.max(0, math.min(c.outMax, lv))
+	end
+
+	method integer Need(integer tier, integer lv)
+		-- 지금 레벨 lv 에서 다음 레벨로 가는 데 필요한 조각 수 (등급별 RunGearNeed1~5, 표가 짧으면 마지막 값).
+		local list = self:Cfg().need[math.max(1, math.min(5, tier))] or { 1 }
+		return list[lv + 1] or list[#list]
+	end
+
+	method table ParseState(string data)
+		-- "Id:레벨:조각|…" → state. 표에 없는 Id 는 버린다.
+		local st = {}
+		local maxLv = self:MaxLv()
+		for entry in string.gmatch(data or "", "[^|]+") do
+			local id, lv, cnt = string.match(entry, "^([^:]+):(%d+):(%d+)$")
+			if id ~= nil and self:Def(id) ~= nil then
+				st[id] = { lv = math.min(maxLv, math.floor(tonumber(lv) or 0)), cnt = math.floor(tonumber(cnt) or 0) }
+			end
+		end
+		return st
+	end
+
+	method string EncodeState(table state)
+		-- state → "Id:레벨:조각|…". 일반·레어·에픽은 레벨·조각이 0 이면 생략, 유니크·레전더리는 줄이 있으면(해금) 레벨 0 도 적는다.
+		local parts = {}
+		for _, d in ipairs(self:List()) do
+			local s = state[d.id]
+			if s ~= nil and (d.tier >= 4 or s.lv > 0 or s.cnt > 0) then
+				table.insert(parts, d.id .. ":" .. tostring(s.lv) .. ":" .. tostring(s.cnt))
+			end
+		end
+		return table.concat(parts, "|")
+	end
+
+	method boolean Owned(table state, any d)
+		-- 해금됐는지: 일반·레어·에픽은 늘, 유니크·레전더리는 상태 줄이 있을 때.
+		if d == nil then return false end
+		return d.tier <= 3 or state[d.id] ~= nil
+	end
+
+	method integer LvOf(table state, string id)
+		-- 판 밖 레벨 (없으면 0).
+		local s = state[id]
+		if s == nil then return 0 end
+		return s.lv
+	end
+
+	method boolean IsCand(table state, any d, integer floor)
+		-- 뽑기 후보인지: 등장 층(OpenFloor)에 닿았고 판 밖 최대 레벨이 아닌 장비.
+		if d.openFloor > floor then return false end
+		return self:LvOf(state, d.id) < self:MaxLv()
+	end
+
+	method boolean HasCand(table state, integer floor)
+		-- 뽑기 후보가 하나라도 있는지.
+		for _, d in ipairs(self:List()) do
+			if self:IsCand(state, d, floor) then return true end
+		end
+		return false
+	end
+
+	method table Weights(table state, integer floor)
+		-- 등급 가중치 5개 (후보가 없는 등급은 0).
+		local has = { false, false, false, false, false }
+		for _, d in ipairs(self:List()) do
+			if self:IsCand(state, d, floor) then has[d.tier] = true end
+		end
+		local rate = self:Cfg().rate
+		local w = {}
+		for tier = 1, 5 do
+			if has[tier] then w[tier] = rate[tier] or 0 else w[tier] = 0 end
+		end
+		return w
+	end
+
+	method table Odds(table state, integer floor)
+		-- 지금 층·상태 기준 등급 확률(%) 5개 (확률 툴팁용).
+		local w = self:Weights(state, floor)
+		local sum = 0
+		for tier = 1, 5 do sum = sum + w[tier] end
+		local out = {}
+		for tier = 1, 5 do
+			if sum > 0 then out[tier] = w[tier] / sum * 100 else out[tier] = 0 end
+		end
+		return out
+	end
+
+	method any Roll(table state, integer floor, integer pity)
+		-- 탑 장비 한 번 굴림 → { def, forced(천장 확정), hiCand(유니크 이상 후보가 있었는지) }. 후보가 없으면 nil. 상태는 바꾸지 않는다.
+		local c = self:Cfg()
+		local w = self:Weights(state, floor)
+		local hiCand = (w[4] + w[5]) > 0
+		local forced = false
+		if hiCand and c.pity > 0 and pity + 1 >= c.pity then
+			-- 천장: 유니크 이상만 (유니크:레전더리 = 가중치 비율)
+			forced = true
+			w[1] = 0
+			w[2] = 0
+			w[3] = 0
+		end
+		local sum = 0
+		for tier = 1, 5 do sum = sum + w[tier] end
+		if sum <= 0 then return nil end
+		local r = _UtilLogic:RandomDouble() * sum
+		local tier = 5
+		for i = 1, 5 do
+			r = r - w[i]
+			if w[i] > 0 and r <= 0 then
+				tier = i
+				break
+			end
+		end
+		if w[tier] <= 0 then
+			for i = 5, 1, -1 do
+				if w[i] > 0 then tier = i break end
+			end
+		end
+		local cands = {}
+		local fresh = {}
+		for _, d in ipairs(self:List()) do
+			if d.tier == tier and self:IsCand(state, d, floor) then
+				table.insert(cands, d)
+				if not self:Owned(state, d) then table.insert(fresh, d) end
+			end
+		end
+		if #cands == 0 then return nil end
+		-- 못 얻은 장비 먼저 (RunGearNewFirst)
+		if c.newFirst > 0 and #fresh > 0 then cands = fresh end
+		return { def = cands[_UtilLogic:RandomIntegerRange(1, #cands)], forced = forced, hiCand = hiCand }
+	end
+
+	method string Grant(table state, any d, boolean quiet)
+		-- 장비 하나 획득 처리(state 를 바꾼다) → 결과 토큰 "G.Id.N"(해금) · "G.Id.U3"(판 밖 Lv.3 이 됨) · "G.Id.C"(조각만 +1).
+		local s = state[d.id]
+		if s == nil then
+			s = { lv = 0, cnt = 0 }
+			state[d.id] = s
+			if d.tier >= 4 then return "G." .. d.id .. ".N" end
+		end
+		s.cnt = s.cnt + 1
+		local up = false
+		local maxLv = self:MaxLv()
+		while s.lv < maxLv and s.cnt >= self:Need(d.tier, s.lv) do
+			s.cnt = s.cnt - self:Need(d.tier, s.lv)
+			s.lv = s.lv + 1
+			up = true
+		end
+		if up then
+			if not quiet then log("[VRF] rungear levelup id=" .. d.id .. " lv=" .. tostring(s.lv) .. " cnt=" .. tostring(s.cnt)) end
+			return "G." .. d.id .. ".U" .. tostring(s.lv)
+		end
+		return "G." .. d.id .. ".C"
+	end
+
+	method any ParseToken(string token)
+		-- 뽑기 결과 토큰 "G.Id.N|U3|C" → { def, kind("N"·"U"·"C"), lv }. 탑 장비 토큰이 아니면 nil.
+		local id, kind, lv = string.match(token or "", "^G%.([^%.]+)%.(%a)(%d*)$")
+		if id == nil then return nil end
+		local d = self:Def(id)
+		if d == nil then return nil end
+		return { def = d, kind = kind, lv = math.floor(tonumber(lv) or 0) }
+	end
+
+	method integer LoadIndex(integer slot, integer tier)
+		-- 편성 칸 번호 1~6: (부위 - 1) × 2 + (유니크 1·레전더리 2).
+		return (slot - 1) * 2 + (tier - 3)
+	end
+
+	method table ParseLoadout(string s)
+		-- 편성 글자 → 6칸 Id 배열 (빈 칸은 "").
+		local out = {}
+		for part in string.gmatch((s or "") .. ",", "([^,]*),") do
+			if #out >= 6 then break end
+			table.insert(out, part)
+		end
+		while #out < 6 do table.insert(out, "") end
+		return out
+	end
+
+	method any Resolve(table state, string loadout)
+		-- 편성 6칸을 확정한다 → { ids = 6칸 Id("" = 빔), auto = 6칸(자동으로 채웠는지) }.
+		-- 고른 칸이 비었거나 그 장비가 해금 안 됐거나 부위·등급이 안 맞으면 자동: 판 밖 레벨 높은 것 → OpenFloor 큰 것 → 표 순서 앞.
+		local pick = self:ParseLoadout(loadout)
+		local ids = {}
+		local auto = {}
+		for slot = 1, 3 do
+			for tier = 4, 5 do
+				local k = self:LoadIndex(slot, tier)
+				local d = self:Def(pick[k] or "")
+				if d ~= nil and d.slot == slot and d.tier == tier and state[d.id] ~= nil then
+					ids[k] = d.id
+					auto[k] = false
+				else
+					local best = nil
+					for _, c in ipairs(self:List()) do
+						if c.slot == slot and c.tier == tier and state[c.id] ~= nil then
+							if best == nil then
+								best = c
+							else
+								local a = state[c.id].lv
+								local b = state[best.id].lv
+								if a > b or (a == b and c.openFloor > best.openFloor) then best = c end
+							end
+						end
+					end
+					ids[k] = best ~= nil and best.id or ""
+					auto[k] = true
+				end
+			end
+		end
+		return { ids = ids, auto = auto }
+	end
+
+	@ExecSpace("ClientOnly")
+	method any LocalEngrave()
+		-- 화면: 내 PlayerEngrave (없으면 nil).
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerEngrave")
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean OpenLocal()
+		-- 화면: 탑 장비 기능이 열렸는지 (UnlockTable RunGear 또는 디버그 강제 해금, RunGearLockOn 0 이면 닫힘).
+		if not self:LockOn() then return false end
+		---@type PlayerEngrave
+		local eng = self:LocalEngrave()
+		if eng ~= nil and eng.RunGearForce then return true end
+		return _UnlockRules:ReadyLocal() and _UnlockRules:IsOpenLocal("RunGear")
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer FloorLocal()
+		-- 화면: 등장 판정에 쓰는 최고 클리어 층 (디버그로 바꿔 둔 값이 있으면 그 값).
+		---@type PlayerEngrave
+		local eng = self:LocalEngrave()
+		if eng == nil then return 0 end
+		if eng.RunGearFloorDbg > 0 then return eng.RunGearFloorDbg end
+		return math.max(0, math.floor(eng.ClearedFloor or 0))
+	end
+
+	@ExecSpace("ClientOnly")
+	method table StateLocal()
+		-- 화면: 내 탑 장비 상태 (동기화 값 RunGearData).
+		---@type PlayerEngrave
+		local eng = self:LocalEngrave()
+		if eng == nil then return {} end
+		return self:ParseState(eng.RunGearData)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean CanDrawLocal()
+		-- 화면: 열쇠 뽑기에서 탑 장비 후보가 남아 있는지 (기능이 열렸을 때만).
+		if not self:OpenLocal() then return false end
+		return self:HasCand(self:StateLocal(), self:FloorLocal())
+	end
+
+end

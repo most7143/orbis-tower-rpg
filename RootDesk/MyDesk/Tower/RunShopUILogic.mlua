@@ -2,11 +2,12 @@
 script RunShopUILogic extends Logic
 
 	-- 판 안 하단 상점 (ui/RunShopUI, 그룹 정렬 8 = 전투 HUD 위). 서버 TowerRunManager 의 Shop* Sync 값을 읽어 표시만 한다.
-	-- "롤체식 정리 2차안"(2026-12-04 확정): 카드 = 등급색 테두리 + 큰 그림(아틀라스 한 칸) + 키워드 1~2줄 + 아래 띠(이름·가격).
+	-- "롤체식 정리 2차안"(2026-12-04 확정): 카드 = 등급색 테두리 + 큰 그림(아틀라스 한 칸) + 키워드 1~2줄 + 아래 띠(이름·가격)
+	-- + 오른쪽 위 어두운 사각 판(능력치 기호 / 스킬·빌드 아이콘, 2026-12-27).
 	-- 카드를 누르면 바로 구매, 길게 누르면 툴팁. 왼쪽 = 메소·레벨업·리롤, 카드 위 줄 = Lv·경험치·등급 확률·잠금.
 	-- 카드 문자열: "종류|참조|등급|가격|아이콘|값|대상|이름|설명|그림키|키워드" (종류 skill/stat/item/break).
 	-- 마법의 서 돌파 상점(2026-12-26): 서버 ShopBreakSkill == "@book" 이면 띠가 고른 직업 색으로 바뀌고 카드 5칸 = 그 직업 돌파(돌파석으로 구매, 값 BookCost), 리롤 = 돌파석 BookRerollCost.
-	-- 메소 칩 자리 = 돌파석 아이콘 + 개수, 레벨업·행운 막대·이자 표시·위 줄은 숨김, 띠 위 오른쪽에 [뒤로]·[나가기] (UpdateBook).
+	-- 메소 판은 평소와 같다(메소·이자 | 돌파석, 2026-12-27), 레벨업·행운 막대·위 줄은 숨김, 띠 위에 초상 버튼·[출발] (UpdateBook).
 
 	-- RunShopUI 바인딩 (UIBuilder bind 로 주입)
 	property Entity root = "00e4f4c1-8267-4e83-998a-752cd1eea793"
@@ -29,6 +30,9 @@ script RunShopUILogic extends Logic
 	property Entity luckFill = "f1c408a5-49f0-48ce-ab26-a67d13fee3d3"
 	property Entity luckHit = "04752a7d-3ab9-43a3-ad47-ca193b5391c3"
 	property Entity goldFlash = "1e2eb3c3-4cb3-4942-8341-632ce8d2077d"
+	-- 메소 판 안 돌파석(2026-12-27): 숫자 글자 / 누르면 돌파석 툴팁이 뜨는 칸 (빌드 .builder-work/shop_badge/build.cjs)
+	property TextGUIRendererComponent stoneText = "6fe653c6-919b-46b0-acd9-f12e81ccb53c"
+	property Entity stoneHit = "90323902-e524-4257-9e9a-3fa4baf35c26"
 	-- 이자 점 개수(기본 상한까지 표시), 행운 막대 채움 최대 폭, 막대가 차오르는 초
 	-- 돌파 상점 상태(2026-12-26 A안): 서버 ShopBreakSkill == "@book" 인 동안 띠가 금색 "LIMIT BREAK" 상점이 되고 돌파석으로 산다
 	-- (정해진 정예를 깬 그 자리에서 열린다. 띠 바탕은 그대로, 윗변 선·카드 테두리만 금색. 직업마다 다른 색은 쓰지 않는다)
@@ -39,7 +43,7 @@ script RunShopUILogic extends Logic
 	property ButtonComponent btnBookLeave = "0a6ebe0b-c146-480d-b295-0a3856e616b4"
 	property Entity bookWho = "872f3cfe-4929-43eb-b5b3-96c8bc3a9ab2"
 	property Entity bookTag = "869757dc-2716-4c6e-9976-453451ecf042"
-	-- 돌파석·메소 아이콘(메소 칩·리롤 값·카드 값 자리에서 서로 바꿔 끼운다)
+	-- 돌파석·메소 아이콘(리롤 값·카드 값 자리에서 서로 바꿔 끼운다. 메소 판은 메소·돌파석을 늘 함께 보인다)
 	property string BookStoneIcon = "ef5f462993df4bb4869dfcc36cbaab5e"
 	property string MesoIcon = "87fe31a09da8405c9d494c126bf29e28"
 	-- 돌파 카드 어두운 바탕 색 (테두리 = FrameColors 6번째 금색, 아래 띠 = BandColors 6번째)
@@ -64,23 +68,28 @@ script RunShopUILogic extends Logic
 	property number LongPress = 0.45
 	property number XpFillWidth = 176
 	property string StarFull = "e3ee1e458fa84c54b1d8efb534e3fb9e"
-	-- 카드 종류 모서리 아이콘(2026-12-07): 스킬 = 원본 마스터리북(02290245), 능력치 = 원본 주문서(02040020), 소비 = 그 아이템 그림
+	-- 카드 오른쪽 위 어두운 사각 판(Badge) 안 그림(2026-12-27 사용자 확정): 능력치·장비 카드 = 능력치 기호(아래 StatBadgeMap), 스킬·돌파 카드 = 그 스킬·빌드 아이콘
+	-- (아이콘이 없으면 원본 마스터리북 02290245), 물약·그 밖 = 판 숨김.
 	property string KindSkillIcon = "5a131f8be3f44579aa80f06ce2c11cbd"
-	property string KindStatIcon = "6b0811638a374a4c9a603efa20b8bdbf"
+	-- 능력치 기호 표 "효과 키=아이콘 RUID=이름" (효과 키 → 그림은 여기 한 곳에서만 정한다). 그림 = 2012 원본 "○○ 상승" 버프 아이템 2배,
+	-- 목록·원본 경로 output/ui/shop_stat_icons/manifest.json. 능력치 카드는 카드의 효과 키(탐욕 Greed = 공격력), 장비 카드는 FloorGearTable Effects 의 첫 능력치.
+	property string StatBadgeMap = "AtkPct=aa96a4e59a4f4e098596932f635f6709=공격력,Greed=aa96a4e59a4f4e098596932f635f6709=공격력,Crit=f99485376e024e09b823da42df39ff75=치명타 확률,CritDmg=d3d85b601e7348de80b5df84750ff331=치명타 피해,HpPct=bf4db2f577bf421bb59f256faeb44b06=최대 체력,DefPct=2b21fd3ea3d84e09b3d1082d4c78feb0=방어력,Speed=feddc560b7474a31a1e1f37d175aa44b=공격 속도,CdReduce=3424779701db43808621c927cccb46f4=쿨타임 감소,RelicMana=b068a9be99dc4f98bf5a31e1d0567357=마나 회복"
 	property string StarEmpty = "9e25940fa3404e1390a0151140c5acba"
 	-- 카드 그림 아틀라스 (2026-12-06 .builder-work/run_shop/impl/gen_atlas2x.py): 2배 해상도 그림(칸 620×260)을 UI 에선 310×130 으로 표시.
 	-- 한 장 = 3열×7행(1860×1820, 2048 이하라 엔진이 줄이지 않음). 키 순서 = 칸 번호, 장 = 칸 번호 // 21.
+	-- 7번째 장(2026-12-27 .builder-work/shop_art_fill/make.py): 칸이 없어 아이콘 확대로 나오던 스킬 4종·전용 패시브 5종 + 옛 장의 아이콘 칸 3종(H12·A08·A21)을 원본 이펙트로.
+	-- 같은 키가 두 번 나오면 뒤의 칸을 쓴다. '_' 는 6번째 장의 빈 칸 자리 채움(지우면 뒤 칸 번호가 밀린다).
 	property integer AtlasCols = 3
 	property integer AtlasSheetRows = 7
-	property string AtlasSheets = "753deed1212544aca49d56432dd4193b,de5ff2d0e7ac45bcb65354fd2239af15,8fd70f26e8a44ea9aeb995e3b8604c6f,64526fb7fb2f4e9ea65030feab9a621e,f8b79eb47b9046dd8b2ca15ba8126e7b,d1c973a94e7243dd930a5dc160b5046b"
+	property string AtlasSheets = "753deed1212544aca49d56432dd4193b,de5ff2d0e7ac45bcb65354fd2239af15,8fd70f26e8a44ea9aeb995e3b8604c6f,64526fb7fb2f4e9ea65030feab9a621e,f8b79eb47b9046dd8b2ca15ba8126e7b,d1c973a94e7243dd930a5dc160b5046b,283bf6950cfa4142a258ebce543a2e96"
 	property number CellW = 310
 	property number CellH = 130
-	property string AtlasKeys = "H01,H02,H05,H06,H07,H08,H09,H10,H11,H12,H13,H14,H15,WarriorFinalAttack,PaladinSlashBlast,PaladinBlast,PaladinSanctuary,DarkKnightSlashBlast,B01,B02,B03,B04,B05,B06,B07,B08,B10,B12,B13,B14,B15,N01,N04,N05,N07,N08,N09,N10,N11,N14,N15,A01,A04,A05,A06,A07,A08,A10,A12,A14,A15,V01,V03,V08,V09,V10,V12,V13,V14,V15,H20,H21,H22,H23,H24,H25,H26,H27,H30,H31,H32,H33,B20,B21,B22,B23,B24,B25,B26,N20,N21,N22,N23,N24,N25,N26,N27,N28,N29,A20,A21,A22,A23,A24,A25,A26,A27,A28,A29,A30,V20,V21,V23,V24,V25,V26,V27,V28,V29,V30,V31,V32,B30,B31,B32,N30,Hero,Bishop,NightLord,Bowmaster,Viper,Red,Elixir,Pill,Power"
+	property string AtlasKeys = "H01,H02,H05,H06,H07,H08,H09,H10,H11,H12,H13,H14,H15,WarriorFinalAttack,PaladinSlashBlast,PaladinBlast,PaladinSanctuary,DarkKnightSlashBlast,B01,B02,B03,B04,B05,B06,B07,B08,B10,B12,B13,B14,B15,N01,N04,N05,N07,N08,N09,N10,N11,N14,N15,A01,A04,A05,A06,A07,A08,A10,A12,A14,A15,V01,V03,V08,V09,V10,V12,V13,V14,V15,H20,H21,H22,H23,H24,H25,H26,H27,H30,H31,H32,H33,B20,B21,B22,B23,B24,B25,B26,N20,N21,N22,N23,N24,N25,N26,N27,N28,N29,A20,A21,A22,A23,A24,A25,A26,A27,A28,A29,A30,V20,V21,V23,V24,V25,V26,V27,V28,V29,V30,V31,V32,B30,B31,B32,N30,Hero,Bishop,NightLord,Bowmaster,Viper,Red,Elixir,Pill,Power,_,B11,N06,A11,V22,PS_Hero,PS_Bishop,PS_NightLord,PS_Bowmaster,PS_Viper,H12,A08,A21"
 	-- 등급 1~6(일반·레어·에픽·유니크·레전더리·럭키) 테두리 / 바탕 / 아래 띠 색 "r,g,b;..."
 	-- 6번 럭키 = 황금 진열 금테 (2026-12-10: 쓰이지 않던 붉은 색을 밝은 금색으로. 4번 유니크 황토색보다 밝고 바탕이 연한 금)
 	property string FrameColors = "0.580,0.580,0.580;0.305,0.464,0.655;0.462,0.337,0.629;0.774,0.617,0.186;0.490,0.761,0.199;1.000,0.840,0.300"
 	property string GradColors = "0.660,0.660,0.660;0.399,0.545,0.721;0.544,0.431,0.695;0.830,0.685,0.290;0.569,0.818,0.302;1.000,0.930,0.620"
-	-- 2026-12-12 사용자 확정(A안): 아래 이름 띠 색 = 카드 종류 (스킬·돌파 보라 / 아이템 주황 / 능력치 초록). 테두리·바탕은 그대로 등급 색. 그 밖의 종류(저금통 등)는 BandColors(등급)
+	-- 2026-12-12 사용자 확정(A안): 아래 이름 띠 색 = 카드 종류 (스킬·돌파 보라 / 아이템 주황 / 능력치 초록). 테두리·바탕은 그대로 등급 색. 그 밖의 종류는 BandColors(등급)
 	property string KindBandColors = "skill=0.380,0.250,0.600;break=0.380,0.250,0.600;item=0.640,0.370,0.120;stat=0.180,0.480,0.270;gear=0.150,0.470,0.470"
 	property string BandColors = "0.186,0.186,0.186;0.120,0.151,0.187;0.151,0.127,0.183;0.210,0.180,0.097;0.156,0.208,0.100;0.360,0.260,0.040"
 	-- 소리는 _UISoundLogic:Play(키)로 낸다(2026-12-06, UI-Kit-Guide "UI 소리 기준"): 구매 buy / 돌파 고름 success / 리롤 reroll /
@@ -137,8 +146,12 @@ script RunShopUILogic extends Logic
 		self._T.red = {}
 		self._T.tagBase = {}
 		self._T.lastMeso = nil
+		self._T.lastStone = nil
 		self._T.lastLevel = nil
 		self._T.rerollAt = -100
+		-- 칸별 오른쪽 위 판이 능력치 기호일 때 그 효과 키(아니면 nil), 표에 없는 키를 한 번만 알리기 위한 기록
+		self._T.badgeStat = {}
+		self._T.badgeNoMap = {}
 		-- 황금 진열·이자 표시 상태
 		self._T.goldCard = {}
 		self._T.lastGoldSeq = nil
@@ -150,8 +163,6 @@ script RunShopUILogic extends Logic
 		self._T.luckW = nil
 		self._T.luckTarget = 1
 		self._T.infoPress = nil
-		-- 2단계: 저금통 깨기 신호 (처음 본 값은 기준만)
-		self._T.lastPiggySeq = nil
 		self._T.atlas = {}
 		local n = 0
 		for k in string.gmatch(self.AtlasKeys, "[^,]+") do
@@ -233,16 +244,16 @@ script RunShopUILogic extends Logic
 				if isvalid(badge) then
 					self:On(badge, ButtonClickEvent, function()
 						if self._T.cardData[idx] == nil then return end
-						if _TooltipLogic:IsShowing(card) then _TooltipLogic:Hide() return end
-						self:ShowTip(idx)
-						log("[VRF] shop badge tip card=" .. tostring(idx))
+						if _TooltipLogic:IsShowing(card) or _TooltipLogic:IsShowing(badge) then _TooltipLogic:Hide() return end
+						self:ShowBadgeTip(idx)
+						log("[VRF] shop badge tip card=" .. tostring(idx) .. " stat=" .. tostring(self._T.badgeStat[idx]))
 					end)
-					_TooltipLogic:Register(badge, function() self:ShowTip(idx) end)
+					_TooltipLogic:Register(badge, function() self:ShowBadgeTip(idx) end)
 				end
 			end
 		end
-		-- 이자 칩·행운 막대: 누르면(짧게·길게) 툴팁. 버튼이 아니라 클릭 이벤트 대신 터치로 받는다
-		for _, info in ipairs({ { e = self.mesoChip, k = "interest" }, { e = self.luckHit, k = "luck" } }) do
+		-- 메소 판(이자)·판 안 돌파석 칸·행운 막대: 누르면(짧게·길게) 툴팁. 버튼이 아니라 클릭 이벤트 대신 터치로 받는다
+		for _, info in ipairs({ { e = self.mesoChip, k = "interest" }, { e = self.stoneHit, k = "stone" }, { e = self.luckHit, k = "luck" } }) do
 			local kind = info.k
 			local ent = info.e
 			if isvalid(ent) then
@@ -258,6 +269,8 @@ script RunShopUILogic extends Logic
 		-- 단축키 (2026-12-05 사용자 요청): F = 레벨업, D = 리롤 (상점 띠가 보이고 버튼을 쓸 수 있을 때만)
 		self._T.keyH = _InputService:ConnectEvent(KeyDownEvent, function(e)
 			if not isvalid(self.root) or not self.root.Enable then return end
+			-- 튜토리얼 가림막(상점 설명 등)이 떠 있는 동안은 단축키도 받지 않는다
+			if _EquipTutorialLogic:IsOn() then return end
 			local m = self:Mgr()
 			if m == nil then return end
 			if e.key == KeyboardKey.F and isvalid(self.btnLevel) then
@@ -446,10 +459,10 @@ script RunShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method integer TalentCardCost(Component m, table c)
-		-- 특성 '개업 할인'(서버 TalentSaleCost와 같은 식): 남은 장 수가 있으면 가격 −OpenSaleCut (최소 0). 돌파·설치된 저금통·0원은 그대로.
+		-- 특성 '개업 할인'(서버 TalentSaleCost와 같은 식): 남은 장 수가 있으면 가격 −OpenSaleCut (최소 0). 돌파·0원은 그대로.
 		if c == nil then return 0 end
 		local cost = math.floor(c.cost or 0)
-		if m == nil or m.ShopSaleLeft <= 0 or cost <= 0 or c.kind == "break" or (c.kind == "piggy" and c.target == 1) then return cost end
+		if m == nil or m.ShopSaleLeft <= 0 or cost <= 0 or c.kind == "break" then return cost end
 		return math.max(0, cost - m.OpenSaleCut)
 	end
 
@@ -622,12 +635,12 @@ script RunShopUILogic extends Logic
 			-- 다시 보일 때: 카드는 빈 칸에서 새로 올라오고, 메소·레벨은 굴리지 않고 바로 넣는다
 			self._T.cardStr = { "", "", "", "", "" }
 			self._T.lastMeso = nil
+			self._T.lastStone = nil
 			self._T.lastLevel = nil
 			-- 다시 보일 때(판 시작·재접속)는 황금 연출 없이 현재 값만, 점·막대도 바로
 			self._T.lastGoldSeq = nil
 			self._T.lastPips = nil
 			self._T.luckW = nil
-			self._T.lastPiggySeq = nil
 			self._T.lastFreeSeq = nil
 			self._T.lastBothFx = nil
 		end
@@ -640,15 +653,8 @@ script RunShopUILogic extends Logic
 			self._T.lastGoldSeq = m.ShopGoldSeq
 			self:StartGoldFx(m)
 		end
-		-- 저금통 깨기 신호
-		if self._T.lastPiggySeq == nil then
-			self._T.lastPiggySeq = m.ShopPiggySeq
-		elseif m.ShopPiggySeq ~= self._T.lastPiggySeq then
-			self._T.lastPiggySeq = m.ShopPiggySeq
-			self:OnPiggyBreak(m)
-		end
 		local goldFx = self:GoldFxOn()
-		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopPiggy) .. ":" .. tostring(m.ShopPiggySlot) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable) .. ":" .. tostring(m.ShopFreeLeft) .. ":" .. tostring(m.ShopSaleLeft) .. ":" .. tostring(m.SkillStone) .. ":" .. tostring(m.BookCost) .. ":" .. m.BookJob .. ":" .. tostring(m.BookRerollCost) .. ":" .. tostring(m.BookWho)
+		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable) .. ":" .. tostring(m.ShopFreeLeft) .. ":" .. tostring(m.ShopSaleLeft) .. ":" .. tostring(m.SkillStone) .. ":" .. tostring(m.BookCost) .. ":" .. m.BookJob .. ":" .. tostring(m.BookRerollCost) .. ":" .. tostring(m.BookWho) .. ":" .. m.FloorGear
 		-- 죽은 효과 정리 B6: 깨달음(두 장 모두 얻기) 신호 → 대박 소리
 		if self._T.lastBothFx == nil then
 			self._T.lastBothFx = m.BreakBothFx
@@ -712,8 +718,6 @@ script RunShopUILogic extends Logic
 		-- 띠 바탕 색은 건드리지 않는다. 카드·지갑·리롤 값은 바로 다음 Refresh 가 다시 그린다.
 		self._T.bookLook = on
 		self._T.sig = ""
-		-- 메소 ↔ 돌파석 숫자는 굴리지 않고 바로 바꾼다
-		self._T.lastMeso = nil
 		self._T.whoSig = nil
 		if isvalid(self.bookFx) then
 			self.bookFx:SetEnable(on)
@@ -1076,26 +1080,22 @@ script RunShopUILogic extends Logic
 		end
 		self:DrawOdds(m)
 		if lvUp then self:OnShopLevelUp(fromLv, lv) end
-		-- 메소: 바뀌면 0.3초 숫자 굴림(처음·다시 보일 때는 바로)
+		-- 메소 판(2026-12-27): 메소 아이콘+숫자 · +이자 · 이자 구슬 | 돌파석 아이콘+숫자 를 늘 함께 보인다(돌파 상점 중에도 같은 판).
+		-- 숫자는 바뀌면 0.3초 굴림(처음·다시 보일 때는 바로)
 		local meso = m.Meso
-		-- 돌파 상점 중에는 메소 자리에 돌파석 아이콘 + 개수, 이자 표시·행운 막대·레벨업·위 줄(상점 레벨·확률·잠금)은 숨긴다
-		if book then meso = m.SkillStone end
-		if isvalid(self.mesoChip) then
-			local wi = book and self.BookStoneIcon or self.MesoIcon
-			if self._T.walletIcon ~= wi then
-				self._T.walletIcon = wi
-				self:SetImg(self.mesoChip:GetChildByName("Icon"), wi)
-				if isvalid(self.btnReroll) then self:SetImg(self.btnReroll.Entity:GetChildByName("CIc"), wi) end
-			end
+		local stone = m.SkillStone
+		-- 리롤 값 아이콘만 돌파 상점 중에 돌파석으로 바꿔 끼운다. 돌파 상점 중에는 행운 막대·레벨업·위 줄(상점 레벨·확률·잠금)을 숨긴다
+		local wi = book and self.BookStoneIcon or self.MesoIcon
+		if self._T.walletIcon ~= wi then
+			self._T.walletIcon = wi
+			if isvalid(self.btnReroll) then self:SetImg(self.btnReroll.Entity:GetChildByName("CIc"), wi) end
 		end
-		if isvalid(self.interestGain) then self:Show(self.interestGain.Entity, not book) end
-		self:Show(self.interestPips, not book)
 		self:Show(self.luckBar, not book)
 		if isvalid(self.btnLevel) then self:Show(self.btnLevel.Entity, not book) end
 		if isvalid(self.odds) then self:Show(self.odds.Parent, not book) end
 		if self._T.bookViewLog ~= book then
 			self._T.bookViewLog = book
-			log("[VRF] book strip view book=" .. tostring(book) .. " wallet=" .. tostring(meso) .. " hidden=" .. (book and "Up,Luck,Mp/Gain,Mp/Pips,Top" or "none"))
+			log("[VRF] book strip view book=" .. tostring(book) .. " meso=" .. tostring(meso) .. " stone=" .. tostring(stone) .. " hidden=" .. (book and "Up,Luck,Top" or "none"))
 		end
 		if self._T.lastMeso == nil then
 			self:SetText(self.mesoText, tostring(meso))
@@ -1103,6 +1103,13 @@ script RunShopUILogic extends Logic
 			_MainPanelLogic:UiCountTo(self.mesoText, self._T.lastMeso, meso, 0.3, "")
 		end
 		self._T.lastMeso = meso
+		if self._T.lastStone == nil then
+			self:SetText(self.stoneText, tostring(stone))
+		elseif self._T.lastStone ~= stone and isvalid(self.stoneText) then
+			_MainPanelLogic:UiCountTo(self.stoneText, self._T.lastStone, stone, 0.3, "")
+		end
+		if self._T.lastStone ~= stone then log("[VRF] shop wallet view meso=" .. tostring(meso) .. " stone=" .. tostring(stone) .. " book=" .. tostring(book)) end
+		self._T.lastStone = stone
 		self:SetText(self.levelCost, tostring(m.ShopLevelUpCost))
 		self:DrawLevelCostColor(m)
 		-- 죽은 효과 정리 B1: 돌파 상점 중 리롤 = 다시 굴리기(Rerolls 남음 + 남은 돌파 있음), 가격 0 초록
@@ -1182,12 +1189,6 @@ script RunShopUILogic extends Logic
 			local card = self:Card(i)
 			if self._T.buyAnim[i] ~= nil or self._T.swap[i] then
 				-- 연출이 끝나면 다시 그린다
-			elseif old ~= nil and s == "" and string.match(old, "^piggy|[^|]*|[^|]*|[^|]*|[^|]*|[^|]*|1|") ~= nil and isvalid(card) and self._T.cardData[i] ~= nil then
-				-- 설치된 저금통 칸이 깨짐 신호(ShopPiggySeq)보다 먼저 비워져 도착한 경우: 구매처럼 위로 사라지게 한다 (테스트 중 수정 2026-12-10)
-				local pos = _MainPanelLogic:UiTakeBase(card)
-				self._T.buyAnim[i] = { t = 0, base = Vector2(pos.x, pos.y) }
-				card.ButtonComponent.Enable = false
-				log("[VRF] piggy fx late slot=" .. tostring(i))
 			elseif old ~= nil and s ~= "" and s ~= old and isvalid(card) then
 				moved = moved + 1
 				if old ~= "" then
@@ -1353,7 +1354,7 @@ script RunShopUILogic extends Logic
 		local art = child("Art")
 		local idx = self._T.atlas[c.art]
 		if idx == nil and c.kind == "break" then idx = nil end
-		-- 층 장비는 아틀라스를 안 쓰고 아이콘 확대만 (Id 'A01' 등이 다른 아틀라스 키와 겹침)
+		-- 판 안 장비는 아틀라스를 안 쓰고 아이콘 확대만
 		if c.kind == "gear" then idx = nil end
 		local atlas = art:GetChildByName("Atlas")
 		local big = art:GetChildByName("Big")
@@ -1372,34 +1373,57 @@ script RunShopUILogic extends Logic
 			self:SetImg(big, c.icon)
 			big.SpriteGUIRendererComponent.Color = Color(dim, dim, dim, 1)
 		end
-		-- 모서리 칸 = 카드 종류 (큰 그림과 겹치지 않게 스킬·능력치는 종류 아이콘)
+		-- 오른쪽 위 어두운 사각 판(2026-12-27 사용자 확정): 능력치·장비 카드 = 능력치 기호(StatBadgeMap), 스킬·돌파 카드 = 그 스킬·빌드 아이콘, 그 밖(물약)은 숨김.
+		-- 판 그림·색은 화면 파일 그대로(차콜 사각 판)이고 카드 종류·빌드 색으로 물들이지 않는다. 못 사는 카드면 아이콘만 어둡게.
 		local badge = child("Badge")
-		local kindIc = c.icon
-		-- 2026-12-12 사용자 요청: 스킬 카드 모서리 = 그 스킬의 아이콘 (공용 스킬 아이콘 하나로 통일돼 구분이 안 되던 문제)
+		local kindIc = ""
+		local statKey = ""
 		if c.kind == "skill" then
+			kindIc = c.icon
 			if kindIc == "" then kindIc = self.KindSkillIcon end
-		elseif c.kind == "break" then kindIc = self.KindSkillIcon elseif c.kind == "stat" then kindIc = self.KindStatIcon
-		elseif c.kind == "gear" then kindIc = _FloorGearHUDLogic:SlotIcon(c.target) end
-		-- 2026-12-09 빌드: 돌파 카드 모서리 = 그 돌파가 속한 빌드의 대표 스킬 아이콘 + 빌드 색 바탕 (글자 없이 구분)
-		local bsr = badge.SpriteGUIRendererComponent
-		if self._T.badgeColor == nil and bsr ~= nil then self._T.badgeColor = bsr.Color end
-		if c.kind == "break" and c.buildColor ~= "" then
-			if c.buildIcon ~= "" then kindIc = c.buildIcon end
-			if bsr ~= nil then bsr.Color = Color.FromHexCode(c.buildColor) end
-		elseif bsr ~= nil and self._T.badgeColor ~= nil then
-			bsr.Color = self._T.badgeColor
+		elseif c.kind == "break" then
+			kindIc = c.buildIcon
+			if kindIc == "" then kindIc = self.KindSkillIcon end
+		elseif c.kind == "stat" then
+			statKey = c.ref
+		elseif c.kind == "gear" then
+			statKey = self:GearMainKey(c.ref)
 		end
-		self:SetImg(badge:GetChildByName("Ic"), kindIc)
+		self._T.badgeStat[i] = nil
+		if statKey ~= "" then
+			local sb = self:StatBadge(statKey)
+			if sb ~= nil then
+				kindIc = sb.icon
+				self._T.badgeStat[i] = statKey
+			elseif not self._T.badgeNoMap[statKey] then
+				self._T.badgeNoMap[statKey] = true
+				log("[VRF] shop badge nomap key=" .. statKey .. " kind=" .. c.kind .. " ref=" .. c.ref)
+			end
+		end
 		self:Show(badge, kindIc ~= "")
+		if kindIc ~= "" then
+			local bic = badge:GetChildByName("Ic")
+			self:SetImg(bic, kindIc)
+			self:Tint(bic, Color(dim, dim, dim, 1))
+		end
 		local tagT = child("Tags")
 		self:FitTags(tagT, c)
-		self:SetLabel(tagT, self:WrapTag(tagT, c.tags ~= "" and c.tags or c.desc))
+		local tagText = c.tags ~= "" and c.tags or c.desc
+		-- 판 안 장비: 효과 글은 사고 난 뒤의 수치(같은 장비를 끼고 있으면 다음 강화 수치)로 다시 만든다. 능력치 2개면 두 줄
+		if c.kind == "gear" then
+			local gd = _FloorGearHUDLogic:Def(c.ref)
+			if gd ~= nil then
+				tagText = _FloorGearHUDLogic:Text(gd, self:GearNextEnh(m, c), "\n")
+				-- 유니크: 부가 효과는 금색 이름만 한 줄(설명은 길게 눌러 보는 툴팁)
+				local procName = _FloorGearHUDLogic:ProcName(gd)
+				if procName ~= "" then tagText = tagText .. "\n" .. procName end
+			end
+		end
+		self:SetLabel(tagT, self:WrapTag(tagT, tagText))
 		self:SetLabel(child("Name"), c.name)
-		-- 층 장비(2026-12-15): 띠 글자 = 사기 전 결과 한 단어 (빈 칸 = 칸 이름 / 같은 장비 = 초록 "등급↑" / 다른 장비 = 주황 "교체")
+		-- 판 안 장비(2026-12-26): 띠 글자 = 사기 전 결과 (빈 칸 = 칸 이름 / 같은 장비 = 초록 "+1"·"+1 → +2" / 다른 장비 = 주황 "교체")
 		self:DrawGearBand(m, child("Name"), c)
-		-- 설치된 저금통(7번째 칸 1): 가격 칸 숨김, 테두리 빛 점 순회, 누르면 깨기
-		local piggyIn = c.kind == "piggy" and c.target == 1
-		local free = (c.kind == "break" and not book) or piggyIn
+		local free = c.kind == "break" and not book
 		self:Show(child("CIc"), not free)
 		-- 값 아이콘: 돌파 상점 = 돌파석, 그 밖 = 메소 (바뀔 때만 바꿔 끼운다)
 		if self._T.cardCoin == nil then self._T.cardCoin = {} end
@@ -1418,12 +1442,6 @@ script RunShopUILogic extends Logic
 			local ct = child("Cost").TextGUIRendererComponent
 			local red = self._T.red[child("Cost").Id]
 			if red ~= nil then red.col = Color(1, 0.32, 0.28, 1) elseif isvalid(ct) then ct.FontColor = Color(1, 0.32, 0.28, ct.FontColor.a) end
-		end
-		if piggyIn then
-			self._T.glowCard[i] = true
-			self:Show(child("New"), true)
-			-- 잠금 모드에선 저금통 칸을 누를 수 없다 (잠금 대상 아님)
-			if self._T.lockMode then card.ButtonComponent.Enable = false end
 		end
 		if c.kind == "skill" then
 			local owned = m.ShopOwned[c.ref] or 0
@@ -1463,6 +1481,56 @@ script RunShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method any StatBadge(string key)
+		-- 능력치 기호 표(StatBadgeMap "효과 키=아이콘=이름")에서 한 줄 찾기 → { icon, name } (없으면 nil).
+		if self._T.statBadge == nil then
+			local t = {}
+			for k, icon, name in string.gmatch(self.StatBadgeMap, "(%w+)=(%x+)=([^,]+)") do t[k] = { icon = icon, name = name } end
+			self._T.statBadge = t
+		end
+		return self._T.statBadge[key]
+	end
+
+	@ExecSpace("ClientOnly")
+	method string GearMainKey(string id)
+		-- 장비의 주 능력치 = FloorGearTable Effects 의 첫 효과 키 (없으면 빈 글자).
+		local d = _FloorGearHUDLogic:Def(id)
+		if d == nil or d.effects[1] == nil then return "" end
+		return d.effects[1].k
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowBadgeTip(integer i)
+		-- 오른쪽 위 판 툴팁: 능력치 기호면 능력치 이름 + 이 카드의 그 수치만 짧게(판 옆에 뜬다), 스킬·돌파 아이콘이면 카드 툴팁 그대로.
+		local c = self._T.cardData[i]
+		local card = self:Card(i)
+		local key = self._T.badgeStat[i]
+		local sb = key ~= nil and self:StatBadge(key) or nil
+		if c == nil or not isvalid(card) then return end
+		if sb == nil then
+			self:ShowTip(i)
+			return
+		end
+		local body = ""
+		if c.kind == "gear" then
+			local d = _FloorGearHUDLogic:Def(c.ref)
+			local m = self:Mgr()
+			if d ~= nil and m ~= nil then body = "<color=#9BF07A>+" .. _FloorGearHUDLogic:Num(_FloorGearHUDLogic:Value(d, 1, self:GearNextEnh(m, c))) .. "%</color>" end
+		elseif c.ref ~= "Greed" then
+			body = "<color=#9BF07A>+" .. self:Num(c.value) .. "%</color>"
+		end
+		_TooltipLogic:ShowText(card:GetChildByName("Badge"), sb.name, body)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer GearNextEnh(Component m, table c)
+		-- 이 장비 카드를 사고 난 뒤의 강화 수치: 같은 장비를 끼고 있으면 지금 +1(최대 FloorGearEnhMax), 아니면 0.
+		local cur = _FloorGearHUDLogic:Parse(m.FloorGear)[c.target]
+		if cur ~= nil and cur.id == c.ref then return math.min(m.FloorGearEnhMax, cur.enh + 1) end
+		return 0
+	end
+
+	@ExecSpace("ClientOnly")
 	method void DrawGearBand(Component m, Entity nameE, table c)
 		-- 장비 카드(gear) 띠 글자·색: 서버 FloorGear 동기화 값으로 이 카드를 사면 어떻게 될지 미리 보인다. 다른 카드면 글자색을 원래대로.
 		if not isvalid(nameE) then return end
@@ -1475,8 +1543,10 @@ script RunShopUILogic extends Logic
 		local cur = _FloorGearHUDLogic:Parse(m.FloorGear)[c.target]
 		local word = _FloorGearHUDLogic:SlotName(c.target)
 		local col = self._T.nameCol
-		if cur ~= nil and cur.id == c.ref and c.tier < 5 then
-			word = "등급↑"
+		if cur ~= nil and cur.id == c.ref then
+			-- 지금 낀 장비를 강화하는 카드: "+1" 또는 "+1 → +2"
+			word = "+" .. tostring(cur.enh + 1)
+			if cur.enh > 0 then word = "+" .. tostring(cur.enh) .. " → " .. word end
 			col = Color.FromHexCode("#9BF07A")
 		elseif cur ~= nil then
 			word = "교체"
@@ -1508,8 +1578,6 @@ script RunShopUILogic extends Logic
 		if m == nil or self._T.cardData[i] == nil or not isvalid(card) or not card.ButtonComponent.Enable then return end
 		if self._T.buyAnim[i] ~= nil or self._T.swap[i] then return end
 		local cd = self._T.cardData[i]
-		local piggyIn = cd.kind == "piggy" and cd.target == 1
-		if self._T.lockMode and piggyIn then return end
 		if self._T.lockMode and self._T.cardData[i].kind ~= "break" then
 			-- 잠금 모드: 사지 않고 그 칸 잠금/해제
 			if string.sub(m.ShopLockMask or "", i, i) == "1" then _UISoundLogic:Play("unlock") else _UISoundLogic:Play("lock") end
@@ -1525,8 +1593,6 @@ script RunShopUILogic extends Logic
 		card.ButtonComponent.Enable = false
 		if self._T.cardData[i].kind == "break" then
 			_UISoundLogic:Play("success")
-		elseif piggyIn then
-			-- 저금통 깨기 소리는 서버 배수 신호(OnPiggyBreak)에서
 		elseif self._T.goldCard[i] == true then
 			_UISoundLogic:Play("gold_buy")
 		else
@@ -1534,11 +1600,11 @@ script RunShopUILogic extends Logic
 		end
 		log("[VRF] shop buy sound card=" .. tostring(i))
 		if self._T.book then log("[VRF] book strip buy click slot=" .. tostring(i) .. " id=" .. cd.ref .. " cost=" .. tostring(m.BookCost) .. " stone=" .. tostring(m.SkillStone)) end
-		-- 2026-12-12: 산 카드에서 효과 받을 캐릭터에게 하얀 빛 구슬 (직업 없는 아이템 = 파티 전원, 저금통 깨기는 없음)
+		-- 2026-12-12: 산 카드에서 효과 받을 캐릭터에게 하얀 빛 구슬 (직업 없는 아이템 = 파티 전원)
 		local bought = self._T.cardData[i]
-		if not piggyIn and bought ~= nil and bought.kind ~= "piggy" then
+		if bought ~= nil then
 			local flyJob = bought.job or ""
-			-- 돌파 카드는 직업 칸이 비어 있어 돌파 → 스킬 → 직업으로 찾는다 (그 캐릭터에게만, 2026-12-12 사용자 요청)
+			-- 돌파 카드는 직업 칸이 비어 있어 돌파 → 스킬 → 직업으로 찾는다 (그 캐릭터에게만. 2026-12-12 사용자 요청)
 			if bought.kind == "break" then flyJob = _CardFlyLogic:JobOfBreak(bought.ref) end
 			if flyJob == "" and bought.kind ~= "break" then flyJob = "all" end
 			_CardFlyLogic:FlyFromCard(card, flyJob, bought.kind == "break")
@@ -1632,30 +1698,6 @@ script RunShopUILogic extends Logic
 		end
 		_BattleHUDLogic:ShowRuleBanner(icon, title, "")
 		log("[VRF] gold fx start seq=" .. tostring(m.ShopGoldSeq) .. " mask=" .. tostring(m.ShopGoldMask) .. " cards=" .. tostring(#slots) .. " kind=" .. tostring(m.ShopGoldKind))
-	end
-
-	@ExecSpace("ClientOnly")
-	method void OnPiggyBreak(Component m)
-		-- 저금통이 깨졌다: 배수별 소리(×1 메소 / 중간 금테 구매 / 대박 대박 소리 + 상점 띠 금빛 알파 페이드). 손으로 누르지 않고 깨진 칸은 구매처럼 위로 사라진다.
-		local mul = m.ShopPiggyMul
-		if mul > 1 and mul >= m.PiggyBigMul then
-			_UISoundLogic:Play("gold_jackpot")
-			self._T.flashAt = _UtilLogic.ElapsedSeconds
-			-- 단순함 점검 F3: 저금통 대박 배너
-			_BattleHUDLogic:ShowRuleBanner(m.PiggyIconRUID, "저금통 ×" .. tostring(mul) .. " +" .. tostring(m.ShopPiggyGain), "")
-		elseif mul > 1 then
-			_UISoundLogic:Play("gold_buy")
-		else
-			_UISoundLogic:Play("meso_get")
-		end
-		local slot = m.ShopPiggyBrokeSlot
-		local card = self:Card(slot)
-		if slot >= 1 and slot <= 5 and isvalid(card) and self._T.buyAnim[slot] == nil and not self._T.swap[slot] and self._T.cardData[slot] ~= nil and self._T.cardData[slot].kind == "piggy" then
-			local pos = _MainPanelLogic:UiTakeBase(card)
-			self._T.buyAnim[slot] = { t = 0, base = Vector2(pos.x, pos.y) }
-			card.ButtonComponent.Enable = false
-		end
-		log("[VRF] piggy fx mul=" .. tostring(mul) .. " slot=" .. tostring(slot))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1765,9 +1807,15 @@ script RunShopUILogic extends Logic
 		-- 이자 칩 / 행운 막대 툴팁 (숫자는 서버 동기화 값).
 		local m = self:Mgr()
 		if m == nil then return end
-		if kind == "interest" and isvalid(self.mesoChip) and self._T.book then
-			-- 돌파 상점 중 메소 칩 자리 = 돌파석
-			_TooltipLogic:ShowText(self.mesoChip, "돌파석", "보유 <color=#FFD54A>" .. tostring(m.SkillStone) .. "</color>\n돌파 값 <color=#FFD54A>" .. tostring(m.BookCost) .. "</color> · 살 때마다 오른다\n다시 뽑기 <color=#FFD54A>" .. tostring(m.BookRerollCost) .. "</color>")
+		if kind == "stone" and isvalid(self.stoneHit) then
+			-- 메소 판 안 돌파석 칸: 보유 수, 돌파 상점 중이면 돌파 값·다시 뽑기 값까지
+			local body = "보유 <color=#7FD8FF>" .. tostring(m.SkillStone) .. "</color>"
+			if self._T.book then
+				body = body .. "\n돌파 값 <color=#7FD8FF>" .. tostring(m.BookCost) .. "</color> · 살 때마다 오른다\n다시 뽑기 <color=#7FD8FF>" .. tostring(m.BookRerollCost) .. "</color>"
+			else
+				body = body .. "\n돌파 상점에서 돌파를 살 때 쓴다"
+			end
+			_TooltipLogic:ShowText(self.stoneHit, "돌파석", body)
 		elseif kind == "interest" and isvalid(self.mesoChip) then
 			local per = self:InterestPer(m)
 			local body = "보유 " .. tostring(per) .. "메소마다 클리어 때 <color=#9BF07A>+1</color> (최대 " .. tostring(m.ShopInterestCap) .. ")\n다음 클리어 <color=#9BF07A>+" .. tostring(self:NextInterest(m)) .. "</color>"
@@ -1830,15 +1878,15 @@ script RunShopUILogic extends Logic
 				body = body .. "지금 보유 " .. tostring(m.Meso) .. " → <color=#9BF07A>+" .. self:Num(x) .. "%</color> (최대 " .. self:Num(m.GreedCapPct) .. "%)"
 			end
 		end
-		-- 저금통: 서버가 만든 설명(진열/설치 상태별)만
-		if c.kind == "piggy" then body = c.desc end
-		-- 층 장비: HUD 칸과 같은 툴팁 (등급 색 이름 / 효과 / 돕는 직업 / 회색 "이번 층 전용")
+		-- 판 안 장비: HUD 칸과 같은 툴팁 (등급 색 이름 +강화 / 사고 난 뒤 효과 수치 / 회색 "등급 · 이번 층 전용")
 		local title = c.name
 		if c.kind == "gear" then
 			local d = _FloorGearHUDLogic:Def(c.ref)
-			if d ~= nil then
-				title = _FloorGearHUDLogic:TipTitle(d, c.tier)
-				body = _FloorGearHUDLogic:TipBody(d, c.tier)
+			local gm = self:Mgr()
+			if d ~= nil and gm ~= nil then
+				local ne = self:GearNextEnh(gm, c)
+				title = _FloorGearHUDLogic:TipTitle(d, ne)
+				body = _FloorGearHUDLogic:TipBody(d, ne)
 			end
 		end
 		if self._T.goldCard[i] == true then body = body .. "\n<color=#FFD54A>황금 카드</color>" end

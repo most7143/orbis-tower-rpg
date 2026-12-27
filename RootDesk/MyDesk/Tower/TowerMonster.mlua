@@ -14,6 +14,10 @@ script TowerMonster extends AttackComponent
 	property string HitSoundRUID = ""
 	property string DieSoundRUID = ""
 	property number SoundVolume = 0.7
+	-- 피격음은 원본 소리가 작고 사망음·공격음에 묻혀서 따로 크게 낸다 (2026-12-27 사용자 확인: 피격음이 안 들림)
+	property number HitSoundVolume = 1.0
+	-- 사망음을 늦추는 시간(초). 처치되는 타격은 피격음 없이 사망음만 나므로 0
+	property number DieSoundDelay = 0
 	property number HitSoundGap = 0.1
 	property number AttackAnimTime = 0.8
 	property number HitAnimTime = 0.4
@@ -258,7 +262,12 @@ script TowerMonster extends AttackComponent
 		-- 시체는 다음에 나오는 몬스터보다 뒤에 그린다
 		local sprite = self.Entity.SpriteRendererComponent
 		if isvalid(sprite) then sprite.OrderInLayer = sprite.OrderInLayer - 1 end
-		self:PlaySfx(self.DieSoundRUID)
+		local dieSfx = self.DieSoundRUID
+		if self.DieSoundDelay > 0 then
+			_TimerService:SetTimerOnce(function() if isvalid(self.Entity) then self:PlaySfx(dieSfx) end end, self.DieSoundDelay)
+		else
+			self:PlaySfx(dieSfx)
+		end
 		-- 사망 애니메이션은 1회만: 한 번 재생이 끝나는 시점에 스프라이트를 비워 반복되지 않게 한다
 		local dur = self:ClipDuration(self.DieRUID)
 		if dur > 0 then
@@ -276,20 +285,23 @@ script TowerMonster extends AttackComponent
 		local now = _UtilLogic.ElapsedSeconds
 		if now < (self._T.hitSoundAt or -1) + self.HitSoundGap then return end
 		self._T.hitSoundAt = now
-		self:PlaySfx(self.HitSoundRUID)
+		self:PlaySfxVol(self.HitSoundRUID, self.HitSoundVolume)
 	end
 
 	@ExecSpace("ServerOnly")
 	method void PlaySfx(string ruid)
 		-- 이 맵에 있는 플레이어들에게 사운드를 재생한다.
+		self:PlaySfxVol(ruid, self.SoundVolume)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PlaySfxVol(string ruid, number vol)
+		-- 효과음은 클라이언트에서 낸다: 판 진행 매니저의 SfxToPlayer(Client RPC)로 보낸다 (사용자 확정 2026-12-27, 서버에서 직접 재생 금지).
 		if ruid == nil or ruid == "" then return end
 		local map = self.Entity.CurrentMap
-		if not isvalid(map) or not isvalid(map.MapComponent) then return end
-		local users = _UserService:GetUsersByMapComponent(map.MapComponent)
-		if users == nil then return end
-		for _, user in ipairs(users) do
-			if isvalid(user) then _SoundService:PlaySound(ruid, self.SoundVolume, user.PlayerComponent.UserId) end
-		end
+		if not isvalid(map) then return end
+		local mgr = map:GetComponent("script.TowerRunManager")
+		if mgr ~= nil then mgr:SfxToPlayer(ruid, vol) end
 	end
 	
 	method integer CalcDamage(Entity attacker, Entity defender, string attackInfo)
@@ -327,11 +339,11 @@ script TowerMonster extends AttackComponent
 				local atk = isvalid(event.AttackerEntity) and event.AttackerEntity:GetComponent("script.TowerPlayer") or nil
 				if atk ~= nil then atk:MeleeHitFx(self.Entity, event.IsCritical) end
 				mgr:ApplyRolledDamage(event.TotalDamage)
+				-- 피격 사운드: 살아남은 타격에만. 처치되는 타격은 사망 사운드만 (사용자 확정 2026-12-27)
+				if not self.IsDead then self:PlayHitSound() end
 				if event.IsCritical then mgr:OnPlayerCrit() end
 			end
 		end
-		-- 처치된 타격이면 PlayDie에서 사망 사운드, 아니면 피격 사운드
-		if not self.IsDead then self:PlayHitSound() end
 		if not self.IsDead and self.AnimTimer <= 0 then
 			self:SetClip(self.HitRUID, self.HitAnimTime)
 		end

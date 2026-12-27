@@ -90,6 +90,23 @@ script PlayerEngrave extends Component
 	property string RelicMsg = ""
 	property boolean RelicDirty = false
 	property number RelicRetryTimer = 0
+	-- 탑 장비 4단계(Docs/Plans/20261226-Run-Gear-V2.md 6절): 열쇠 뽑기에서 유물과 함께 나온다. 유물 저장(OrbisRelicV2)에 g·gl·gp·gf 칸으로 함께 저장한다.
+	-- 상태 "Id:판 밖 레벨:조각|…" (유니크·레전더리는 줄이 있으면 해금) — 규칙·풀이는 RunGearRules
+	@Sync
+	property string RunGearData = ""
+	-- 편성 6칸 "어깨 유니크,어깨 레전더리,벨트 유니크,벨트 레전더리,신발 유니크,신발 레전더리" (빈 칸 = 자동)
+	@Sync
+	property string RunGearLoadout = ",,,,,"
+	-- 유니크 이상이 안 나온 탑 장비 뽑기 횟수 (천장 RunGearPity)
+	@Sync
+	property integer RunGearPity = 0
+	@Sync
+	property integer RunGearSeq = 0
+	-- 디버그: 기능 강제 해금 · 등장 판정에 쓰는 층(0 = 최고 클리어 층 그대로). 저장하지 않는다
+	@Sync
+	property boolean RunGearForce = false
+	@Sync
+	property integer RunGearFloorDbg = 0
 
 	property string GraceKey = "OrbisGrace"
 	property integer GraceSlots = 5
@@ -1023,9 +1040,22 @@ script PlayerEngrave extends Component
 				self._T.relicState[id] = { lv = math.min(self.RelicMaxLv, tonumber(lv) or 0), cnt = tonumber(cnt) or 0, fail = tonumber(fail) or 0 }
 			end
 		end
+		-- 탑 장비: 옛 저장에는 칸이 없다 → 기본값(기본 18종 Lv.0, 유니크·레전더리 잠김, 편성 자동). 표에 없는 Id 는 버린다
+		local g = t["g"]
+		if type(g) ~= "string" then g = "" end
+		self._T.runGear = _RunGearRules:ParseState(g)
+		local gl = t["gl"]
+		if type(gl) ~= "string" then gl = "" end
+		self.RunGearLoadout = table.concat(_RunGearRules:ParseLoadout(gl), ",")
+		local gp = t["gp"]
+		if type(gp) ~= "number" then gp = 0 end
+		self.RunGearPity = math.max(0, math.floor(gp))
+		self._T.runGearFirst = t["gf"] == 1
+		self:SyncRunGear()
 		self:SyncRelics()
 		self.RelicLoaded = true
 		log("[VRF] relic loaded keys=" .. tostring(self.TowerKeys) .. " data=" .. self.RelicData)
+		log("[VRF] rungear loaded g=" .. self.RunGearData .. " gl=" .. self.RunGearLoadout .. " gp=" .. tostring(self.RunGearPity) .. " gf=" .. tostring(self._T.runGearFirst))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1043,7 +1073,10 @@ script PlayerEngrave extends Component
 	@ExecSpace("ServerOnly")
 	method string EncodeRelics()
 		-- 저장 문자열.
-		return _HttpService:JSONEncode({ k = self.TowerKeys, r = self.RelicData })
+		-- 탑 장비 칸(g·gl·gp·gf)은 글자·숫자로만 넣는다(빈 표는 JSONEncode 오류)
+		local gf = 0
+		if self._T.runGearFirst then gf = 1 end
+		return _HttpService:JSONEncode({ k = self.TowerKeys, r = self.RelicData, g = self.RunGearData, gl = self.RunGearLoadout, gp = self.RunGearPity, gf = gf })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1133,36 +1166,322 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("Server")
 	method void RequestRelicDraw(integer count)
-		-- 탑의 열쇠 뽑기 (1회 / 10회): 만렙이 아닌 유물 중 무작위. 처음이면 활성화(Lv1), 중복이면 보유 개수 +1.
+		-- 탑의 열쇠 뽑기 (1회 / 10회) 요청. 검사(본인·불러오기·유물 해금·로비) 뒤 DoRelicDraw 가 굴린다.
 		if not self:CanEditRelic(senderUserId) then return end
-		if count ~= 1 and count ~= 10 then return end
+		self:DoRelicDraw(count)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean DoRelicDraw(integer count)
+		-- 열쇠 뽑기 본체: 한 번마다 유물 또는 탑 장비(기능이 열렸을 때 RunGearDrawPct %). 종류·등급·대상은 전부 여기서 굴린다.
+		-- 유물 = 만렙이 아닌 유물 중 무작위(처음이면 Lv1, 중복이면 보유 개수 +1). 탑 장비 = RunGearRoll. 결과 글자: 유물 "RL01", 탑 장비 "G.SH07.N|U3|C".
+		if count ~= 1 and count ~= 10 then return false end
 		local cost = self.RelicDrawCost * count
-		if self.TowerKeys < cost then return end
+		if self.TowerKeys < cost then return false end
 		local pool = {}
 		for _, r in ipairs(self._T.relics or {}) do
 			local st = self._T.relicState[r.id]
 			if st == nil or st.lv < self.RelicMaxLv then table.insert(pool, r) end
 		end
-		if #pool == 0 then return end
-		self.TowerKeys = self.TowerKeys - cost
+		local gearOpen = self:RunGearOpen()
+		local floor = self:RunGearFloor()
+		if self._T.runGear == nil then self._T.runGear = {} end
+		local state = self._T.runGear
+		-- 유물 후보도 탑 장비 후보도 없으면 뽑기 불가
+		if #pool == 0 and not (gearOpen and _RunGearRules:HasCand(state, floor)) then return false end
 		local got = {}
+		local gearN = 0
 		for k = 1, count do
-			local r = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
-			local st = self._T.relicState[r.id]
-			if st == nil then
-				st = { lv = 0, cnt = 0, fail = 0 }
-				self._T.relicState[r.id] = st
+			local gearOk = gearOpen and _RunGearRules:HasCand(state, floor)
+			if not gearOk and #pool == 0 then break end
+			local token = ""
+			-- 기능이 열린 뒤 첫 뽑기는 탑 장비 확정(gf), 유물 후보가 없으면 늘 탑 장비
+			if gearOk and (not self._T.runGearFirst or #pool == 0 or _UtilLogic:RandomDouble() * 100 < _RunGearRules:Cfg().drawPct) then
+				token = self:RunGearRoll()
+				if token ~= "" then
+					self._T.runGearFirst = true
+					gearN = gearN + 1
+				end
 			end
-			if st.lv <= 0 then st.lv = 1 else st.cnt = st.cnt + 1 end
-			table.insert(got, r.id)
+			if token == "" then
+				if #pool == 0 then break end
+				local r = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
+				local st = self._T.relicState[r.id]
+				if st == nil then
+					st = { lv = 0, cnt = 0, fail = 0 }
+					self._T.relicState[r.id] = st
+				end
+				if st.lv <= 0 then st.lv = 1 else st.cnt = st.cnt + 1 end
+				token = r.id
+			end
+			table.insert(got, token)
 		end
+		local used = #got
+		if used <= 0 then return false end
+		-- 도중에 후보가 떨어져 덜 뽑았으면 뽑은 만큼만 열쇠를 쓴다
+		self.TowerKeys = self.TowerKeys - self.RelicDrawCost * used
 		self.RelicResult = table.concat(got, ",")
 		self.RelicMsg = ""
+		self:SyncRunGear()
 		self:SyncRelics()
 		self:ReceiveRelicDraw(self.RelicResult, self.RelicSeq, self.Entity.PlayerComponent.UserId)
 		self:SaveRelics()
-		local quest = self.Entity:GetComponent("script.PlayerQuest") if quest ~= nil then quest:AddCount("relic", count) end -- 가이드 퀘스트 누적
+		-- 가이드 퀘스트 누적: relic 은 뽑기 횟수(탑 장비가 나와도 센다), rungear 는 탑 장비를 얻은 수
+		local quest = self.Entity:GetComponent("script.PlayerQuest")
+		if quest ~= nil then
+			quest:AddCount("relic", used)
+			if gearN > 0 then quest:AddCount("rungear", gearN) end
+		end
 		log("[VRF] relic draw x" .. tostring(count) .. " keys=" .. tostring(self.TowerKeys) .. " got=" .. self.RelicResult)
+		log("[VRF] rungear draw x" .. tostring(used) .. " open=" .. tostring(gearOpen) .. " gear=" .. tostring(gearN) .. " relic=" .. tostring(used - gearN) .. " floor=" .. tostring(floor) .. " pity=" .. tostring(self.RunGearPity))
+		return true
+	end
+
+	-- ===== 탑 장비 4단계: 판 밖 해금·강화·편성 (Docs/Plans/20261226-Run-Gear-V2.md 6절) =====
+	@ExecSpace("ServerOnly")
+	method boolean RunGearOpen()
+		-- 탑 장비 기능이 열렸는지: RunGearLockOn 1 + (UnlockTable RunGear = 2층 퀘스트 Q005 완료, 또는 디버그 강제 해금).
+		if not _RunGearRules:LockOn() then return false end
+		if self.RunGearForce then return true end
+		return _UnlockRules:IsOpen(self.Entity, "RunGear")
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer RunGearFloor()
+		-- 등장 판정에 쓰는 최고 클리어 층 (디버그로 바꿔 둔 값이 있으면 그 값).
+		if self.RunGearFloorDbg > 0 then return self.RunGearFloorDbg end
+		return math.max(0, math.floor(self.ClearedFloor or 0))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SyncRunGear()
+		-- 탑 장비 상태를 화면·저장용 글자로.
+		self.RunGearData = _RunGearRules:EncodeState(self._T.runGear or {})
+		self.RunGearSeq = self.RunGearSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method string RunGearRoll()
+		-- 탑 장비 한 번: 등급 굴림(천장 포함) → 후보 하나 → 해금 또는 조각 +1(필요 수가 차면 판 밖 레벨 +1). 결과 토큰, 후보가 없으면 "".
+		if self._T.runGear == nil then self._T.runGear = {} end
+		local state = self._T.runGear
+		local r = _RunGearRules:Roll(state, self:RunGearFloor(), self.RunGearPity)
+		if r == nil then return "" end
+		-- 천장 세기: 유니크 이상이 나오면 0, 유니크 이상 후보가 있는데 안 나왔으면 +1 (후보가 없는 동안에는 세지 않는다)
+		if r.def.tier >= 4 then
+			self.RunGearPity = 0
+		elseif r.hiCand then
+			self.RunGearPity = self.RunGearPity + 1
+		end
+		local token = _RunGearRules:Grant(state, r.def, false)
+		log("[VRF] rungear draw kind=gear grade=" .. tostring(r.def.tier) .. " id=" .. r.def.id .. " token=" .. token .. " pity=" .. tostring(self.RunGearPity) .. " forced=" .. tostring(r.forced))
+		return token
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean RunGearSetPick(integer slot, integer tier, string id)
+		-- 편성 칸 하나를 바꾼다(id "" = 해제 → 자동). 부위·등급이 맞고 해금된 유니크·레전더리만. 저장은 부르는 쪽에서.
+		if slot < 1 or slot > 3 or (tier ~= 4 and tier ~= 5) then return false end
+		if id ~= "" then
+			local d = _RunGearRules:Def(id)
+			if d == nil or d.slot ~= slot or d.tier ~= tier or (self._T.runGear or {})[id] == nil then return false end
+		end
+		local pick = _RunGearRules:ParseLoadout(self.RunGearLoadout)
+		pick[_RunGearRules:LoadIndex(slot, tier)] = id
+		self.RunGearLoadout = table.concat(pick, ",")
+		self.RunGearSeq = self.RunGearSeq + 1
+		return true
+	end
+
+	@ExecSpace("Server")
+	method void RequestRunGearPick(integer slot, integer tier, string id)
+		-- 편성 요청(도감 화면 [편성]·[해제]): 본인·불러오기 끝·로비·기능 해금일 때만. 아니면 무시하고 로그.
+		if senderUserId ~= self.Entity.PlayerComponent.UserId or not self.RelicLoaded then return end
+		local map = self.Entity.CurrentMap
+		local ok = isvalid(map) and map.Name == self.LobbyMapName and self:RunGearOpen()
+		if ok then ok = self:RunGearSetPick(slot, tier, id or "") end
+		if ok then self:SaveRelics() end
+		log("[VRF] rungear pick slot=" .. tostring(slot) .. " grade=" .. tostring(tier) .. " id=" .. tostring(id) .. " ok=" .. tostring(ok))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table RunGearRunData()
+		-- 판 시작 때 고정할 값: allow = 그 판에 나올 수 있는 장비(기본 18종 + 편성된 유니크·레전더리 최대 6종), lv = 판 밖 레벨.
+		-- RunGearLockOn 0 이면 all = true(39종 전부, 판 밖 배율 1). 불러오기 전이면 기본 18종·레벨 0.
+		local out = { all = false, allow = {}, lv = {} }
+		if not _RunGearRules:LockOn() then
+			out.all = true
+			return out
+		end
+		local state = self._T.runGear or {}
+		for _, d in ipairs(_RunGearRules:List()) do
+			if d.tier <= 3 then out.allow[d.id] = true end
+			local lv = _RunGearRules:LvOf(state, d.id)
+			if lv > 0 then out.lv[d.id] = lv end
+		end
+		local res = _RunGearRules:Resolve(state, self.RunGearLoadout)
+		for k = 1, 6 do
+			local id = res.ids[k] or ""
+			if id ~= "" then out.allow[id] = true end
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method string RunGearLoadText()
+		-- 확정된 편성 6칸을 한 줄로: "SH07,SH10*,-,…" (* = 자동으로 채움, - = 빔).
+		local res = _RunGearRules:Resolve(self._T.runGear or {}, self.RunGearLoadout)
+		local parts = {}
+		for k = 1, 6 do
+			local id = res.ids[k] or ""
+			if id == "" then
+				table.insert(parts, "-")
+			elseif res.auto[k] then
+				table.insert(parts, id .. "*")
+			else
+				table.insert(parts, id)
+			end
+		end
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearOpen(boolean on)
+		-- 테스트용: 탑 장비 기능을 강제로 연다/되돌린다(퀘스트와 상관없이, 저장 안 함).
+		self.RunGearForce = on
+		self.RunGearSeq = self.RunGearSeq + 1
+		log("[VRF] rungear open force=" .. tostring(on) .. " open=" .. tostring(self:RunGearOpen()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearKeys(integer n)
+		-- 테스트용: 탑의 열쇠 n개 지급(다음 저장 때 함께 저장).
+		self:AddTowerKeys(n)
+		log("[VRF] rungear keys +" .. tostring(n) .. " now=" .. tostring(self.TowerKeys))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearKeyDraw(integer count)
+		-- 테스트용: 실제 열쇠 뽑기(1 또는 10, 열쇠를 쓰고 저장한다)를 로비 검사 없이 한 번 돌린다. 결과는 [VRF] relic draw·rungear draw 줄.
+		if not self.RelicLoaded then
+			log("[VRF] rungear keydraw ok=false (not loaded)")
+			return
+		end
+		local ok = self:DoRelicDraw(count)
+		log("[VRF] rungear keydraw x" .. tostring(count) .. " ok=" .. tostring(ok) .. " keys=" .. tostring(self.TowerKeys) .. " got=" .. (ok and self.RelicResult or ""))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearDraw(integer n)
+		-- 테스트용: 열쇠 없이 탑 장비만 n번 굴린다(상태는 바뀌지만 저장하지 않음). 결과 토큰(최대 30개)을 한 줄로.
+		local got = {}
+		local done = 0
+		for i = 1, math.max(1, n) do
+			local token = self:RunGearRoll()
+			if token == "" then break end
+			done = done + 1
+			if #got < 30 then table.insert(got, (string.gsub(token, "^G%.", ""))) end
+		end
+		self:SyncRunGear()
+		log("[VRF] rungear dbgdraw n=" .. tostring(done) .. " floor=" .. tostring(self:RunGearFloor()) .. " pity=" .. tostring(self.RunGearPity) .. " got=" .. table.concat(got, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearSet(string id, integer lv, integer cnt)
+		-- 테스트용: 그 장비를 해금하고 판 밖 레벨·조각을 정한다(저장 안 함). lv < 0 이면 잠근다(상태 줄 삭제).
+		local d = _RunGearRules:Def(id)
+		if d == nil then
+			log("[VRF] rungear set id=" .. tostring(id) .. " ok=false (unknown id)")
+			return
+		end
+		if self._T.runGear == nil then self._T.runGear = {} end
+		if lv < 0 then
+			self._T.runGear[id] = nil
+		else
+			self._T.runGear[id] = { lv = math.min(_RunGearRules:MaxLv(), lv), cnt = math.max(0, cnt or 0) }
+		end
+		self:SyncRunGear()
+		log("[VRF] rungear set id=" .. id .. " lv=" .. tostring(lv) .. " cnt=" .. tostring(cnt) .. " ok=true")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearPity(integer n)
+		-- 테스트용: 천장 횟수를 n 으로 맞춘다.
+		self.RunGearPity = math.max(0, n)
+		log("[VRF] rungear pity=" .. tostring(self.RunGearPity))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearFloor(integer floor)
+		-- 테스트용: 등장 판정에 쓰는 층만 임시로 바꾼다(0 = 원래 최고 클리어 층). 저장 안 함.
+		self.RunGearFloorDbg = math.max(0, floor)
+		self.RunGearSeq = self.RunGearSeq + 1
+		log("[VRF] rungear floor dbg=" .. tostring(self.RunGearFloorDbg) .. " use=" .. tostring(self:RunGearFloor()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearPick(integer slot, integer tier, string id)
+		-- 테스트용: 편성 칸 지정(id "" = 자동, 검사는 실제 요청과 같음, 저장 안 함) 뒤 확정된 6칸을 한 줄로.
+		local ok = self:RunGearSetPick(slot, tier, id or "")
+		log("[VRF] rungear pick slot=" .. tostring(slot) .. " grade=" .. tostring(tier) .. " id=" .. tostring(id) .. " ok=" .. tostring(ok) .. " load=" .. self:RunGearLoadText())
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearSim(integer n, integer floor)
+		-- 테스트용: 저장·상태 변경 없이 지금 상태의 복사본으로 n번 굴려 등급 분포와 해금 순서(뽑기 번호)만 로그.
+		local state = {}
+		for id, s in pairs(self._T.runGear or {}) do state[id] = { lv = s.lv, cnt = s.cnt } end
+		local pity = self.RunGearPity
+		local tiers = { 0, 0, 0, 0, 0 }
+		local unlocks = {}
+		local seen = {}
+		local ids = {}
+		local done = 0
+		for i = 1, math.max(1, n) do
+			local r = _RunGearRules:Roll(state, floor, pity)
+			if r == nil then break end
+			done = done + 1
+			if r.def.tier >= 4 then pity = 0 elseif r.hiCand then pity = pity + 1 end
+			tiers[r.def.tier] = tiers[r.def.tier] + 1
+			if not seen[r.def.id] then
+				seen[r.def.id] = true
+				if r.def.tier >= 4 then table.insert(ids, r.def.id) end
+			end
+			local token = _RunGearRules:Grant(state, r.def, true)
+			if string.sub(token, -2) == ".N" and #unlocks < 21 then table.insert(unlocks, r.def.id .. "@" .. tostring(i)) end
+		end
+		table.sort(ids)
+		log("[VRF] rungear sim n=" .. tostring(done) .. " floor=" .. tostring(floor) .. " tiers=" .. table.concat({ tostring(tiers[1]), tostring(tiers[2]), tostring(tiers[3]), tostring(tiers[4]), tostring(tiers[5]) }, "/") .. " hi=" .. table.concat(ids, ",") .. " unlock=" .. table.concat(unlocks, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearDump()
+		-- 테스트용: 지금 상태 한 줄 (기능 열림·층·열쇠·천장·첫 확정·상태·편성(고른 값 → 확정)·등급별 후보 수).
+		local state = self._T.runGear or {}
+		local floor = self:RunGearFloor()
+		local cand = { 0, 0, 0, 0, 0 }
+		for _, d in ipairs(_RunGearRules:List()) do
+			if _RunGearRules:IsCand(state, d, floor) then cand[d.tier] = cand[d.tier] + 1 end
+		end
+		log("[VRF] rungear dump open=" .. tostring(self:RunGearOpen()) .. " floor=" .. tostring(floor) .. " keys=" .. tostring(self.TowerKeys) .. " pity=" .. tostring(self.RunGearPity) .. " first=" .. tostring(self._T.runGearFirst) .. " g=" .. self.RunGearData .. " gl=" .. self.RunGearLoadout .. " load=" .. self:RunGearLoadText() .. " cand=" .. table.concat({ tostring(cand[1]), tostring(cand[2]), tostring(cand[3]), tostring(cand[4]), tostring(cand[5]) }, "/"))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearReset()
+		-- 테스트용: 탑 장비 상태·편성·천장·첫 확정을 처음 값으로(저장 안 함).
+		self._T.runGear = {}
+		self._T.runGearFirst = false
+		self.RunGearPity = 0
+		self.RunGearLoadout = ",,,,,"
+		self:SyncRunGear()
+		log("[VRF] rungear reset")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugRunGearSave()
+		-- 테스트용: 지금 유물·탑 장비 상태를 바로 저장한다(디버그로 바꾼 값을 남기고 싶을 때만).
+		self:SaveRelics()
+		log("[VRF] rungear save requested")
 	end
 
 

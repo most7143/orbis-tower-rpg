@@ -172,12 +172,42 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("ServerOnly")
+	method string SwingSoundOf()
+		-- 이 캐릭터(플레이어·동료) 편성 직업의 무기 휘두르는 소리 RUID (CharJobTable.AttackSoundRUID). 없으면 "".
+		local map = self.Entity.CurrentMap
+		if not isvalid(map) then return "" end
+		local mgr = map:GetComponent("script.TowerRunManager")
+		if mgr == nil then return "" end
+		local h = mgr:HeroOf(self.Entity)
+		if h == nil then return "" end
+		local job = h.JobId or ""
+		if job == "" then return "" end
+		if self._T.swingSounds == nil then
+			local m = {}
+			local t = _DataService:GetTable("CharJobTable")
+			if t ~= nil then
+				for i = 1, t:GetRowCount() do
+					local k = t:GetCell(i, "JobId") or ""
+					local r = t:GetCell(i, "AttackSoundRUID") or ""
+					if k ~= "" and r ~= "" then m[k] = r end
+				end
+			end
+			self._T.swingSounds = m
+			log("[VRF] swing sound table loaded " .. self.Entity.Name .. " job=" .. job .. " ruid=" .. tostring(m[job]))
+		end
+		return self._T.swingSounds[job] or ""
+	end
+
+	@ExecSpace("ServerOnly")
 	method void QueueHit(Entity target, boolean miss, integer damage, number critRate, number critDmg, string actionFrames, number actionTime, string casterFx)
 		-- 타격을 대기열에 두고 클라이언트에 공격 모션을 지시한다 (연속 공격처럼 여러 타격이 동시에 대기할 수 있음).
 		if self._T.pending == nil then self._T.pending = {} end
 		self.HitSeq = self.HitSeq + 1
 		-- 실제 타격 시점이 늦은 동작(앞쪽 음수 프레임이 긴 스킬)은 서버 대기 시간도 그만큼 늘린다
 		local timeout = math.max(self.HitTimeout, self:HitTimeOf(actionFrames) + 0.5)
+		-- 기본 공격(스킬 동작 없음)이면 직업 무기 휘두르는 소리를 동작 시작과 함께 낸다 (CharJobTable.AttackSoundRUID, 원본을 직접 올린 소리)
+		local swing = ""
+		if actionFrames == nil or actionFrames == "" then swing = self:SwingSoundOf() end
 		-- 기본 공격(스킬 동작 없음)은 동작 길이(공속 반영)에 맞춰 재생 속도를 바꾼다. 0 = 원래 속도(스킬 동작).
 		local basicRate = 0
 		local bt = self._T.basicTime or 0
@@ -212,7 +242,11 @@ script TowerPlayer extends AttackComponent
 			if self._T.basicActLog <= 3 then log("[VRF] basic action play " .. self.Entity.Name .. " frames=" .. actionFrames .. " rate=" .. string.format("%.2f", basicRate) .. " member=" .. tostring(not isvalid(self.Entity.PlayerComponent))) end
 		end
 		if not isvalid(self.Entity.PlayerComponent) and (actionFrames == nil or actionFrames == "") then self:MemberAttackState(basicRate, bt) end
-		self:PlayAttackMotion(self.HitSeq, actionFrames, actionTime, casterFx, self._T.castSounds or "", v2.fxId or "", serverHit, v2.rate or 1, basicRate, self:Uid())
+		local castSounds = self._T.castSounds or ""
+		if swing ~= "" then
+			if castSounds == "" then castSounds = swing else castSounds = swing .. "|" .. castSounds end
+		end
+		self:PlayAttackMotion(self.HitSeq, actionFrames, actionTime, casterFx, castSounds, v2.fxId or "", serverHit, v2.rate or 1, basicRate, self:Uid())
 		self._T.castSounds = ""
 	end
 
@@ -1049,11 +1083,15 @@ script TowerPlayer extends AttackComponent
 
 	@ExecSpace("Client")
 	method void PlayAttackMotion(integer seq, string actionFrames, number actionTime, string casterFx, string castSounds, string fxId, boolean serverHit, number fxRate, number basicRate)
-		-- 아바타 공격 모션은 플레이어 소유 클라이언트에서 상태를 바꿔 재생한다 (이때 엔진 무기 공격 소리도 재생).
+		-- 아바타 공격 모션은 플레이어 소유 클라이언트에서 상태를 바꿔 재생한다 (엔진 무기 소리는 공용이라 들리지 않는다 → 기본 공격 휘두르는 소리는 castSounds 맨 앞에 서버가 넣어 보낸다).
 		-- 직업 스킬이 발동하면 기본 공격 대신 그 스킬의 메이플 동작 프레임 순서를 한 번 재생한다.
 		-- 바로 그 순간(또는 HitSyncDelay 뒤)에 서버에 타격 적용을 요청한다.
 		local sc = self.Entity.StateComponent
 		for ruid in string.gmatch(castSounds or "", "[^|]+") do _SoundService:PlaySound(ruid, 0.7) end
+		if castSounds ~= nil and castSounds ~= "" then
+			self._T.castSndLog = (self._T.castSndLog or 0) + 1
+			if self._T.castSndLog <= 3 then log("[VRF] attack sound client " .. self.Entity.Name .. " sounds=" .. castSounds) end
+		end
 		-- 캐릭터에 붙는 스킬 이펙트 (메이플 그림은 왼쪽 기준이라 뒤집는다). 동작 없는 동반 스킬 이펙트도 여기서.
 		-- 항목 형식: "ruid", "ruid@크기", "ruid@크기@x,y" (x: 캐릭터 앞(오른쪽)으로, y: 위로 옮길 월드 단위)
 		for entry in string.gmatch(casterFx or "", "[^|]+") do

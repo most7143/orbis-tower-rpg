@@ -1,0 +1,456 @@
+@Logic
+script RunGearUILogic extends Logic
+
+	-- 탑 장비 도감·편성 화면 (RunGearUI.ui, 성장창 3번 탭 유물의 하위 화면) — Docs/Plans/20261226-Run-Gear-V2.md 6.5절.
+	-- 계정 데이터(PlayerEngrave 의 RunGearData·RunGearLoadout)를 보여 주고, [편성]·[해제] = RequestRunGearPick.
+	-- 규칙(등장 층·필요 조각·자동 채움)은 _RunGearRules, 효과 글은 _FloorGearHUDLogic 을 같이 쓴다(판 안과 같은 식).
+	property string RootPath = "/ui/RunGearUI/Panel"
+	-- 밝은 판 위 글자 색: 수치(지금) · 수치(다음 레벨, 파랑) · 부가 효과 이름(어두운 금색)
+	property string NowHex = "#2F7D1F"
+	property string NextHex = "#1F5FA8"
+	property string ProcNameHex = "#A87C0E"
+	-- 자동으로 채워진 편성 표시(체크)의 알파
+	property number AutoAlpha = 0.5
+
+	@HideFromInspector
+	property table handlers = {}
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼 연결. 칸과 장비의 짝은 표를 읽을 수 있을 때(EnsureMap) 만든다.
+		self._T.open = false
+		self._T.sel = ""
+		self._T.tick = 0
+		self.handlers = {}
+		for s = 1, 3 do
+			for k = 1, 13 do
+				local slot = s
+				local col = k
+				self:Bind("DexBg/C" .. tostring(s) .. "_" .. tostring(k), function() self:OnCell(slot, col) end)
+			end
+			for tier = 4, 5 do
+				local slot = s
+				local t = tier
+				self:Bind("LoadBg/L" .. tostring(s) .. "_" .. tostring(tier), function() self:OnLoadSlot(slot, t) end)
+			end
+		end
+		self:Bind("SubRelic", function()
+			_UISoundLogic:PlayClick()
+			_GrowthUILogic:ShowRelicSub("relic")
+		end)
+		self:Bind("DetailBg/BtnPick", function() self:OnPick(true) end)
+		self:Bind("DetailBg/BtnUnpick", function() self:OnPick(false) end)
+		log("[VRF] RunGearUILogic begin")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 버튼 연결 해제.
+		for _, r in ipairs(self.handlers) do
+			if isvalid(r.entity) then r.entity:DisconnectEvent(ButtonClickEvent, r.h) end
+		end
+		self.handlers = {}
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity Find(string sub)
+		-- 화면 안 엔티티 찾기.
+		return _EntityService:GetEntityByPath(self.RootPath .. "/" .. sub)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(string sub, any fn)
+		-- 버튼 클릭 연결 (해제 기록 포함). 소리는 누른 쪽 함수가 낸다.
+		local e = self:Find(sub)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(ButtonClickEvent, function() fn() end)
+		table.insert(self.handlers, { entity = e, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean EnsureMap()
+		-- 도감 칸 ↔ 장비 짝 (부위별 등급 → 표 순서, 한 줄 13칸). 표를 못 읽었으면 false.
+		if self._T.ids ~= nil then return true end
+		local ids = {}
+		local cellOf = {}
+		local n = 0
+		for s = 1, 3 do
+			for k, d in ipairs(_RunGearRules:SlotList(s)) do
+				if k <= 13 then
+					ids[tostring(s) .. "_" .. tostring(k)] = d.id
+					cellOf[d.id] = "DexBg/C" .. tostring(s) .. "_" .. tostring(k)
+					n = n + 1
+				end
+			end
+		end
+		if n == 0 then return false end
+		self._T.ids = ids
+		self._T.cellOf = cellOf
+		log("[VRF] rungear ui map cells=" .. tostring(n))
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Sig(table state, any d)
+		-- 한 장비의 본 상태 글자: 해금 여부 + 판 밖 레벨 (조각만 늘어난 것은 알림 대상이 아니다).
+		if not _RunGearRules:Owned(state, d) then return "x" end
+		return "o" .. tostring(_RunGearRules:LvOf(state, d.id))
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Baseline()
+		-- 접속 뒤 처음 불러온 상태를 "이미 본 것"으로 잡는다(저장하지 않고 접속 중에만 기억). 아직 못 불러왔으면 false.
+		if self._T.seen ~= nil then return true end
+		---@type PlayerEngrave
+		local eng = _RunGearRules:LocalEngrave()
+		if eng == nil or not eng.RelicLoaded or not eng.Loaded then return false end
+		if #_RunGearRules:List() == 0 then return false end
+		local state = _RunGearRules:ParseState(eng.RunGearData)
+		local seen = {}
+		for _, d in ipairs(_RunGearRules:List()) do seen[d.id] = self:Sig(state, d) end
+		self._T.seen = seen
+		self._T.seenFloor = _RunGearRules:FloorLocal()
+		self._T.floorNew = {}
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsNew(table state, any d)
+		-- 지난번 본 뒤 해금·레벨업했거나, 층을 깨서 새로 뽑기에 나오게 된 장비인지.
+		if self._T.seen == nil then return false end
+		if self._T.floorNew[d.id] == true then return true end
+		return self._T.seen[d.id] ~= self:Sig(state, d)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean FloorNew()
+		-- 층을 깨서 새로 뽑기에 나오게 된 장비가 있는지 (아직 눌러 보지 않은 것).
+		for _, on in pairs(self._T.floorNew or {}) do
+			if on == true then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean HasNew()
+		-- 성장 > 유물 탭·[탑 장비] 알약 버튼 빨간 점: 아직 보지 않은 해금·레벨업·새 등장이 있는지. 기능이 안 열렸으면 false.
+		if not _RunGearRules:OpenLocal() or not self:Baseline() then return false end
+		local state = _RunGearRules:StateLocal()
+		for _, d in ipairs(_RunGearRules:List()) do
+			if self:IsNew(state, d) then return true end
+		end
+		return false
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Open()
+		-- 성장 > 유물 탭의 [탑 장비] 알약 버튼으로 열기.
+		local root = _EntityService:GetEntityByPath(self.RootPath)
+		if isvalid(root) then root:SetEnable(true) end
+		self._T.open = true
+		self._T.key = nil
+		self._T.loadShown = nil
+		self:EnsureMap()
+		self:Baseline()
+		if self._T.sel == "" or _RunGearRules:Def(self._T.sel) == nil then self._T.sel = "SH01" end
+		_UIButtonLogic:SetSelected(self:Find("SubGear"), true)
+		_UIButtonLogic:SetSelected(self:Find("SubRelic"), false)
+		log("[VRF] rungear ui open sel=" .. self._T.sel)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Close()
+		-- 닫기 (성장 탭을 닫거나 다른 탭·유물 화면으로 갈 때).
+		local root = _EntityService:GetEntityByPath(self.RootPath)
+		if isvalid(root) and root.Enable then root:SetEnable(false) end
+		self._T.open = false
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsOpen()
+		-- 화면이 열려 있는지.
+		return self._T.open == true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Show(Entity e, boolean on)
+		-- 켜고 끄기 (같으면 그대로).
+		if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetText(string sub, string s)
+		-- 글자 바꾸기.
+		local e = self:Find(sub)
+		if isvalid(e) and e.TextGUIRendererComponent.Text ~= s then e.TextGUIRendererComponent.Text = s end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetFrame(Entity frame, integer tier)
+		-- 등급 테두리 (일반은 없음). 그림은 판 안 장비 칸과 같은 것.
+		if not isvalid(frame) then return end
+		local frames = _FloorGearHUDLogic:Split(_FloorGearHUDLogic.GradeFrameRUIDs)
+		local r = (tier >= 2) and (frames[tier - 1] or "") or ""
+		if r ~= "" then _IconLogic:Set(frame, r) end
+		self:Show(frame, r ~= "")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SelectId(string id)
+		-- 장비 선택: 상세 판이 바뀌고, 그 칸의 빨간 점(새 변화)을 끈다.
+		local d = _RunGearRules:Def(id)
+		if d == nil then return end
+		self._T.sel = id
+		if self._T.seen ~= nil then
+			self._T.seen[id] = self:Sig(_RunGearRules:StateLocal(), d)
+			self._T.floorNew[id] = nil
+		end
+		self._T.key = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnCell(integer slot, integer col)
+		-- 도감 칸 누름.
+		if not self:EnsureMap() then return end
+		local id = self._T.ids[tostring(slot) .. "_" .. tostring(col)]
+		if id == nil then return end
+		_UISoundLogic:PlayClick()
+		self:SelectId(id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnLoadSlot(integer slot, integer tier)
+		-- 편성 칸 누름: 도감의 그 장비를 선택한다. 빈 칸이면 그 부위·등급의 첫 장비.
+		---@type PlayerEngrave
+		local eng = _RunGearRules:LocalEngrave()
+		if eng == nil then return end
+		local res = _RunGearRules:Resolve(_RunGearRules:ParseState(eng.RunGearData), eng.RunGearLoadout)
+		local id = res.ids[_RunGearRules:LoadIndex(slot, tier)] or ""
+		if id == "" then
+			for _, d in ipairs(_RunGearRules:SlotList(slot)) do
+				if d.tier == tier then
+					id = d.id
+					break
+				end
+			end
+		end
+		if id == "" then return end
+		_UISoundLogic:PlayClick()
+		self:SelectId(id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPick(boolean on)
+		-- [편성]·[해제]: 해금된 유니크·레전더리만. 서버가 다시 검사하고 저장한다. 해제하면 그 칸은 자동으로 돌아간다.
+		---@type PlayerEngrave
+		local eng = _RunGearRules:LocalEngrave()
+		local d = _RunGearRules:Def(self._T.sel)
+		if eng == nil or d == nil or d.tier < 4 then return end
+		if not _RunGearRules:Owned(_RunGearRules:ParseState(eng.RunGearData), d) then return end
+		_UISoundLogic:Play("equip")
+		if on then eng:RequestRunGearPick(d.slot, d.tier, d.id) else eng:RequestRunGearPick(d.slot, d.tier, "") end
+		log("[VRF] rungear ui pick id=" .. d.id .. " on=" .. tostring(on))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Refresh(Component engrave)
+		-- 도감 39칸·편성 6칸·상세 판 다시 그리기.
+		---@type PlayerEngrave
+		local eng = engrave
+		if not self:EnsureMap() then return end
+		local state = _RunGearRules:ParseState(eng.RunGearData)
+		local floor = _RunGearRules:FloorLocal()
+		local maxLv = _RunGearRules:MaxLv()
+		local res = _RunGearRules:Resolve(state, eng.RunGearLoadout)
+		local picked = {}
+		for k = 1, 6 do
+			local id = res.ids[k] or ""
+			if id ~= "" then picked[id] = res.auto[k] and "auto" or "pick" end
+		end
+		-- 도감 칸
+		for _, d in ipairs(_RunGearRules:List()) do
+			local cell = self:Find(self._T.cellOf[d.id] or "")
+			if isvalid(cell) then
+				local owned = _RunGearRules:Owned(state, d)
+				local lv = _RunGearRules:LvOf(state, d.id)
+				local icon = cell:GetChildByName("Icon")
+				if isvalid(icon) then
+					_IconLogic:Set(icon, d.icon)
+					icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, owned and 1 or 0.35)
+				end
+				self:SetFrame(cell:GetChildByName("Frame"), d.tier)
+				self:Show(cell:GetChildByName("Dim"), not owned)
+				self:Show(cell:GetChildByName("Lock"), not owned and d.openFloor > floor)
+				local lvE = cell:GetChildByName("Lv")
+				if isvalid(lvE) then
+					local s = ""
+					if owned and lv >= maxLv then s = "MAX" elseif owned and lv > 0 then s = tostring(lv) end
+					if lvE.TextGUIRendererComponent.Text ~= s then lvE.TextGUIRendererComponent.Text = s end
+				end
+				local pick = cell:GetChildByName("Pick")
+				if isvalid(pick) then
+					self:Show(pick, picked[d.id] ~= nil)
+					if picked[d.id] ~= nil then pick.SpriteGUIRendererComponent.Color = Color(1, 1, 1, picked[d.id] == "auto" and self.AutoAlpha or 1) end
+				end
+				self:Show(cell:GetChildByName("Dot"), self:IsNew(state, d))
+				self:Show(cell:GetChildByName("Sel"), d.id == self._T.sel)
+			end
+		end
+		-- 편성 칸 6개: 바뀐 칸만 아이콘이 아래에서 올라오며 나타나고, 풀린 아이콘은 위로 사라진다(스케일 변화 없음)
+		local first = self._T.loadShown == nil
+		if first then self._T.loadShown = {} end
+		for s = 1, 3 do
+			for tier = 4, 5 do
+				local k = _RunGearRules:LoadIndex(s, tier)
+				local e = self:Find("LoadBg/L" .. tostring(s) .. "_" .. tostring(tier))
+				if isvalid(e) then
+					local id = res.ids[k] or ""
+					local d = _RunGearRules:Def(id)
+					local icon = e:GetChildByName("Icon")
+					local hasAny = false
+					for _, c in ipairs(_RunGearRules:List()) do
+						if c.slot == s and c.tier == tier and state[c.id] ~= nil then hasAny = true break end
+					end
+					if isvalid(icon) and self._T.loadShown[k] ~= id then
+						if d ~= nil then
+							_IconLogic:Set(icon, d.icon)
+							icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+							self:Show(icon, true)
+							if not first then _MainPanelLogic:UiRiseIn(icon, 0, 20, 0.25) end
+						elseif first then
+							self:Show(icon, false)
+						else
+							_MainPanelLogic:UiRiseOut(icon, 0, 20, 0.2, true, nil)
+						end
+						self._T.loadShown[k] = id
+					end
+					self:Show(e:GetChildByName("Lock"), not hasAny)
+					self:Show(e:GetChildByName("Auto"), d ~= nil and res.auto[k] == true)
+				end
+			end
+		end
+		self:RefreshDetail(state, floor, picked)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshDetail(table state, integer floor, table picked)
+		-- 상세 판: 아이콘·이름·판 밖 레벨·조각 게이지·지금 효과·다음 레벨 효과(파랑)·부가 효과·[편성]/[해제].
+		local d = _RunGearRules:Def(self._T.sel)
+		local fd = _FloorGearHUDLogic:Def(self._T.sel)
+		if d == nil or fd == nil then return end
+		local owned = _RunGearRules:Owned(state, d)
+		local s = state[d.id] or { lv = 0, cnt = 0 }
+		local maxLv = _RunGearRules:MaxLv()
+		local icon = self:Find("DetailBg/IconBg/Icon")
+		if isvalid(icon) then
+			_IconLogic:Set(icon, d.icon)
+			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, owned and 1 or 0.35)
+		end
+		self:SetFrame(self:Find("DetailBg/IconBg/Frame"), d.tier)
+		self:Show(self:Find("DetailBg/IconBg/Lock"), not owned and d.openFloor > floor)
+		self:SetText("DetailBg/Name", "<color=" .. _FloorGearHUDLogic:Hex(d.tier) .. ">" .. d.name .. "</color>")
+		-- 레벨·조각
+		local lvText = ""
+		local need = 0
+		if owned then
+			if s.lv >= maxLv then
+				lvText = "Lv." .. tostring(s.lv) .. " (최대)"
+			else
+				lvText = "Lv." .. tostring(s.lv) .. " / " .. tostring(maxLv)
+				need = _RunGearRules:Need(d.tier, s.lv)
+			end
+		end
+		self:SetText("DetailBg/Lv", lvText)
+		local gauge = self:Find("DetailBg/Gauge")
+		self:Show(gauge, owned and need > 0)
+		if isvalid(gauge) and need > 0 then
+			local fill = gauge:GetChildByName("Fill")
+			if isvalid(fill) then
+				local w = gauge.UITransformComponent.RectSize.x
+				local h = fill.UITransformComponent.RectSize.y
+				fill.UITransformComponent.RectSize = Vector2(math.max(1, w * math.min(1, s.cnt / need)), h)
+				self:Show(fill, s.cnt > 0)
+			end
+		end
+		self:SetText("DetailBg/GaugeNum", (owned and need > 0) and (tostring(s.cnt) .. " / " .. tostring(need)) or "")
+		-- 상태 한 줄 (잠긴 칸만)
+		local stateText = ""
+		if not owned then
+			if d.openFloor > floor then stateText = tostring(d.openFloor) .. "층 클리어 후 등장" else stateText = "뽑기에서 획득" end
+		end
+		self:SetText("DetailBg/State", stateText)
+		-- 효과: 지금 레벨(판 안 강화 0 기준) / 다음 레벨(파랑)
+		local lv = s.lv
+		self:SetText("DetailBg/Now", _FloorGearHUDLogic:TextAt(fd, 0, "\n", lv, self.NowHex))
+		local nextText = ""
+		if lv < maxLv then
+			nextText = "<color=#6B7480>다음 레벨</color>\n" .. _FloorGearHUDLogic:TextAt(fd, 0, "\n", lv + 1, self.NextHex)
+		end
+		self:SetText("DetailBg/Next", nextText)
+		local proc = _FloorGearHUDLogic:ProcTextAt(fd, 0, lv, self.NowHex)
+		if proc ~= "" then
+			-- 밝은 판 위라 이름을 어두운 금색으로 바꾸고, 다음 레벨 수치를 파랑으로 한 줄 더
+			proc = (string.gsub(proc, _FloorGearHUDLogic.ProcHex, self.ProcNameHex))
+			if lv < maxLv then
+				local nextProc = _FloorGearHUDLogic:ProcTextAt(fd, 0, lv + 1, self.NextHex)
+				nextProc = (string.gsub(nextProc, _FloorGearHUDLogic.ProcHex, self.ProcNameHex))
+				proc = proc .. "\n<color=#6B7480>다음 레벨</color>\n" .. nextProc
+			end
+		end
+		self:SetText("DetailBg/Proc", proc)
+		-- [편성]/[해제]: 해금된 유니크·레전더리만. 고른 것 = 해제, 그 밖(자동 포함) = 편성
+		local canPick = owned and d.tier >= 4
+		self:Show(self:Find("DetailBg/BtnPick"), canPick and picked[d.id] ~= "pick")
+		self:Show(self:Find("DetailBg/BtnUnpick"), canPick and picked[d.id] == "pick")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickNotify()
+		-- 0.5초마다: 층을 깨서 새로 뽑기에 나오게 된 장비를 찾아 알림 대상에 넣고, 하단 탭 빨간 점(성장 = 새 변화, 재화 = 새 등장)을 맞춘다.
+		if not self:Baseline() then return end
+		local open = _RunGearRules:OpenLocal()
+		local floor = _RunGearRules:FloorLocal()
+		if floor > (self._T.seenFloor or 0) then
+			local state = _RunGearRules:StateLocal()
+			local n = 0
+			for _, d in ipairs(_RunGearRules:List()) do
+				if d.openFloor > self._T.seenFloor and d.openFloor <= floor and not _RunGearRules:Owned(state, d) then
+					self._T.floorNew[d.id] = true
+					n = n + 1
+				end
+			end
+			log("[VRF] rungear ui floor new from=" .. tostring(self._T.seenFloor) .. " to=" .. tostring(floor) .. " n=" .. tostring(n))
+			self._T.seenFloor = floor
+			self._T.key = nil
+		end
+		local has = open and self:HasNew()
+		local fresh = open and self:FloorNew()
+		if self._T.navHas ~= has or self._T.navFresh ~= fresh then
+			self._T.navHas = has
+			self._T.navFresh = fresh
+			_MainNavUILogic:SetTabNotify(3, has)
+			_MainNavUILogic:SetTabNotify(4, fresh)
+			log("[VRF] rungear ui notify new=" .. tostring(has) .. " floorNew=" .. tostring(fresh))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 알림은 늘 0.5초마다, 화면은 열려 있을 때 데이터·선택이 바뀌면 다시 그린다.
+		self._T.tick = (self._T.tick or 0) - delta
+		if self._T.tick <= 0 then
+			self._T.tick = 0.5
+			self:TickNotify()
+		end
+		if not self._T.open then return end
+		---@type PlayerEngrave
+		local eng = _RunGearRules:LocalEngrave()
+		if eng == nil then return end
+		local key = tostring(eng.RunGearSeq) .. "|" .. (eng.RunGearData or "") .. "|" .. (eng.RunGearLoadout or "") .. "|" .. self._T.sel .. "|" .. tostring(_RunGearRules:FloorLocal())
+		if self._T.key ~= key then
+			self._T.key = key
+			self:Refresh(eng)
+		end
+	end
+
+end

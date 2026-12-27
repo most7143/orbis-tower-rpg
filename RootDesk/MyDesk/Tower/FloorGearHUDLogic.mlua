@@ -1,9 +1,9 @@
 @Logic
 script FloorGearHUDLogic extends Logic
 
-	-- 층 장비(판 안 장비) 칸 3개(무기·방패·부적) — Docs/Plans/20261215-Floor-Gear.md 4-7절.
-	-- 서버 TowerRunManager 의 @Sync FloorGear("W02:3,,L05:5")·FloorGearFx("순번|칸|종류|등급")를 보고 다시 그리고 연출한다.
-	-- 표 FloorGearTable 정의(Def)·툴팁 글(TipBody)은 하단 상점(RunShopUILogic) 장비 카드도 같이 쓴다.
+	-- 판 안 장비 칸 3개(어깨 장식·벨트·신발) — Docs/Plans/20261226-Run-Gear-V2.md 1.3절 (옛 층 장비 무기·방패·부적을 대체).
+	-- 서버 TowerRunManager 의 @Sync FloorGear("SH03:2:1,,SO05:3:0" = Id:등급:강화)·FloorGearFx("순번|칸|종류|등급|강화")를 보고 다시 그리고 연출한다.
+	-- 표 FloorGearTable 정의(Def)·효과 글(Text)·툴팁 글(TipBody)은 하단 상점(RunShopUILogic) 장비 카드도 같이 쓴다.
 	property string RootPath = "/ui/BattleHUD/GearSlots"
 	property string TableName = "FloorGearTable"
 	-- 등급 테두리(gradethick 레어~레전더리)·연한 바탕(gradebg) — EquipUILogic 과 같은 그림
@@ -11,17 +11,20 @@ script FloorGearHUDLogic extends Logic
 	property string GradeBgRUIDs = "007f8f75b1a54fca8e0f18e95cb7bff9,4c3ba9cbf7a94aa4a151563ed45119d7,9f09e4abe59e4f5ba0dc48c1b7d8636a,217b364df8324d96a5cf2109e66d0756"
 	property string GradeHex = "#5C6675,#2F7FB5,#7D49A9,#A87C0E,#4E8F33"
 	property string GradeNames = "일반,레어,에픽,유니크,레전더리"
-	-- 빈 칸 = 옛 장비창 영어 표기 칸 2배 (WEAPON · SHIELD · BELT)
-	property string EmptyRUIDs = "d5c74f1c6b00440aba4890bbb0912966,4ed3629046d8431c80c4f0a63b345778,da88e3c20a37406d9ac69883afaed853"
-	property string SlotNames = "무기,방패,부적"
-	property string JobNames = "Hero=히어로,Bishop=비숍,NightLord=나이트로드,Bowmaster=보우마스터,Viper=바이퍼"
+	-- 유니크 부가 효과 이름 글자 색 (툴팁·상점 카드)
+	property string ProcHex = "#FFD24A"
+	-- 빈 칸 = 옛 장비창 영어 표기 칸 2배 (SHOULDER 80x64 · BELT · SHOES). 그림 output/ui/run_gear_v2/manifest.json
+	property string EmptyRUIDs = "55b2b16004b349f2bf99d8980cfe1dc2,da88e3c20a37406d9ac69883afaed853,2ef7c9e7a6804033a0d8b964c09f2165"
+	property string SlotNames = "어깨 장식,벨트,신발"
+	-- 칸 종류 대표 장비(상점 카드 모서리 아이콘): 부위별 첫 일반 장비
+	property string SlotRepIds = "SH01,BT01,SO01"
 
 	@HideFromInspector
 	property table handlers = {}
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
-		-- 칸 3개 누름(툴팁) 연결.
+		-- 칸 3개(어깨 장식·벨트·신발) 누름(툴팁) 연결.
 		self.handlers = {}
 		self._T.key = nil
 		self._T.fxSeq = nil
@@ -54,7 +57,7 @@ script FloorGearHUDLogic extends Logic
 	end
 
 	method table Defs()
-		-- FloorGearTable → { [Id] = def } (처음 한 번). 서버 FloorGearLoad 와 같은 칸.
+		-- FloorGearTable → { [Id] = def } (처음 한 번). 서버 FloorGearLoad 와 같은 칸 (표 Grade 0~4 → tier 1~5).
 		if self._T.defs ~= nil then return self._T.defs end
 		local defs = {}
 		local t = _DataService:GetTable(self.TableName)
@@ -62,9 +65,18 @@ script FloorGearHUDLogic extends Logic
 			for r = 1, t:GetRowCount() do
 				local id = t:GetCell(r, "Id") or ""
 				if id ~= "" then
-					local d = { id = id, slot = math.floor(tonumber(t:GetCell(r, "Slot") or "") or 1), grade = math.floor(tonumber(t:GetCell(r, "Grade") or "") or 0), name = t:GetCell(r, "Name") or id, icon = t:GetCell(r, "IconRUID") or "", desc = t:GetCell(r, "Desc") or "", jobs = {}, effects = {} }
+					local d = { id = id, slot = math.floor(tonumber(t:GetCell(r, "Slot") or "") or 1), tier = math.max(1, math.min(5, math.floor(tonumber(t:GetCell(r, "Grade") or "") or 0) + 1)), name = t:GetCell(r, "Name") or id, icon = t:GetCell(r, "IconRUID") or "", desc = t:GetCell(r, "Desc") or "", jobs = {}, effects = {} }
 					for j in string.gmatch(t:GetCell(r, "Jobs") or "", "[^|]+") do table.insert(d.jobs, j) end
 					for ek, ev in string.gmatch(t:GetCell(r, "Effects") or "", "([%a]+):([%-%d%.]+)") do table.insert(d.effects, { k = ek, v = tonumber(ev) or 0 }) end
+					-- 유니크 부가 효과: Proc "키:P=25;Lv=2"(P 만 강화로 곱함) · ProcName 이름 · ProcDesc 설명({p} = 강화 반영 P, {Lv} 같은 이름 = 고정 값)
+					local procCell = t:GetCell(r, "Proc") or ""
+					if string.match(procCell, "^(%a+):") ~= nil then
+						d.procVals = {}
+						d.procKey = string.match(procCell, "^(%a+):") or ""
+						for vk, vv in string.gmatch(procCell, "(%a+)=([%-%d%.]+)") do d.procVals[vk] = tonumber(vv) or 0 end
+						d.procName = t:GetCell(r, "ProcName") or ""
+						d.procDesc = t:GetCell(r, "ProcDesc") or ""
+					end
 					defs[id] = d
 				end
 			end
@@ -79,15 +91,14 @@ script FloorGearHUDLogic extends Logic
 	end
 
 	method string SlotIcon(integer slot)
-		-- 칸 종류 대표 아이콘 (무기 W01·방패 A01·부적 S01).
-		local rep = { "W01", "A01", "S01" }
-		local d = self:Def(rep[math.max(1, math.min(3, slot))])
+		-- 칸 종류 대표 아이콘 (어깨 SH01·벨트 BT01·신발 SO01).
+		local d = self:Def(self:Split(self.SlotRepIds)[math.max(1, math.min(3, slot))] or "")
 		if d == nil then return "" end
 		return d.icon
 	end
 
 	method string SlotName(integer slot)
-		-- 칸 이름 (무기/방패/부적).
+		-- 칸 이름 (어깨 장식/벨트/신발).
 		return self:Split(self.SlotNames)[slot] or ""
 	end
 
@@ -97,14 +108,14 @@ script FloorGearHUDLogic extends Logic
 	end
 
 	method table Parse(string s)
-		-- "W02:3,,L05:5" → { [1] = {id, grade}, ... } (빈 칸은 nil).
+		-- "SH03:2:1,,SO05:3:0" → { [1] = {id, tier, enh}, ... } (빈 칸은 nil).
 		local out = {}
 		local k = 0
 		for part in string.gmatch((s or "") .. ",", "([^,]*),") do
 			k = k + 1
 			if k > 3 then break end
-			local id, g = string.match(part, "^(%w+):(%d+)$")
-			if id ~= nil then out[k] = { id = id, grade = math.floor(tonumber(g) or 1) } end
+			local id, g, e = string.match(part, "^(%w+):(%d+):(%d+)$")
+			if id ~= nil then out[k] = { id = id, tier = math.floor(tonumber(g) or 1), enh = math.floor(tonumber(e) or 0) } end
 		end
 		return out
 	end
@@ -116,41 +127,116 @@ script FloorGearHUDLogic extends Logic
 		return string.format("%.1f", r)
 	end
 
-	method number Value(any d, integer grade)
-		-- 첫 효과 값: 보통 장비 = 표 값 × 등급 배율, 레전더리 = 표 값.
-		local e = d.effects[1]
-		if e == nil then return 0 end
-		if d.grade == 5 then return e.v end
-		local m = 1
+	method integer EnhMax()
+		-- 강화 최대 (서버 FloorGearEnhMax).
 		local mgr = self:GetManager()
-		local mul = (mgr ~= nil) and mgr.FloorGearGradeMul or "1|1.5|2|2.6"
-		local list = {}
-		for x in string.gmatch(mul, "[^|,]+") do table.insert(list, tonumber(x) or 1) end
-		m = list[math.max(1, math.min(4, grade))] or 1
-		return math.floor(e.v * m * 10 + 0.5) / 10
+		if mgr ~= nil then return mgr.FloorGearEnhMax end
+		return 2
 	end
 
-	method string TipTitle(any d, integer grade)
-		-- 툴팁 제목: 등급 색 이름.
-		return "<color=" .. self:Hex(grade) .. ">" .. d.name .. "</color>"
+	method integer OutLv(string id)
+		-- (4단계) 이 판에 고정된 그 장비의 판 밖 레벨 (서버 @Sync FloorGearOut "Id:레벨,…", 판 밖이면 0).
+		local mgr = self:GetManager()
+		if mgr == nil then return 0 end
+		local src = mgr.FloorGearOut or ""
+		if self._T.outSrc ~= src then
+			local map = {}
+			for k, v in string.gmatch(src, "(%w+):(%d+)") do map[k] = math.floor(tonumber(v) or 0) end
+			self._T.outSrc = src
+			self._T.outMap = map
+		end
+		return (self._T.outMap or {})[id] or 0
 	end
 
-	method string TipBody(any d, integer grade)
-		-- 툴팁 본문: 효과 / 돕는 직업 / 회색 "이번 층 전용".
-		local body = ""
-		if d.grade == 5 then
-			body = (string.gsub(d.desc, " · ", "\n"))
-		else
-			body = (string.gsub(d.desc, "([%+%-]?){v}(%%?p?)", "<color=#9BF07A>%1" .. self:Num(self:Value(d, grade)) .. "%2</color>"))
+	method number Mul(integer enh, integer outLv)
+		-- 수치 배율 = (1 + FloorGearEnhStep × 판 안 강화) × (1 + FloorGearOutStep × 판 밖 레벨) (서버 FloorGearEffects·FloorGearProcVals 와 같은 식).
+		local mgr = self:GetManager()
+		local step = (mgr ~= nil) and mgr.FloorGearEnhStep or 0.15
+		return (1 + step * math.max(0, math.min(self:EnhMax(), enh))) * _RunGearRules:OutMul(outLv)
+	end
+
+	method number ValueAt(any d, integer i, integer enh, integer outLv)
+		-- i 번째 효과 값 = 표 값 × Mul(강화, 판 밖 레벨), 소수 첫째 자리 (서버 FloorGearEffects 와 같음). 도감 화면은 판 밖 레벨을 직접 넘긴다.
+		local e = d.effects[i]
+		if e == nil then return 0 end
+		return math.floor(e.v * self:Mul(enh, outLv) * 10 + 0.5) / 10
+	end
+
+	method number Value(any d, integer i, integer enh)
+		-- i 번째 효과 값 (판 안: 이 판의 판 밖 레벨까지 반영).
+		return self:ValueAt(d, i, enh, self:OutLv(d.id))
+	end
+
+	method string TextAt(any d, integer enh, string sep, integer outLv, string hex)
+		-- 효과 글: 표 Desc 의 {v}(첫 효과)·{w}(둘째 효과)에 강화·판 밖 레벨 반영 값을 hex 색으로 넣는다. " · " 구분은 sep 으로 (서버 FloorGearText 와 같음).
+		local out = d.desc
+		local ph = { "{v}", "{w}" }
+		for i = 1, 2 do
+			out = (string.gsub(out, "([%+%-]?)" .. ph[i] .. "(%%?p?)", "<color=" .. hex .. ">%1" .. self:Num(self:ValueAt(d, i, enh, outLv)) .. "%2</color>"))
 		end
-		local jn = {}
-		for k, v in string.gmatch(self.JobNames, "(%w+)=([^,]+)") do jn[k] = v end
-		local jobs = {}
-		for _, j in ipairs(d.jobs) do
-			if jn[j] ~= nil then table.insert(jobs, jn[j]) end
+		out = (string.gsub(out, " · ", sep))
+		return out
+	end
+
+	method string Text(any d, integer enh, string sep)
+		-- 효과 글 (판 안: 이 판의 판 밖 레벨까지 반영, 수치 초록).
+		return self:TextAt(d, enh, sep, self:OutLv(d.id), "#9BF07A")
+	end
+
+	method string ProcName(any d)
+		-- 유니크 부가 효과 이름 (금색, 없으면 빈 글자). 상점 카드에는 이름만 쓰고 설명은 툴팁으로.
+		if d == nil or d.procVals == nil or (d.procName or "") == "" then return "" end
+		return "<color=" .. self.ProcHex .. ">" .. d.procName .. "</color>"
+	end
+
+	method string ProcTextAt(any d, integer enh, integer outLv, string hex)
+		-- 유니크·레전더리 부가 효과 한 줄: 금색 이름 + 설명. {p} = 표 P × Mul(강화, 판 밖 레벨)(hex 색), {Lv}·{Max}·{N}·{Hp}·{Sec} = 표 고정 값.
+		-- 예외: 가속(Haste)은 {p}(쿨타임 배율)를 그대로 두고 {Sec}(지속 시간)에 배율을 곱한다 (서버 FloorGearProcVals 와 같음).
+		if d == nil or d.procVals == nil then return "" end
+		local m = self:Mul(enh, outLv)
+		local mulKey = "P"
+		if d.procKey == "Haste" then mulKey = "Sec" end
+		local out = d.procDesc or ""
+		for k, v in pairs(d.procVals) do
+			local ph = "{" .. k .. "}"
+			if k == "P" then ph = "{p}" end
+			if k == mulKey then
+				local val = self:Num(math.floor(v * m * 10 + 0.5) / 10)
+				if k == "P" then
+					out = (string.gsub(out, "([%+%-]?){p}(%%?)", "<color=" .. hex .. ">%1" .. val .. "%2</color>"))
+				else
+					out = (string.gsub(out, ph, "<color=" .. hex .. ">" .. val .. "</color>"))
+				end
+			else
+				out = (string.gsub(out, ph, self:Num(v)))
+			end
 		end
-		if #jobs > 0 then body = body .. "\n<color=#8FB8E8>" .. table.concat(jobs, " · ") .. "</color>" end
-		body = body .. "\n<color=#9AA0A8>" .. self:Split(self.GradeNames)[math.max(1, math.min(5, grade))] .. " · 이번 층 전용</color>"
+		local name = self:ProcName(d)
+		if name ~= "" then out = name .. "  " .. out end
+		return out
+	end
+
+	method string ProcText(any d, integer enh)
+		-- 부가 효과 한 줄 (판 안: 이 판의 판 밖 레벨까지 반영, 수치 초록).
+		if d == nil then return "" end
+		return self:ProcTextAt(d, enh, self:OutLv(d.id), "#9BF07A")
+	end
+
+	method string TipTitle(any d, integer enh)
+		-- 툴팁 제목: 등급 색 이름 (+강화) + (4단계) 판 밖 레벨 Lv.n (0 이면 없음).
+		local t = "<color=" .. self:Hex(d.tier) .. ">" .. d.name .. "</color>"
+		if enh > 0 then t = t .. " <color=#9BF07A>+" .. tostring(enh) .. "</color>" end
+		local outLv = self:OutLv(d.id)
+		if outLv > 0 then t = t .. " <color=#9AA0A8>Lv." .. tostring(outLv) .. "</color>" end
+		return t
+	end
+
+	method string TipBody(any d, integer enh)
+		-- 툴팁 본문: 효과(강화 반영) / 유니크 부가 효과 한 줄(금색 이름 + 설명) / 회색 "등급 · 이번 층 전용".
+		local body = self:Text(d, enh, "\n")
+		local proc = self:ProcText(d, enh)
+		if proc ~= "" then body = body .. "\n" .. proc end
+		body = body .. "\n<color=#9AA0A8>" .. (self:Split(self.GradeNames)[math.max(1, math.min(5, d.tier))] or "") .. " · 이번 층 전용</color>"
 		return body
 	end
 
@@ -210,7 +296,7 @@ script FloorGearHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Draw(Component m)
-		-- 칸 3개 그리기: 빈 칸 = 영어 표기 칸, 찬 칸 = 연한 등급 바탕 + 아이콘 + 등급 테두리(일반은 없음).
+		-- 칸 3개 그리기: 빈 칸 = 영어 표기 칸, 찬 칸 = 연한 등급 바탕 + 아이콘 + 등급 테두리(일반은 없음) + 오른쪽 아래 강화 글자(+1·+2, 강화 0이면 숨김).
 		local gear = self:Parse(m.FloorGear)
 		local empties = self:Split(self.EmptyRUIDs)
 		local frames = self:Split(self.GradeFrameRUIDs)
@@ -229,7 +315,7 @@ script FloorGearHUDLogic extends Logic
 				if isvalid(fill) then
 					if fill.Enable ~= (d ~= nil) then fill:SetEnable(d ~= nil) end
 					if d ~= nil then
-						local grade = math.max(1, math.min(5, g.grade))
+						local grade = math.max(1, math.min(5, d.tier))
 						local bg = fill:GetChildByName("Bg")
 						local fr = fill:GetChildByName("Frame")
 						if isvalid(bg) then
@@ -243,6 +329,11 @@ script FloorGearHUDLogic extends Logic
 							if r ~= "" then fr.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
 						end
 						_IconLogic:Set(fill:GetChildByName("Icon"), d.icon)
+						local enhE = fill:GetChildByName("Enh")
+						if isvalid(enhE) then
+							enhE:SetEnable(g.enh > 0)
+							if g.enh > 0 then enhE.TextGUIRendererComponent.Text = "+" .. tostring(g.enh) end
+						end
 					end
 				end
 			end
@@ -255,8 +346,8 @@ script FloorGearHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void PlayFx(string fx)
-		-- 연출: equip = 올라오며 나타남 + equip 소리, up = 합치기(gear_up, 유니크면 낮은 배너), swap = 옛 것 위로 사라짐 뒤 새 것 등장, 레전더리 = 배너 + reveal_legend.
-		local seq, slot, mode, grade = string.match(fx or "", "^(%d+)|(%d+)|(%a+)|(%d+)$")
+		-- 연출: equip = 올라오며 나타남 + equip 소리, up = 강화(제자리 페이드 + gear_up), swap = 옛 것 위로 사라짐 뒤 새 것 등장, 레전더리(3단계) = 배너 + reveal_legend.
+		local seq, slot, mode, grade, enh = string.match(fx or "", "^(%d+)|(%d+)|(%a+)|(%d+)|(%d+)$")
 		if seq == nil or mode == "clear" then return end
 		local s = math.floor(tonumber(slot) or 0)
 		local g = math.floor(tonumber(grade) or 1)
@@ -268,10 +359,9 @@ script FloorGearHUDLogic extends Logic
 		local gear = self:Parse(m ~= nil and m.FloorGear or "")
 		local d = gear[s] ~= nil and self:Def(gear[s].id) or nil
 		if mode == "up" then
-			-- 합치기: 새 등급 테두리가 알파로 들어온다(크기 변화 없음)
+			-- 강화: 칸 내용이 제자리에서 알파로 다시 들어온다(크기 변화 없음)
 			_MainPanelLogic:UiRiseIn(fill, 0, 0, 0.25)
 			_UISoundLogic:Play("gear_up")
-			if g == 4 and d ~= nil then _BattleHUDLogic:ShowRuleBanner(d.icon, "<color=" .. self:Hex(4) .. ">유니크</color>", "") end
 		elseif mode == "swap" then
 			-- 교체: 옛 아이콘(Ghost)이 위로 올라가며 0.2초 페이드, 그 뒤 새 장비가 아래에서 올라온다
 			local old = (self._T.prevGear or {})[s]
@@ -289,11 +379,14 @@ script FloorGearHUDLogic extends Logic
 			_UISoundLogic:Play("equip")
 		end
 		if g == 5 and d ~= nil and mode ~= "up" then
-			local sub = string.gsub(d.desc, " · ", "  ")
+			-- 레전더리 배너 둘째 줄: 기본 능력치(강화 반영 수치) + 금색 효과 이름 (설명은 칸 툴팁)
+			local sub = self:Text(d, math.floor(tonumber(enh) or 0), "  ")
+			local pn = self:ProcName(d)
+			if pn ~= "" then sub = sub .. "  " .. pn end
 			_BattleHUDLogic:ShowRuleBanner(d.icon, "<color=" .. self:Hex(5) .. ">" .. d.name .. "</color>", sub)
 			_UISoundLogic:Play("reveal_legend")
 		end
-		log("[VRF] gear hud fx slot=" .. tostring(s) .. " mode=" .. mode .. " grade=" .. tostring(g))
+		log("[VRF] gear hud fx slot=" .. tostring(s) .. " mode=" .. mode .. " tier=" .. tostring(g) .. " enh=" .. tostring(enh))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -311,7 +404,7 @@ script FloorGearHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowTip(integer s)
-		-- 칸 툴팁: 찬 칸 = 카드와 같은 내용, 빈 칸 = 칸 이름 + "이번 층 전용".
+		-- 칸 툴팁: 찬 칸 = 이름(등급 색, +강화)·효과(강화 반영 수치)·등급, 빈 칸 = 칸 이름 + "이번 층 전용".
 		local e = self:Slot(s)
 		local m = self:GetManager()
 		if not isvalid(e) or m == nil then return end
@@ -321,7 +414,7 @@ script FloorGearHUDLogic extends Logic
 		if d == nil then
 			_TooltipLogic:ShowText(e, self:SlotName(s), "<color=#9AA0A8>비어 있음 · 이번 층 전용</color>")
 		else
-			_TooltipLogic:ShowText(e, self:TipTitle(d, g.grade), self:TipBody(d, g.grade))
+			_TooltipLogic:ShowText(e, self:TipTitle(d, g.enh), self:TipBody(d, g.enh))
 		end
 		log("[VRF] gear hud tip slot=" .. tostring(s))
 	end

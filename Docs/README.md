@@ -18,7 +18,7 @@
 | 문서 | 내용 | 상태 |
 |---|---|---|
 | [Plans/20261210-Save-Spend-Jackpot.md](Plans/20261210-Save-Spend-Jackpot.md) | 1단계: 이자 보이기 + 황금 진열(행운 리롤)·행운 막대·금테 연출 | 구현·테스트 완료 |
-| [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 |
+| [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 (저금통은 2026-12-27 삭제) |
 | [Plans/20261210-Save-Spend-Jackpot-P3.md](Plans/20261210-Save-Spend-Jackpot-P3.md) | 3단계: 각인 재물 길 → 판 안 경제, 도박꾼 안전/대박, 레벨업 기다림 할인, 황금 소모품 등급 보장, 툴팁 갱신, 도박꾼 창 여백 | 구현·테스트 완료 |
 | [Plans/20261210-Dead-Effects-Cleanup.md](Plans/20261210-Dead-Effects-Cleanup.md) | 상점 판에서 0이던 영구 효과 정리(메소 획득 %·무료 리롤·높은 등급·돌파 상점·돌발 미션, 각인·계정·은총·유물·펫 표) + 2차(슬롯 단계 보상 17줄·카드 글자 두 줄·리롤 비활성 색) | 구현·테스트 완료. 마법의 서·거래 정리는 결정 필요 |
 | [Plans/20261210-Simplicity-Review.md](Plans/20261210-Simplicity-Review.md) | "안은 깊게, 겉은 단순하게" 점검 + 다듬기: 머리 위 알림·배너, 무료 리롤 초록 0, 오토 황금 연출 대기, 자연 레벨업 할인 초기화, 붉은 길 포탈 수정본, `patch_gold.cjs` 멱등 | 구현·확인 완료 |
@@ -39,7 +39,7 @@
 ## 2. 판(런)·전투·층
 | 문서 | 내용 |
 |---|---|
-| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·저금통·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
+| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
 | ★ [Floor/Region-Floor-Redesign.md](Floor/Region-Floor-Redesign.md) | 층 = 지역, 층별 맵 선택 |
 | [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·미스터리(도박꾼 두 갈래)·연출 (갈림길 포탈은 2026-12-26 폐지 → `Stage-Route-Portal-Design.md`, 4절 스킬 뽑기는 폐지) |
 | [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 층 안 스테이지 진행(갈림길 포탈 폐지): 정예 뒤 일정(5·15·25 축복, 10·20·25 돌파 상점), 돌파석·하단 띠 돌파 상점, 돌발 사건(물음표·여신의 제안·붉은 길) 확률, 디버그·로그 |
@@ -94,7 +94,7 @@
 | ★ [Quest-System-Design.md](Quest-System-Design.md) | 퀘스트·미션 구조 |
 | [Account-System-UI-Implementation-Handoff.md](Account-System-UI-Implementation-Handoff.md) | 계정 레벨·계정 정보 UI 구현 기록 |
 
-콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 시작 튜토리얼(슬롯·유물·출석·파견 보상·상점, 순서는 Quest-System-Design.md) · 특성 5 · 심연 6 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김. 첫 퀘스트 달성 전(시작 구간)에는 로비에 플레이·퀘스트 버튼만 남기고 퀘스트 버튼 → 플레이 → 입장 순서로 강조한다(Quest-System-Design.md "시작 구간").
+콘텐츠 해금(`Data/UnlockTable.csv`, 메인 퀘스트 층 클리어 기준): 시작 튜토리얼(슬롯·유물·출석·파견 보상·상점, 순서는 Quest-System-Design.md) · 특성 5 · 심연 6 · 펫 12 · 축복 15 · 큐브 20층. 잠긴 콘텐츠는 메뉴·탭·재화 모두 숨김. 첫 퀘스트 달성 전(시작 구간)에는 로비에 플레이·퀘스트 버튼만 남기고 퀘스트 버튼 → 플레이 → 입장 순서로 강조한다(Quest-System-Design.md "시작 구간"). 첫 판 전투 전에는 하단 상점 설명 3걸음이 한 번 나온다(같은 문서 "상점 튜토리얼").
 
 ## 7. UI 기준
 | 문서 | 내용 |

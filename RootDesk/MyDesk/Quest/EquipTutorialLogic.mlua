@@ -9,7 +9,15 @@ script EquipTutorialLogic extends Logic
 	-- 안내원 그림은 퀘스트 대화와 같은 출처(_QuestUILogic:SetNpc)를 쓴다. 문구·안내원·자리는 GuideList 한곳에.
 	-- 덧붙인 화면 조각: .builder-work/start_tutorial/build.cjs, 그림 output/ui/start_tutorial/manifest.json
 	-- 걸음: 받기 전 = 로비 퀘스트 버튼 → (대화·수락 중에는 가림막 끔) → 진행 중 = 플레이 버튼 → 지역 선택 창의 [입장].
+	-- 상점 튜토리얼 (2026-12-27): 새 유저 첫 판, 몬스터가 나오기 전에 하단 상점 띠를 같은 가림막으로 설명한다 (걸음 21·22·23).
+	-- 시작·끝은 서버 TowerRunManager.ShopTutOn 만 본다(그동안 서버가 몬스터 등장을 미룬다). 누를 곳을 강제하지 않고 화면 아무 곳이나 누르면 다음 걸음,
+	-- 마지막 걸음에서 누르면 RequestShopTutDone → 전투 시작. 화면 전체 입력 판 Root/TapAll (.builder-work/shop_tutorial/build.cjs).
 	property string RootPath = "/ui/EquipTutorialUI/Root"
+	property string ShopRootPath = "/ui/RunShopUI/Root"
+	-- 상점 튜토리얼 걸음별 강조 대상 (상점 Root 아래 경로, 여러 개면 합친 사각형). 걸음 수 = 이 목록의 칸 수
+	property string ShopTutTargets = "/Deck/D1,/Deck/D2,/Deck/D3,/Deck/D4,/Deck/D5;/Left/Mp;/Left/Up,/Left/Roll"
+	-- 걸음이 뜬 뒤 이 초 동안은 누름을 받지 않는다 (연달아 눌러 건너뛰지 않게)
+	property number ShopTapGuard = 0.5
 	property string LobbyMapName = "Lobby"
 	-- 합성 성공 연출을 보여 준 뒤 시작
 	property number StartDelay = 1.4
@@ -22,9 +30,9 @@ script EquipTutorialLogic extends Logic
 	property number LineWidth = 4
 	-- false 면 옛 모양(노란 줄 + 글자 칸)으로 돌아간다
 	property boolean GuideOn = true
-	-- 걸음=안내원|자리|말풍선 폭|첫 줄|둘째 줄(작게, 없으면 빈칸). 걸음: 1·2 장착 튜토리얼, 11·12·13 시작 튜토리얼.
+	-- 걸음=안내원|자리|말풍선 폭|첫 줄|둘째 줄(작게, 없으면 빈칸). 걸음: 1·2 장착 튜토리얼, 11·12·13 시작 튜토리얼, 21·22·23 상점 튜토리얼.
 	-- 자리: left 대상 왼쪽 / right 오른쪽 / rightBelow 오른쪽 아래 / above 위 / below 아래 (안 들어가면 다음 자리로 넘어간다)
-	property string GuideList = "11=ifp|rightBelow|540|퀘스트를 눌러 이야기를 들어 보세요|;12=ifp|left|520|플레이를 눌러 탑에 들어가 보세요|져도 괜찮아요!;13=ifp|left|460|입장을 누르면 탑에 들어가요|;1=neri|left|400|합성한 장비를 고르세요|;2=neri|left|340|장착을 누르세요|"
+	property string GuideList = "11=ifp|rightBelow|540|퀘스트를 눌러 이야기를 들어 보세요|;12=ifp|left|520|플레이를 눌러 탑에 들어가 보세요|져도 괜찮아요!;13=ifp|left|460|입장을 누르면 탑에 들어가요|;1=neri|left|400|합성한 장비를 고르세요|;2=neri|left|340|장착을 누르세요|;21=ifp|above|560|메소로 카드를 사서 파티를 키워요|화면을 누르면 다음으로 넘어가요;22=ifp|above|560|메소는 스테이지를 깨면 들어와요|모아 두면 이자가 붙어요;23=ifp|above|600|리롤로 진열을 바꿀 수 있어요|레벨업을 하면 좋은 카드가 더 자주 나와요"
 	property string ArrowDownRUID = "f05ce8234c494de0b7b8794f44105d59"
 	property string ArrowUpRUID = "510ed376a8fd4dedb53b2ab79b126816"
 	property number ArrowW = 59
@@ -54,9 +62,109 @@ script EquipTutorialLogic extends Logic
 		self._T.sTime = 0
 		self._T.sGaveUp = false
 		self._T.sStep = 0
+		self._T.qStep = 0
+		self._T.qDone = false
+		self._T.qShown = 0
 		local root = self:E("")
 		if isvalid(root) then root:SetEnable(false) end
-		log("[VRF] equip tutorial begin root=" .. tostring(isvalid(root)) .. " starter=on")
+		-- 상점 튜토리얼: 화면 전체 입력 판 (없으면 = 화면 빌드 전이면 상점 튜토리얼은 서버 제한 시간으로 넘어간다)
+		local tap = self:E("/TapAll")
+		if isvalid(tap) then
+			tap:SetEnable(false)
+			self._T.tapE = tap
+			self._T.tapH = tap:ConnectEvent(UITouchDownEvent, function() self:OnShopTap() end)
+		end
+		log("[VRF] equip tutorial begin root=" .. tostring(isvalid(root)) .. " starter=on shopTap=" .. tostring(isvalid(tap)))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 연결한 입력 해제.
+		if self._T.tapH ~= nil and isvalid(self._T.tapE) then self._T.tapE:DisconnectEvent(UITouchDownEvent, self._T.tapH) end
+		self._T.tapH = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method table ShopTargets(integer step)
+		-- 상점 튜토리얼 걸음의 강조 대상 경로 목록 (없으면 nil).
+		local i = 0
+		for part in string.gmatch(self.ShopTutTargets, "[^;]+") do
+			i = i + 1
+			if i == step then
+				local list = {}
+				for rel in string.gmatch(part, "[^,]+") do table.insert(list, rel) end
+				return list
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer ShopStepCount()
+		-- 상점 튜토리얼 걸음 수.
+		local n = 0
+		for _ in string.gmatch(self.ShopTutTargets, "[^;]+") do n = n + 1 end
+		return n
+	end
+
+	@ExecSpace("ClientOnly")
+	method table ShopRect(integer step)
+		-- 상점 튜토리얼 걸음의 강조 사각형 (대상들을 합친 것, 화면 가운데 원점 UI 좌표). 대상이 안 보이면 nil.
+		local list = self:ShopTargets(step)
+		if list == nil then return nil end
+		local r = nil
+		for _, rel in ipairs(list) do
+			local e = _EntityService:GetEntityByPath(self.ShopRootPath .. rel)
+			if isvalid(e) and e.EnabledInHierarchy then
+				local one = _TooltipLogic:TargetRect(e)
+				if one ~= nil then
+					if r == nil then
+						r = { minX = one.minX, minY = one.minY, maxX = one.maxX, maxY = one.maxY }
+					else
+						r.minX = math.min(r.minX, one.minX)
+						r.minY = math.min(r.minY, one.minY)
+						r.maxX = math.max(r.maxX, one.maxX)
+						r.maxY = math.max(r.maxY, one.maxY)
+					end
+				end
+			end
+		end
+		return r
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer ShopStep()
+		-- 상점 튜토리얼의 지금 걸음 (0 = 띄우지 않음). 서버가 켠 동안(ShopTutOn)만, 화면 전환이 끝나고 상점 띠가 보일 때.
+		---@type TowerRunManager
+		local m = _RunShopUILogic:Mgr()
+		if m == nil or not m.ShopTutOn then
+			self._T.qStep = 0
+			self._T.qDone = false
+			return 0
+		end
+		if self._T.qDone == true then return 0 end
+		if _ScreenFadeLogic.Phase ~= "IDLE" then return 0 end
+		if self._T.qStep == 0 then self._T.qStep = 1 end
+		if self:ShopRect(self._T.qStep) == nil then return 0 end
+		return self._T.qStep
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnShopTap()
+		-- 상점 튜토리얼: 화면 아무 곳이나 누르면 다음 걸음, 마지막 걸음이면 서버에 끝을 알린다(몬스터 등장).
+		if not self._T.on or self._T.qShown <= 0 or self._T.qDone == true then return end
+		if _UtilLogic.ElapsedSeconds - (self._T.gStart or 0) < self.ShopTapGuard then return end
+		_UISoundLogic:PlayClick()
+		if self._T.qStep < self:ShopStepCount() then
+			self._T.qStep = self._T.qStep + 1
+			log("[VRF] shop tutorial tap -> step=" .. tostring(self._T.qStep))
+			return
+		end
+		self._T.qDone = true
+		---@type TowerRunManager
+		local m = _RunShopUILogic:Mgr()
+		if m ~= nil then m:RequestShopTutDone() end
+		log("[VRF] shop tutorial done -> request fight")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -260,7 +368,12 @@ script EquipTutorialLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void PointAt(Entity target, integer step, string text)
 		-- 대상만 뚫린 가림막 + 흰 둥근 테두리 + 화살표 + 안내원 말풍선 (GuideOn 이 꺼져 있으면 옛 노란 줄 + 글자 칸).
-		local r = _TooltipLogic:TargetRect(target)
+		self:PointRect(_TooltipLogic:TargetRect(target), step, text)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PointRect(table r, integer step, string text)
+		-- 사각형 r(화면 가운데 원점 UI 좌표 minX·minY·maxX·maxY)만 뚫어 강조한다. PointAt 의 실제 처리.
 		if r == nil then return end
 		local p = self.HolePad
 		local x0, y0, x1, y1 = r.minX - p, r.minY - p, r.maxX + p, r.maxY + p
@@ -369,16 +482,27 @@ script EquipTutorialLogic extends Logic
 		-- 시작 튜토리얼 걸음 (장착 튜토리얼 대상이 없을 때만)
 		local s = 0
 		if t == nil then s = self:StarterStep() end
-		if t == nil and s == 0 then
+		-- 상점 튜토리얼 걸음 (탑 맵에서만, 위 둘은 로비에서만이라 겹치지 않는다)
+		local q = 0
+		if t == nil and s == 0 then q = self:ShopStep() end
+		local tap = self._T.tapE
+		if isvalid(tap) and tap.Enable ~= (q > 0) then
+			tap:SetEnable(q > 0)
+			-- 입력 판은 가림막 조각들 중 맨 위에 둔다 (구멍 자리까지 덮어 아래 화면이 눌리지 않게)
+			if q > 0 then _UILogic:SetSiblingIndex(tap.UITransformComponent, #root.Children:ToTable() - 1) end
+		end
+		if t == nil and s == 0 and q == 0 then
 			if self._T.on then
 				-- 사라지는 동안 아래 화면 입력을 막지 않는다
 				root.CanvasGroupComponent.BlocksRaycasts = false
 				if self._T.sStep ~= 0 then log("[VRF] start tutorial hide step=" .. tostring(self._T.sStep)) end
+				if self._T.qShown ~= 0 then log("[VRF] shop tutorial hide step=" .. tostring(self._T.qShown)) end
 			end
 			self._T.on = false
 			self._T.wait = 0
 			self._T.time = 0
 			self._T.sStep = 0
+			self._T.qShown = 0
 		elseif not self._T.on then
 			local lv = _LevelUpUILogic.root
 			if _NicknameUILogic:IsBlocking() or (isvalid(lv) and lv.Enable) then self._T.wait = 0 end
@@ -395,6 +519,11 @@ script EquipTutorialLogic extends Logic
 				self:ToFront()
 				if t ~= nil then
 					log("[VRF] equip tutorial start id=" .. tostring(t.id) .. " part=" .. t.part .. " no=" .. tostring(t.no))
+				elseif q > 0 then
+					_TooltipLogic:Hide()
+					self._T.qShown = q
+					self:PointRect(self:ShopRect(q), 20 + q, "")
+					log("[VRF] shop tutorial show step=" .. tostring(q))
 				else
 					-- 켜는 프레임에 바로 자리를 잡는다 (앞 걸음의 구멍이 한 프레임 남지 않게)
 					self._T.sStep = s
@@ -402,6 +531,17 @@ script EquipTutorialLogic extends Logic
 					log("[VRF] start tutorial show step=" .. tostring(s))
 				end
 			end
+		elseif t == nil and q > 0 then
+			-- 상점 튜토리얼: 걸음의 대상만 밝게 (누름은 화면 전체 TapAll 이 받는다. 제한 시간은 서버 ShopTutTimeout)
+			if self._T.resort > 0 then
+				self._T.resort = self._T.resort - delta
+				if self._T.resort <= 0 then self:ToFront() end
+			end
+			if self._T.qShown ~= q then
+				self._T.qShown = q
+				log("[VRF] shop tutorial step=" .. tostring(q))
+			end
+			self:PointRect(self:ShopRect(q), 20 + q, "")
 		elseif t == nil then
 			-- 시작 튜토리얼: 걸음의 버튼만 뚫어 둔다 (창 열림 연출로 버튼이 움직이면 따라간다)
 			self._T.sTime = self._T.sTime + delta

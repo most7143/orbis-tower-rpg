@@ -50,7 +50,7 @@ script HeroCombat extends Component
 	-- 레이징 블로우: 기본 3타는 1121008 리소스(동작 표), 돌파 1 '폭풍의 검격'이면 6연타 + 1120017 리소스
 	property string RagingStormCasterFx = "5308ef85369c4f31843d6e8cde4b1012"
 	property string RagingStormHitFx = "b79cbdf6d06b487382f03d625a1fc464"
-	property string RagingStormHitSound = "aa92fddf0e404d35bf6406cef6bc7ad5"
+	property string RagingStormHitSound = "81db47fa9cfa4a6b99fc1c3df0e918e0"
 	property number RagingRecastChance = 15
 	property number RagingRecastChanceUp = 35
 	property number RagingSpeedPct = 50
@@ -191,10 +191,10 @@ script HeroCombat extends Component
 	property string SwordHitRUID = "d750662cf8424955928240748813605e"
 	property string SwordHit2RUID = "39e7e74a75a54c01af5337b0e50b7b37"
 	property string SwordDieRUID = "e27c66de556843fd826184d0ddc9da18"
-	property string SwordAttackSound = "464ad41d29ba4fedabc43fcec54046f1"
-	property string SwordAttack2Sound = "ee328663c4f843d4a229cf4e96cd7a11"
-	property string SwordHitSound = "085618db28c349b699699ef5fc324e4c"
-	property string SwordDieSound = "b611ddc6fdc1457e871f33e4a9db40e8"
+	property string SwordAttackSound = "8174d22dab124947947472993f6492b2"
+	property string SwordAttack2Sound = "8174d22dab124947947472993f6492b2"
+	property string SwordHitSound = "80a37928b08d42f48366ee46e8f7c77b"
+	property string SwordDieSound = "8b9b312fc6e340bb89d9ac6114c9b3e6"
 	property Vector3 SwordOffset = Vector3(-0.55, 0.45, 0)
 	property Vector3 TwinOffset = Vector3(-0.85, 0.7, 0)
 	-- 소드 오브 버닝 소울: 기본 20초 소환, SummonPeriod초마다 공격 (강화 공격 없음)
@@ -220,7 +220,7 @@ script HeroCombat extends Component
 	property string ValhallaSlashRUIDs = "e14608f966224da2b03c7e52d4b76d0e|4c21454522464bb8945d764ba30aaba5|698b0dadc46340c9a251136d8a702b07|1d85b5a2c02647e3b49042f95dc0355b|28f0803db0504c889ca8b44d15184f85|a3b351e2b8144f188d78187b0c7bf8cd"
 	-- 콤보 인스팅트 균열 (400011074 hit) / 콤보 어택 구슬 (110.img 1101013 state)
 	property string RiftHitRUID = "0fb7f5fdf27648ca9e85a0cfd754f9c2"
-	property string RiftSound = "a2d7ecbf05a945cd88f07132cc63146c"
+	property string RiftSound = "9b6460afd71f402c87f02e536806d5da"
 	property string ComboOrbRUID = "33fcc4a5124a41abbac728f221074be8"
 	-- 캐릭터 주위 콤보 표시 (클라이언트 전용 엔티티, 모델 comboorb)
 	-- 콤보 어택 skill/1111.img/skill/11111001 state: 0프레임=배경, 1~5프레임=아이콘
@@ -2446,7 +2446,13 @@ script HeroCombat extends Component
 		if ruid == nil or ruid == "" then return end
 		local mgr = self._T.mgr
 		local player = self.Entity
-		if isvalid(player) and isvalid(player.PlayerComponent) then _SoundService:PlaySound(ruid, self.SoundVolume, player.PlayerComponent.UserId) end
+		-- 효과음은 클라이언트에서 낸다(사용자 확정 2026-12-27): 매니저의 SfxToPlayer(Client RPC)로.
+		if mgr ~= nil then
+			mgr:SfxToPlayer(ruid, self.SoundVolume)
+		elseif isvalid(player) and isvalid(player.CurrentMap) then
+			local m2 = player.CurrentMap:GetComponent("script.TowerRunManager")
+			if m2 ~= nil then m2:SfxToPlayer(ruid, self.SoundVolume) end
+		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2531,6 +2537,8 @@ script HeroCombat extends Component
 			local sid = r.id
 			if sid == nil and r.sk ~= nil then sid = r.sk.id end
 			if sid ~= nil and sid ~= "" and mgr:AccCastTick(self.Entity, sid) then self:AccResetLongestCd() end
+			-- 판 안 장비 레전더리(폭풍 구름 한 발 더·과열 중첩·메아리): 스킬 시전마다 한 번
+			mgr:FloorGearOnCast(self, r, target)
 		end
 		if r.comboGain ~= nil then self:AddCombo(r.comboGain) end
 		if r.manaGain ~= nil then self:AddMana(r.manaGain) end
@@ -4080,9 +4088,11 @@ script HeroCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void Tick(Component mgr, number delta)
-		-- 전투 중: 쿨타임, 마나 회복, 콤보 감소, 자상, 소환검, 기절 그림, 인스팅트 표시.
+		-- 전투 중: 쿨타임(판 안 장비 '가속' 배율 반영), 마나 회복, 콤보 감소, 자상, 소환검, 기절 그림, 인스팅트 표시.
 		self._T.mgr = mgr
-		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - delta) end
+		-- 판 안 장비 레전더리 '가속': 스테이지 시작 후 잠깐 쿨타임이 P배 빨리 돈다 (없으면 1)
+		local cdDelta = delta * mgr:FloorGearCdMul()
+		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - cdDelta) end
 		local regen = self.ManaRegen
 		local pct = 0
 		if self:On("H15") and self:Has("H15", 5) then pct = pct + 30 end

@@ -28,6 +28,9 @@ script PlayerQuest extends Component
 	-- 장착 튜토리얼 대상 장비 번호 (0 = 없음). 퀘스트로 합성한 장비를 낄 때까지 유지, 저장됨
 	@Sync
 	property integer TutEquip = 0
+	-- 상점 튜토리얼(첫 판 전투 전 하단 상점 설명)을 이미 봤는지. 저장됨 (2026-12-27, TowerRunManager.ShopTutNeed)
+	@Sync
+	property boolean TutShop = false
 	-- 새 시작 순서 전부터 하던 유저 (튜토리얼 해금은 모두 열림)
 	@Sync
 	property boolean QuestLegacy = false
@@ -160,7 +163,7 @@ script PlayerQuest extends Component
 
 	@ExecSpace("ServerOnly")
 	method string Encode(string cur, integer state, integer prog)
-		return _HttpService:JSONEncode({ cur = cur, st = state, p = prog, te = self.TutEquip, old = self.QuestLegacy and 1 or 0, v = 2 })
+		return _HttpService:JSONEncode({ cur = cur, st = state, p = prog, te = self.TutEquip, ts = self.TutShop and 1 or 0, old = self.QuestLegacy and 1 or 0, v = 2 })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -188,6 +191,12 @@ script PlayerQuest extends Component
 			prog = math.max(0, math.floor(tonumber(t["p"]) or 0))
 			self.TutEquip = math.max(0, math.floor(tonumber(t["te"]) or 0))
 			self.QuestLegacy = tonumber(t["old"]) == 1
+			-- 상점 튜토리얼: 저장에 값이 없으면(이 기능 전 저장) 첫 퀘스트를 아직 못 끝낸 유저만 보여 준다
+			if t["ts"] ~= nil then
+				self.TutShop = tonumber(t["ts"]) == 1
+			else
+				self.TutShop = not (cur == self:NextId("") and state <= 1)
+			end
 			if math.floor(tonumber(t["v"]) or 1) < 2 and cur ~= "Q001" then
 				-- 옛 순서 저장 → 새 순서: 1층을 깬 유저는 튜토리얼을 건너뛰고, 순서가 앞으로 간 퀘스트는 원래 위치 다음으로 옮긴다
 				self.QuestLegacy = true
@@ -274,6 +283,16 @@ script PlayerQuest extends Component
 		self._T.dirty = true
 		self.SaveTimer = 0.5
 		log("[VRF] quest tutorial equip id=" .. tostring(id))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetTutShop(boolean seen)
+		-- 상점 튜토리얼 봤음 표시 (바로 저장 예약).
+		if self.TutShop == seen then return end
+		self.TutShop = seen
+		self._T.dirty = true
+		self.SaveTimer = 0.5
+		log("[VRF] quest tutorial shop seen=" .. tostring(seen))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -751,6 +770,14 @@ script PlayerQuest extends Component
 	end
 
 	-- ───────────────────────── 테스트 전용 (메이커 플레이에서만) ─────────────────────────
+
+	@ExecSpace("ServerOnly")
+	method void DebugTutShop(boolean seen)
+		-- 테스트: 상점 튜토리얼 봤음 표시를 메모리에만 바꾼다 (false 로 두고 탑에 들어가면 다시 나온다).
+		if not Environment:IsMakerPlay() then return end
+		self.TutShop = seen
+		log("[VRF] quest debug tutorial shop seen=" .. tostring(seen))
+	end
 
 	@ExecSpace("ServerOnly")
 	method void DebugSet(string id, integer state, integer prog)

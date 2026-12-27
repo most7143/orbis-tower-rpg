@@ -168,7 +168,7 @@
 |---|---|---|
 | 성장 실행 버튼 누름(강화·합성·은총·각인·심볼 강화) | fx_execute → 결과에 따라 fx_success / fx_fail | GrowthUI, GraceUI, EngraveUI, SymbolUI, SkillUI, MagicBookUI, PetUI, RelicUI |
 | 몬스터 머리 위 체력바 (2026-12-12) | `BattleHUD/MonsterHP`(테두리 Frame 위에 빨간 채움 HpFill `023486dc…` Filled 가로) 복제본 = 일반 몬스터마다 하나. **체력이 깎였을 때만** 보이고, 위치 = 피격 박스 꼭대기와 몬스터 그림 꼭대기(몬스터별로 잼) 중 낮은 쪽 + `QueueBarHitGap` 10px | BattleHUD |
-| 카드 효과 비행 (2026-12-12) | `Tower/CardFlyLogic` + `ui/FlyFxUI`(그룹 30, 구슬 3개 × 머리 1 + 꼬리 24, 빌드 `.builder-work/fly_orb/build_FlyFxUI.cjs`). 상점에서 카드를 살 때만(스킬·돌파 = 그 직업, 그 외 파티 전원, 저금통 제외. 카드 선택 화면에서는 나오지 않음 — 2026-12-12 사용자 확정) 카드 위치에서 하얀 빛 구슬(`00000001b5003300e88f1f67b8578a85`, 가장자리가 연하게 퍼지는 빛 그림 `output/ui/fly_orb/orb_glow.png`, 머리 126, 꼬리 112)이 2차 베지어 곡선으로 움직임 = 튀어나오기 `PopDur` 0.16초(2차 감속) → 멈칫 `HoldDur` 0.01초 → 빨려 들기 `HomeDur` 0.38초(완만한 가속, 튀어나온 방향을 잇는 곡선), 구슬마다 ±10% 흔듦. 첫 도착 약 0.55초, 모두 사라짐 약 0.7초. 머리는 빠를수록 진행 방향으로 최대 1.6배 길쭉, 닿으면 0.08초 동안 작아지며 사라짐. 꼬리 = 최근 `TrailTime` 0.13초 동안 지나온 실제 자리 24칸(빠르면 길고 멈칫하면 짧아짐), 몸에 닿은 자리부터 감춰 뒤따라 들어가며 사라짐을 겹쳐 하나의 선처럼 — 빨라질수록 길게 늘어나고 뒤로 갈수록 가늘고 옅게. 일반 카드는 도착 이펙트 없음. 돌파(상점 돌파 카드)는 구슬 1.3배·연한 금빛, 고리 ×0.85 + 몸을 타고 오르는 빛(`2ca64ceef0194b55a30e268e1d772b13`) | RunShopUI |
+| 카드 효과 비행 (2026-12-12) | `Tower/CardFlyLogic` + `ui/FlyFxUI`(그룹 30, 구슬 3개 × 머리 1 + 꼬리 24, 빌드 `.builder-work/fly_orb/build_FlyFxUI.cjs`). 상점에서 카드를 살 때만(스킬·돌파 = 그 직업, 그 외 파티 전원. 카드 선택 화면에서는 나오지 않음 — 2026-12-12 사용자 확정) 카드 위치에서 하얀 빛 구슬(`00000001b5003300e88f1f67b8578a85`, 가장자리가 연하게 퍼지는 빛 그림 `output/ui/fly_orb/orb_glow.png`, 머리 126, 꼬리 112)이 2차 베지어 곡선으로 움직임 = 튀어나오기 `PopDur` 0.16초(2차 감속) → 멈칫 `HoldDur` 0.01초 → 빨려 들기 `HomeDur` 0.38초(완만한 가속, 튀어나온 방향을 잇는 곡선), 구슬마다 ±10% 흔듦. 첫 도착 약 0.55초, 모두 사라짐 약 0.7초. 머리는 빠를수록 진행 방향으로 최대 1.6배 길쭉, 닿으면 0.08초 동안 작아지며 사라짐. 꼬리 = 최근 `TrailTime` 0.13초 동안 지나온 실제 자리 24칸(빠르면 길고 멈칫하면 짧아짐), 몸에 닿은 자리부터 감춰 뒤따라 들어가며 사라짐을 겹쳐 하나의 선처럼 — 빨라질수록 길게 늘어나고 뒤로 갈수록 가늘고 옅게. 일반 카드는 도착 이펙트 없음. 돌파(상점 돌파 카드)는 구슬 1.3배·연한 금빛, 고리 ×0.85 + 몸을 타고 오르는 빛(`2ca64ceef0194b55a30e268e1d772b13`) | RunShopUI |
 | 뽑기 결과 공개 | 등급별 fx_reveal_* (레어 이하는 fx_get) | GachaUI, CharGachaUI, RelicUI(유물 뽑기). TarotUI 선택 카드는 2026-12-12부터 뺌 |
 | 보상 수령·획득 | fx_get | OfflineUI, ResultPopup, LevelUpUI, DealUI, MysteryUI, WorkshopUI |
 | 새 항목·수령 가능 알림 | fx_notify(+정적 reddot 대체) | MainNavUI, LobbyUI, MainPanel, AccountUI, GrowthUI 탭 |
@@ -222,7 +222,7 @@
 | `_UISoundLogic:PlayToUser(key, userId)` | 서버에서 한 유저에게만(판 안 레벨업 등) |
 | `_UISoundLogic:GetRUID(key)` / `GetVolume(key)` | 키의 RUID·볼륨(서버에서 `_SoundService:PlaySound(ruid, vol, userId)` 를 직접 쓸 때) |
 
-- 원칙(02 기획 §0 규칙 6): 원본 `Sound/UI.img`·`Game.img` 와 **길이·느낌이 가까운 MSW 소리**만 쓴다. MSW 분류 `mob`·`skill` 소리는 UI 에 쓰지 않는다(`etc`·`item` 만). 사용자가 귀로 확인하므로 예비 후보를 함께 적는다.
+- 원칙: 원본 `Sound/UI.img`·`Game.img` 소리를 **직접 올려** 쓴다(공용 MSW 소리는 들리지 않음 — 아래). 표의 '예비' 열은 옛 공용 소리 기록이며 쓰지 않는다.
 - 표를 바꿀 때: 코드의 `SoundDefs()` 표를 고치거나, 인스펙터 `SoundOverride` 에 `key=ruid@vol;key2=ruid2@vol2`(볼륨 생략 가능, RUID 를 비우면 그 키는 무음).
 
 | 키 | 상황 | 원본 이름 (길이) | RUID (코드 `SoundDefs()` 기준) | 볼륨 | 예비 (옛 MSW 대체 소리) |
@@ -254,6 +254,9 @@
 | `gold_jackpot` | 황금 진열 대박(금테·메소 비 마지막) | `UI.img/ArtifactGradeUp` (원본 `ExceptionalSuccess` 는 `EnchantSuccess` 와 같은 파일이라 이 소리 유지) | `e5af6c31d3684a1bab393d850da64b38` | 0.65 | — |
 
 - 팝업 닫힘(`UI.img/MenuDown` 0.182)은 별도 소리 없음 — 닫기 클릭음이 이미 난다.
+- **공용 소리 RUID는 재생되지 않는다(사용자 귀 확인 2026-12-27).** MSW 리소스 검색으로 찾은 공용 소리는 `_SoundService:PlaySound` 로 틀어도 이 월드에서 들리지 않는다. 전투·UI 소리는 전부 **SSD 원본(`_Resources/Sound/...`) mp3 → ogg 로 바꿔 직접 올린 RUID**만 쓴다. 새 소리를 넣을 때 검색으로 찾은 RUID를 쓰지 않는다.
+- 전투 소리(몬스터 피격·사망 `MonsterTable`/`BossTable` `HitSoundRUID`·`DieSoundRUID`, 스킬 `SkillActionTable` `UseSound`·`HitSound`, 펫 `PetSkillTable` `SfxUseRUID`·`SfxHitRUID`, 직업 무기 휘두르는 소리 `CharJobTable` `AttackSoundRUID`, `HeroCombat` 소리 속성)의 원본 경로 → ogg → RUID 기록은 `output/sound/combat/manifest.json`(`files` = md5별 원본·ogg·RUID, `monster_use`·`skill_use`·`pet_use`·`code_use`·`weapon_use` = 어디에 쓰는지), 원본이 없어 다른 소리로 대신한 목록은 같은 폴더 `substitutes_monster.json`·`substitutes_skill.json`. 다시 만들기: `.builder-work/combat_sound/plan.py`(몬스터·무기 대응, 원본 `Sound.xml` 의 uol 연결과 몬스터 `link` 를 따라감) · `plan_skill.py`(스킬 = `SkillOrigTable.OrigId` 의 `Skill.img/<id>/Use·Hit`) → `next.py`(올릴 `upload_audioclip "<ogg>" -json -subcategory monster|skill|etc` 줄, 한 번에 한 파일만 받음) → `rec.py 이름=RUID …` → `apply_monster.py`·`apply_skill.py`(표 반영).
+- 소리는 클라이언트에서만 낸다. 서버에서는 `TowerRunManager:SfxToPlayer(ruid, vol)`(Client RPC `ClientSfx`)로 보낸다. 기본 공격 휘두르는 소리는 서버 `TowerPlayer.QueueHit` 이 직업 소리(`SwingSoundOf`)를 `PlayAttackMotion`(Client RPC)의 `castSounds` 맨 앞에 넣어 동작 시작과 함께 난다(구성원 포함, 로그 `[VRF] attack sound client`).
 - 원본 소리 직접 올리기: mp3 는 `asset_create_account_resource_storage_item` 2단계(`fileUrl`)에서 "unexpected error"로 실패한다. **ogg 로 바꿔 올린다**(`ffmpeg -i X.mp3 -c:a vorbis -strict -2 -ac 2 X.ogg`, 이 컴퓨터 ffmpeg 에는 libvorbis 가 없어 내장 vorbis 사용). 2단계 `fileUrl` 은 쿼리 없는 경로로 된다. Maker 콘솔 `upload_audioclip` 도 ogg 만 받는다.
 
 ### 런타임 재생 패턴 (참고 — 위 공통 함수를 못 쓰는 특수한 경우만 화면 로직에 직접)

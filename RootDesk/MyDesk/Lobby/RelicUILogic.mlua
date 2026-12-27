@@ -53,6 +53,11 @@ script RelicUILogic extends Logic
 		self:Bind("TitleHit", function()
 			_TooltipLogic:ShowText(self:Find("TitleHit"), "유물", "탑의 열쇠 1개로 유물 1개\n같은 유물은 강화 재료\n최대 레벨 유물은 나오지 않음")
 		end)
+		-- 판 안 장비 4단계: 기능이 열리면 제목 대신 알약 버튼 [유물] [탑 장비]. [유물]을 다시 누르면 뽑기 설명 툴팁.
+		self:Bind("SubRelic", function()
+			_TooltipLogic:ShowText(self:Find("SubRelic"), "유물", "탑의 열쇠 1개로 유물 또는 탑 장비 1개\n같은 유물은 강화 재료\n최대 레벨은 나오지 않음")
+		end)
+		self:Bind("SubGear", function() _GrowthUILogic:ShowRelicSub("gear") end)
 		log("[VRF] RelicUILogic begin relics=" .. tostring(#self._T.relics))
 	end
 
@@ -111,6 +116,75 @@ script RelicUILogic extends Logic
 		end
 		self:LayoutResultSlots(resultCount)
 		self._T.key = nil
+		self._T.subOpen = nil
+		self:ApplySub()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ApplySub()
+		-- 탑 장비 기능이 열렸으면 제목(Title·TitleHit)을 끄고 알약 버튼 [유물] [탑 장비]를 켠다. 안 열렸으면 옛 제목 그대로(잠긴 콘텐츠는 숨김).
+		-- [탑 장비] 버튼의 빨간 점 = 아직 보지 않은 해금·레벨업·새 등장.
+		local open = _RunGearRules:OpenLocal()
+		if self._T.subOpen ~= open then
+			self._T.subOpen = open
+			for _, n in ipairs({ "Title", "TitleHit" }) do
+				local e = self:Find(n)
+				if isvalid(e) and e.Enable == open then e:SetEnable(not open) end
+			end
+			for _, n in ipairs({ "SubRelic", "SubGear" }) do
+				local e = self:Find(n)
+				if isvalid(e) and e.Enable ~= open then e:SetEnable(open) end
+			end
+			_UIButtonLogic:SetSelected(self:Find("SubRelic"), true)
+			_UIButtonLogic:SetSelected(self:Find("SubGear"), false)
+			log("[VRF] relic ui sub pills open=" .. tostring(open))
+		end
+		local dot = self:Find("SubGear/Dot")
+		if isvalid(dot) then
+			local on = open and _RunGearUILogic:HasNew()
+			if dot.Enable ~= on then dot:SetEnable(on) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method Color GearTint(integer tier)
+		-- 탑 장비 결과 칸 바탕색: 흰 칸에 등급 색을 옅게 섞는다.
+		local c = _CharGachaUILogic:GxColor(tier)
+		return Color(1 + (c.r - 1) * 0.45, 1 + (c.g - 1) * 0.45, 1 + (c.b - 1) * 0.45, 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetResultCell(integer k, any id)
+		-- 뽑기 결과 칸 하나: 유물 = 아바타 썸네일(지금까지와 같음), 탑 장비 토큰(G.Id.N|U3|C) = 장비 아이콘 + 등급 색 바탕 + 꼬리표(NEW·Lv.n).
+		local e = self:Find("Result/R" .. tostring(k))
+		if not isvalid(e) then return end
+		local slot = self:Find("Result/Slot" .. tostring(k))
+		local tag = e:GetChildByName("Tag")
+		local relic = id ~= nil and self._T.byId[id] or nil
+		local gear = (id ~= nil and relic == nil) and _RunGearRules:ParseToken(id) or nil
+		e:SetEnable(relic ~= nil or gear ~= nil)
+		local tagText = ""
+		local tint = Color(1, 1, 1, 1)
+		if relic ~= nil then
+			self:SetIcon(e, relic.icon, true)
+		elseif gear ~= nil then
+			_IconLogic:Set(e, gear.def.icon)
+			e.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			tint = self:GearTint(gear.def.tier)
+			if gear.kind == "N" then tagText = "NEW" elseif gear.kind == "U" then tagText = "Lv." .. tostring(gear.lv) end
+		end
+		if isvalid(slot) and isvalid(slot.SpriteGUIRendererComponent) then slot.SpriteGUIRendererComponent.Color = tint end
+		if isvalid(tag) and isvalid(tag.TextGUIRendererComponent) then
+			local tc = tag.TextGUIRendererComponent
+			if tc.Text ~= tagText then tc.Text = tagText end
+			if tagText ~= "" then
+				-- 아이콘 위에서도 읽히게 흰 글자 + 어두운 외곽선, 크기 18
+				tc.FontSize = 18
+				tc.FontColor = Color(1, 1, 1, 1)
+				tc.OutlineColor = Color(0.08, 0.10, 0.14, 1)
+				tc.OutlineWidth = 0.3
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -218,8 +292,9 @@ script RelicUILogic extends Logic
 			local btn = self:Find("Enhance")
 			if isvalid(btn) then _UIButtonLogic:SetDisabled(btn, self:DrawBusy() or not canEnh or s.cnt < cost) end
 		end
-		-- 뽑기 버튼: 열쇠 부족 / 전부 만렙이면 비활성
-		local allMax = maxN >= #self._T.relics and #self._T.relics > 0
+		-- 뽑기 버튼: 열쇠 부족 / 유물이 전부 만렙이고 탑 장비 후보도 없으면 비활성
+		local allMax = maxN >= #self._T.relics and #self._T.relics > 0 and not _RunGearRules:CanDrawLocal()
+		self:ApplySub()
 		local d1 = self:Find("Draw1")
 		if isvalid(d1) then _UIButtonLogic:SetDisabled(d1, self:DrawBusy() or allMax or eng.TowerKeys < 1) end
 		local d10 = self:Find("Draw10")
@@ -232,15 +307,8 @@ script RelicUILogic extends Logic
 		else
 			for id in string.gmatch(eng.RelicResult or "", "[^,]+") do table.insert(got, id) end
 		end
-		local byId = {}
-		for _, d in ipairs(self._T.relics) do byId[d.id] = d end
 		for k = 1, 10 do
-			local e = self:Find("Result/R" .. k)
-			local id = got[k]
-			if isvalid(e) then
-				e:SetEnable(id ~= nil and byId[id] ~= nil)
-				if id ~= nil and byId[id] ~= nil then self:SetIcon(e, byId[id].icon, true) end
-			end
+			self:SetResultCell(k, got[k])
 		end
 		-- 제목은 짧게(결과 수만). 설명 문장(ResultHint·DrawHint)은 화면에서 뺐다.
 		local head = #got > 0 and ("뽑기 결과 " .. tostring(#got)) or "유물 뽑기"
@@ -279,7 +347,8 @@ script RelicUILogic extends Logic
 		for _, r in ipairs(self._T.relics) do
 			if st[r.id] == nil or st[r.id].lv < self.MaxLv then pool = true break end
 		end
-		if not pool then return end
+		-- 유물 후보가 없어도 탑 장비 후보가 있으면 뽑을 수 있다 (서버 DoRelicDraw 와 같은 조건)
+		if not pool and not _RunGearRules:CanDrawLocal() then return end
 		self._T.displayState = st
 		self._T.waitingDraw = true
 		self._T.waitTime = 0
@@ -401,7 +470,13 @@ script RelicUILogic extends Logic
 		local queue = {}
 		for id in string.gmatch(result, "[^,]+") do
 			local rec = self._T.byId[id]
-			if rec ~= nil then table.insert(queue, rec) end
+			if rec ~= nil then
+				table.insert(queue, rec)
+			else
+				-- 탑 장비 토큰 G.Id.N|U3|C (판 안 장비 4단계): 결과 칸에는 토큰 그대로 넣는다
+				local tok = _RunGearRules:ParseToken(id)
+				if tok ~= nil then table.insert(queue, { gear = true, id = id, icon = tok.def.icon, tier = tok.def.tier, kind = tok.kind, lv = tok.lv, name = tok.def.name }) end
+			end
 		end
 		if #queue == 0 then self:CancelDraw() return end
 		self._T.waitingDraw = false
@@ -452,7 +527,7 @@ script RelicUILogic extends Logic
 		self._T.to = self:FlightPoint(target)
 		self._T.revealPoint = Vector2(self._T.from.x, self._T.from.y + 112)
 		if isvalid(fly) then
-			self:SetIcon(fly, rec.icon, true)
+			if rec.gear then _IconLogic:Set(fly, rec.icon) else self:SetIcon(fly, rec.icon, true) end
 			fly.UITransformComponent.anchoredPosition = self._T.from
 			-- 크기 변화 금지(2026-12-06): 처음부터 결과 칸 크기, 알파 0 에서 시작해 상승하며 나타난다.
 			fly.UITransformComponent.RectSize = Vector2(self._T.landSize, self._T.landSize)
@@ -461,7 +536,11 @@ script RelicUILogic extends Logic
 		end
 		self._T.isNew = false
 		local st = self._T.displayState or {}
-		if st[rec.id] == nil or st[rec.id].lv <= 0 then self._T.isNew = true end
+		if rec.gear then
+			self._T.isNew = rec.kind == "N"
+		elseif st[rec.id] == nil or st[rec.id].lv <= 0 then
+			self._T.isNew = true
+		end
 		self._T.drawPhase = "rise"
 		self._T.phaseTime = 0
 		self._T.key = nil
@@ -473,11 +552,13 @@ script RelicUILogic extends Logic
 		-- 도착한 유물 하나만 화면 보유 상태와 결과 목록에 반영한다.
 		local rec = self._T.drawQueue[self._T.drawIndex]
 		if rec == nil then return end
-		local st = self._T.displayState or {}
-		local s = st[rec.id]
-		if s == nil then s = { lv = 0, cnt = 0, fail = 0 } st[rec.id] = s end
-		if s.lv <= 0 then s.lv = 1 else s.cnt = s.cnt + 1 end
-		self._T.displayState = st
+		if not rec.gear then
+			local st = self._T.displayState or {}
+			local s = st[rec.id]
+			if s == nil then s = { lv = 0, cnt = 0, fail = 0 } st[rec.id] = s end
+			if s.lv <= 0 then s.lv = 1 else s.cnt = s.cnt + 1 end
+			self._T.displayState = st
+		end
 		table.insert(self._T.revealResults, rec.id)
 		local fly = self:Find("FlightLayer/FlyIcon")
 		if isvalid(fly) then fly:SetEnable(false) end
@@ -494,8 +575,15 @@ script RelicUILogic extends Logic
 		self._T.phaseTime = 0
 		self._T.key = nil
 		-- 착지 소리: 새 유물이면 레어 공개음, 중복이면 카드음.
-		if self._T.isNew then _UISoundLogic:Play("reveal_rare") else _UISoundLogic:Play("card_appear") end
-		log("[VRF] relic reveal landed index=" .. tostring(self._T.drawIndex) .. " id=" .. rec.id)
+		-- 탑 장비는 등급 공개음(일반 = 카드음), [탑 장비] 알약 버튼 빨간 점은 다시 그릴 때 켜진다.
+		if rec.gear then
+			_UISoundLogic:Play(_CharGachaUILogic:GxSoundKey(rec.tier))
+		elseif self._T.isNew then
+			_UISoundLogic:Play("reveal_rare")
+		else
+			_UISoundLogic:Play("card_appear")
+		end
+		log("[VRF] relic reveal landed index=" .. tostring(self._T.drawIndex) .. " id=" .. rec.id .. " gear=" .. tostring(rec.gear == true))
 	end
 
 	@ExecSpace("ClientOnly")

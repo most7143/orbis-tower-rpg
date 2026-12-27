@@ -380,18 +380,44 @@ script PetRelicGachaUILogic extends Logic
 		else
 			table.insert(lines, "모든 유물이 최대 레벨")
 		end
+		-- 탑 장비 줄(판 안 장비 4단계): 종류 비율 · 지금 층 기준 등급 확률 · 유니크 이상 확정까지 남은 횟수. 서버 DoRelicDraw·RunGearRules.Roll 과 같은 규칙.
+		local gearLine = "off"
+		if _RunGearRules:CanDrawLocal() then
+			local cfg = _RunGearRules:Cfg()
+			local pct = cfg.drawPct
+			if left <= 0 then pct = 100 end
+			local head = { "<color=#FFD24A>유물 " .. _FloorGearHUDLogic:Num(100 - pct) .. "% · 탑 장비 " .. _FloorGearHUDLogic:Num(pct) .. "%</color>" }
+			for _, l in ipairs(lines) do table.insert(head, l) end
+			lines = head
+			table.insert(lines, "")
+			table.insert(lines, "<color=#FFD24A>탑 장비</color>")
+			local odds = _RunGearRules:Odds(_RunGearRules:StateLocal(), _RunGearRules:FloorLocal())
+			local names = _FloorGearHUDLogic:Split(_FloorGearHUDLogic.GradeNames)
+			local tipHex = { "#C8CED6", "#6CC0FF", "#C79BFF", "#FFD24A", "#9BF07A" }
+			local parts = {}
+			for tier = 1, 5 do
+				if odds[tier] > 0 then table.insert(parts, "<color=" .. tipHex[tier] .. ">" .. (names[tier] or "") .. " " .. string.format("%.1f", odds[tier]) .. "%</color>") end
+			end
+			table.insert(lines, table.concat(parts, "  "))
+			if odds[4] + odds[5] > 0 and cfg.pity > 0 then
+				table.insert(lines, "유니크 이상 확정까지 " .. tostring(math.max(1, cfg.pity - eng.RunGearPity)) .. "회")
+			end
+			table.insert(lines, "같은 장비는 조각 +1 (탑 안에서 더 강해짐)")
+			gearLine = "pct=" .. tostring(pct) .. " pity=" .. tostring(eng.RunGearPity)
+		end
 		_TooltipLogic:ShowText(self:E("/Relic/Info/BtnRates"), "유물 뽑기 확률", table.concat(lines, "\n"))
-		log("[VRF] relic rates left=" .. tostring(left) .. " new=" .. tostring(newN))
+		log("[VRF] relic rates left=" .. tostring(left) .. " new=" .. tostring(newN) .. " gear=" .. gearLine)
 	end
 
 	@ExecSpace("ClientOnly")
 	method boolean RelicPoolLeft(Component eng)
-		-- 아직 최대 레벨이 아닌 유물이 있는지 (모두 최대면 뽑기 불가).
+		-- 뽑을 것이 남았는지: 최대 레벨이 아닌 유물 또는 탑 장비 후보 (둘 다 없으면 뽑기 불가).
 		local st = _RelicUILogic:ParseState(eng.RelicData)
 		for _, r in ipairs(self:Relics()) do
 			if st[r.id] == nil or st[r.id].lv < _RelicUILogic.MaxLv then return true end
 		end
-		return false
+		-- 유물이 전부 최대여도 탑 장비 후보가 있으면 뽑을 수 있다 (서버 DoRelicDraw 와 같은 조건)
+		return _RunGearRules:CanDrawLocal()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -427,6 +453,8 @@ script PetRelicGachaUILogic extends Logic
 				local s = c.UITransformComponent.UIScale
 				if s.x ~= 1 or s.y ~= 1 then c.UITransformComponent.UIScale = Vector3(1, 1, 1) end
 				_CharGachaUILogic:GxBack(c)
+				local gring = c:GetChildByName("GRing")
+				if isvalid(gring) and gring.Enable then gring:SetEnable(false) end
 			end
 		end
 	end
@@ -468,16 +496,31 @@ script PetRelicGachaUILogic extends Logic
 		self:Relics()
 		self._T.relicItems = {}
 		local i = 0
+		local best = 2
+		local gearN = 0
 		for id in string.gmatch(eng.RelicResult or "", "[^,]+") do
-			if i < 10 and self._T.relicMap[id] ~= nil then
-				i = i + 1
-				self._T.relicItems[i] = self._T.relicMap[id]
+			if i < 10 then
+				if self._T.relicMap[id] ~= nil then
+					i = i + 1
+					self._T.relicItems[i] = self._T.relicMap[id]
+				else
+					-- 탑 장비 토큰 G.Id.N|U3|C (판 안 장비 4단계)
+					local tok = _RunGearRules:ParseToken(id)
+					if tok ~= nil then
+						i = i + 1
+						gearN = gearN + 1
+						self._T.relicItems[i] = { gear = true, id = tok.def.id, name = tok.def.name, icon = tok.def.icon, tier = tok.def.tier, kind = tok.kind, lv = tok.lv }
+						if tok.def.tier > best then best = tok.def.tier end
+					end
+				end
 			end
 		end
 		self._T.chest = { t = 0 }
 		_MainPanelLogic:UiNudge(self:E("/Relic/Info/Chest"))
+		-- 2 전조: 유니크 이상 탑 장비가 있으면 버튼 둘레 빛(상자 대기 시간 안에서 끝난다)
+		if best >= 4 then _CharGachaUILogic:GxOmen(self._T.relicBtn, best) end
 		_CharGachaUILogic:GxSkipShow(self:E("/Relic/Result"), i > 0)
-		log("[VRF] gacha reveal tab=relic n=" .. tostring(i) .. " best=2")
+		log("[VRF] gacha reveal tab=relic n=" .. tostring(i) .. " best=" .. tostring(best) .. " gear=" .. tostring(gearN))
 		self:RefreshRelic()
 	end
 
@@ -499,6 +542,35 @@ script PetRelicGachaUILogic extends Logic
 		local c = self:E("/Relic/Result/Card" .. tostring(i))
 		if r == nil or not isvalid(c) then return "" end
 		local icon = c:GetChildByName("Icon")
+		local gring = c:GetChildByName("GRing")
+		if r.gear then
+			-- 탑 장비: 장비 아이콘 + 등급 바탕·테두리·공개 이펙트·소리(공통 GxReveal 등급 1~5) + 꼬리표(N = NEW, U = 별 + Lv.n, C = 없음)
+			if isvalid(icon) then
+				_IconLogic:Set(icon, r.icon)
+				icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+				if not icon.Enable then icon:SetEnable(true) end
+			end
+			if isvalid(gring) then
+				local thick = _CharGachaUILogic:GxThick(r.tier)
+				if thick ~= "" then
+					_IconLogic:Set(gring, thick)
+					gring.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+				end
+				if gring.Enable ~= (thick ~= "") then gring:SetEnable(thick ~= "") end
+			end
+			local key = _CharGachaUILogic:GxReveal(c, r.tier, quiet)
+			if r.kind == "N" then
+				_CharGachaUILogic:GxBadge(c, "new", "", "")
+			elseif r.kind == "U" then
+				_CharGachaUILogic:GxBadge(c, "up", "Lv." .. tostring(r.lv), "")
+			else
+				_CharGachaUILogic:GxBadge(c, "", "", "")
+			end
+			log("[VRF] rungear card i=" .. tostring(i) .. " id=" .. r.id .. " tier=" .. tostring(r.tier) .. " kind=" .. r.kind)
+			return key
+		end
+		if isvalid(gring) and gring.Enable then gring:SetEnable(false) end
+		_CharGachaUILogic:GxBadge(c, "", "", "")
 		if isvalid(icon) and r.icon ~= nil and r.icon ~= "" then
 			_IconLogic:SetThumb(icon, r.icon)
 			icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
@@ -551,6 +623,20 @@ script PetRelicGachaUILogic extends Logic
 	method void ShowRelicTip(integer i)
 		local r = self._T.relicItems[i]
 		if r == nil then return end
+		if r.gear then
+			-- 탑 장비: 등급 색 이름 + 판 밖 레벨 / 효과(지금 레벨, 판 안 강화 0) / 부가 효과 / 회색 "등급 · 탑 장비"
+			local fd = _FloorGearHUDLogic:Def(r.id)
+			if fd == nil then return end
+			local lv = _RunGearRules:LvOf(_RunGearRules:StateLocal(), r.id)
+			local title = "<color=" .. _FloorGearHUDLogic:Hex(r.tier) .. ">" .. (r.name or "") .. "</color>"
+			if lv > 0 then title = title .. " <color=#9AA0A8>Lv." .. tostring(lv) .. "</color>" end
+			local body = _FloorGearHUDLogic:TextAt(fd, 0, "\n", lv, "#9BF07A")
+			local proc = _FloorGearHUDLogic:ProcTextAt(fd, 0, lv, "#9BF07A")
+			if proc ~= "" then body = body .. "\n" .. proc end
+			body = body .. "\n<color=#9AA0A8>" .. (_FloorGearHUDLogic:Split(_FloorGearHUDLogic.GradeNames)[r.tier] or "") .. " · 탑 장비</color>"
+			_TooltipLogic:ShowText(self:E("/Relic/Result/Card" .. tostring(i)), title, body)
+			return
+		end
 		_TooltipLogic:ShowText(self:E("/Relic/Result/Card" .. tostring(i)), r.name or "", "<color=#4DA8FF>유물</color>")
 	end
 
@@ -602,7 +688,7 @@ script PetRelicGachaUILogic extends Logic
 		local roster = self:Comp("script.PlayerRoster")
 		local sig = tostring(self._T.tab)
 		if pet ~= nil then sig = sig .. "|" .. tostring(pet.PetTickets) .. "|" .. tostring(pet.PetGachaLevel) .. "|" .. tostring(pet.PetGachaExp) end
-		if eng ~= nil then sig = sig .. "|" .. tostring(eng.TowerKeys) .. "|" .. (eng.RelicData or "") end
+		if eng ~= nil then sig = sig .. "|" .. tostring(eng.TowerKeys) .. "|" .. (eng.RelicData or "") .. "|" .. tostring(eng.RunGearSeq) end
 		if roster ~= nil then sig = sig .. "|" .. tostring(roster.Diamonds) end
 		if sig ~= self._T.sig then
 			self._T.sig = sig
