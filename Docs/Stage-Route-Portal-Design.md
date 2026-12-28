@@ -44,23 +44,24 @@ FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·�
 
 - **돌파석**(내부 키 `SkillStone`): 판 안 재화(판이 끝나면 사라짐). 전투 스테이지 클리어마다 1개(보스 포함), 처치 시 일반 3% · 정예 15% · 보스 100% 확률로 1개(`StoneDropNormal/Elite/Boss`). 쓰는 곳은 돌파 상점 하나뿐이다. 보유 수는 하단 상점 띠의 메소 판 안(`RunShopUI/Root/Left/Mp/SIcon`·`SText`, 메소·이자 오른쪽)에 아이콘 + 숫자로 늘 보인다(2026-12-27. 상점 띠가 없는 판에서만 전투 HUD `Wallet/Stone`).
 - **열리는 때**: 10·20·25 정예를 깬 직후(축복이 있으면 축복 뒤). 한 판 3번. 파티에 살 수 있는 돌파가 하나도 없으면 열지 않고 넘어간다.
-- **화면** (`ui/RunShopUI`, `RunShopUILogic.UpdateBook`·`UpdateBookWho`): 하단 상점 띠가 한 단계 위 상점으로 바뀐다.
+- **화면** (`ui/RunShopUI`, `RunShopUILogic.UpdateBook`·`DrawPick`·`BookPickChar`·`UpdateBookPicked`): 하단 상점 띠가 한 단계 위 상점으로 바뀐다.
   - 전환: 띠 전체가 아래로 36px 내려가며 사라졌다가(0.14초) 금색 모습으로 다시 올라온다(0.2초). 닫을 때도 같은 방식으로 원래 상점으로. 크기 변화·번짐 없음.
   - 띠 바탕은 원래 차콜 그대로. **윗변 선과 카드 테두리만 금색**(런 상점 럭키 등급 금색 `1.00, 0.84, 0.30`), 윗변을 따라 금색 빛 막대가 좌→우로 계속 흐른다. 직업마다 다른 색은 쓰지 않는다.
   - 띠 왼쪽 위(윗변에 걸침): **LIMIT BREAK 금색 이름표**(`Root/BookTag`, 화면 (−560, −325) 246×44).
-  - 띠 바로 위 **초상 버튼**(`Root/BookWho/P1~P3`, 화면 x −212·−116·−20, y −254, 88×88): 파티 인원수만큼. 누르면 그 구성원의 돌파 5장으로 진열이 바뀐다. 처음에는 살 돌파가 남은 첫 구성원(리더 우선). 선택 = 금테(계속 켜 둠), 살 돌파가 없는 구성원 = 비활성(입력 차단·초상 흐리게).
-  - 띠 위 오른쪽 **[출발]**(공용 초록 short, `Root/BookNav/Leave`, 화면 (820, −258)): 띠를 원래대로 돌리고 상점 정비 → 다음 스테이지. 아무것도 안 사도 누를 수 있다. 시간 제한 없음.
+  - **캐릭터 카드 고르기**(사용자 확정 2026-12-28): 열리면 카드 자리(1~3칸, 가운데 정렬)에 편성 캐릭터 카드가 나온다 — 금테 + 어두운 바탕, 캐릭터 그림(능력치 카드와 같은 그림), 아래 띠에 직업 이름과 돌파 개수 `얻은 / 전체`. 설명 글·값 표시는 없다. 살 돌파가 남지 않은 캐릭터는 어둡게 하고 입력을 막는다. 길게 누르면 툴팁(돌파 개수, "고르면 이번 돌파 상점은 이 캐릭터만").
+  - **고르면 고정**: 한 장을 누르면 소리 하나(`success`), 고른 카드는 구매 때처럼 위로 떠오르며 사라지고 나머지는 위로 짧게 사라진 뒤, 그 캐릭터의 돌파 5장이 아래에서 올라온다. 이번 돌파 상점에서는 다른 캐릭터로 바꿀 수 없고(서버가 거절), 다음 돌파 상점에서 다시 고른다.
+  - **고른 캐릭터 칩**(`Root/BookPicked`, 띠 위 Root 기준 (−116, 185) 232×72, 초상 `Face` 64 + 직업 이름 `Name`): 고른 뒤에만 보인다. 누를 수 없다. 옛 초상 버튼 묶음(`Root/BookWho/P1~P3`)은 꺼 둔 채 쓰지 않는다.
+  - 띠 위 오른쪽 **[출발]**(공용 초록 short, `Root/BookNav/Leave`, 화면 (820, −258)): 띠를 원래대로 돌리고 상점 정비 → 다음 스테이지. 아무것도 안 사도, 캐릭터를 고르기 전에도 누를 수 있다. 시간 제한 없음.
   - 메소 판은 평소와 같다(메소·이자 | 돌파석). 레벨업·행운 막대·위 줄(상점 레벨·확률·잠금)은 숨긴다.
-  - 카드 5칸 = 보고 있는 구성원이 장착한 스킬들의 **살 수 있는 돌파** 중 무작위 5장(빌드 가중치 `PickBuildWeighted`). 카드 = 금테 + 어두운 바탕, 스킬 그림 · 스킬 이름 칩 · 효과 글 · 돌파 이름 · 돌파석 아이콘 + 값. 누르면 구매·바로 적용, 산 칸은 비고 다시 채우지 않는다. 돌파석이 모자라면 값 빨강 + 입력 차단.
-  - **구성원별 진열은 방 안에서 기억한다**(`_T.bookShelves`): 구성원을 바꿨다 돌아와도 같은 5장(산 칸은 빈 채). [출발]하면 지운다.
-  - 리롤 버튼 = **다시 뽑기**: 돌파석 `BookRerollCost`(1, 오르지 않음)로 **지금 보고 있는 구성원의 진열만** 다른 5장. 남은 돌파가 진열 수 이하면 비활성.
-  - 열려 있는 동안 일반 진열·금테·잠금·메소·리롤 값·행운 게이지는 건드리지 않고, 닫으면 그대로 돌아온다(`_T.shopSaved`). 전투 HUD의 상태 줄(`HeroRes`)은 이 동안 숨긴다(초상 버튼 자리).
+  - 카드 5칸 = 고른 캐릭터가 장착한 스킬들의 **살 수 있는 돌파** 중 무작위 5장(빌드 가중치 `PickBuildWeighted`). 카드 = 금테 + 어두운 바탕, 스킬 그림 · 스킬 이름 칩 · 효과 글 · 돌파 이름 · 돌파석 아이콘 + 값. 누르면 구매·바로 적용, 산 칸은 비고 다시 채우지 않는다. 돌파석이 모자라면 값 빨강 + 입력 차단.
+  - 리롤 버튼 = **다시 뽑기**: 돌파석 `BookRerollCost`(1, 오르지 않음)로 고른 캐릭터의 진열을 다른 5장으로. 캐릭터를 고르기 전이거나 남은 돌파가 진열 수 이하면 비활성(입력 차단).
+  - 열려 있는 동안 일반 진열·금테·잠금·메소·리롤 값·행운 게이지는 건드리지 않고, 닫으면 그대로 돌아온다(`_T.shopSaved`). 전투 HUD의 상태 줄(`HeroRes`)은 이 동안 숨긴다(고른 캐릭터 칩 자리).
 - **값**: 모든 돌파가 같은 값. `값 = min(BookCostMax, BookCostBase + 오름폭 × 이번 판에 산 돌파 수)`, RunConfig `BookCostBase` 4 · `BookCostStep` 2 · `BookCostMax` 12 → 4 · 6 · 8 · 10 · 12 · 12 … 산 수는 파티 공용이고 판 전체에 이어진다(판 시작에 0).
 - **판 밖 효과**(지금 표에 이 효과를 주는 행은 없다. 코드만 받는다): `BookRefund` v% = 살 때 확률로 낸 돌파석 전부 반환 / `Book3` v% = 살 때 확률로 그 구매는 값이 오르지 않음 / `BookNoStep` v = 오름폭 −v / `StartStone`·`StoneDrop`·펫 `StoneGainPct` = 돌파석 수급.
-- **오토**(`AutoBook`): `AutoDelay` 뒤 파티 전체의 진열 카드 중 빌드 가중치로 골라 돌파석이 되는 만큼 산다(다시 뽑기 없음). 그다음 출발.
+- **오토**(`AutoBook`): `AutoDelay` 뒤 먼저 한 명을 고른다 — 파티 전체의 살 수 있는 돌파 중 빌드 가중치로 하나를 뽑아 그 돌파의 주인으로 고정(`DoBookPick`). 그 캐릭터의 진열 카드 중 빌드 가중치로 골라 돌파석이 되는 만큼 산다(다시 뽑기 없음). 그다음 출발.
 - **하단 상점 띠가 없는 판**: 띠를 띄울 수 없으니 돌파석이 되는 만큼 빌드 가중치로 바로 사고 넘어간다.
-- 서버: `BookAfterHere`·`PlanAfterStage`(일정) · `OpenBook`(열기, 열었으면 true) · `BookShopEnter`·`BookShopShow`·`BookShelfSave`·`BookShopFill`·`SyncBookShop`(진열) · `RequestBookWho`/`DoBookWho`(구성원 바꾸기) · `BookShopBuy`·`BookBuy`·`BookShopReroll` · `RequestBookClose`/`CloseBook`(출발) · `BookShopExit`(띠 복구). 열려 있는 동안 `ShopBreakSkill` = `"@book"`.
-- 동기화 값: `BookJob`·`BookWho`(보고 있는 구성원) · `BookInfo`(구성원별 남은 돌파 수 → 초상 비활성 판정) · `BookShop`(띠 1~5칸의 돌파 Id) · `BookCost` · `BookRerollCost` · `BookBuyFx`. 카드 내용은 `ShopCards`.
+- 서버: `BookAfterHere`·`PlanAfterStage`(일정) · `OpenBook`(열기, 열었으면 true. 캐릭터 고르기 단계로 시작) · `BookShopEnter`·`BookShopFill`·`SyncBookShop`(진열) · `RequestBookPick`/`DoBookPick(번호)`(캐릭터 고르기 = 고정. 이미 골랐으면·살 돌파가 없으면·돌파 상점이 아니면 거절) · `BookShopBuy`·`BookBuy`·`BookShopReroll` · `RequestBookClose`/`CloseBook`(출발, 고른 캐릭터 지움) · `BookShopExit`(띠 복구). 열려 있는 동안 `ShopBreakSkill` = `"@book"`. 로그: `[VRF] book pick offer n=…` · `[VRF] book pick lock slot=… job=…` · `[VRF] book pick deny who=… reason=locked|empty|slot|state`. 화면 로그: `[VRF] book pick cards drawn n=…` · `[VRF] book pick click slot=…`.
+- 동기화 값: `BookJob`·`BookWho`(고른 캐릭터. 고르기 전에는 `""`·0) · `BookInfo`(구성원별 얻은·남은 돌파 수 → 캐릭터 카드의 돌파 개수와 비활성 판정) · `BookShop`(띠 1~5칸의 돌파 Id) · `BookCost` · `BookRerollCost` · `BookBuyFx`. 카드 내용은 `ShopCards`(고르기 전에는 5칸 모두 빈 칸).
 - 큰 캐릭터 카드 화면(`ui/MagicBookUI`, `MagicBookUILogic`)은 쓰지 않는다(화면 파일은 남아 있고 늘 꺼 둠). 정예·레벨업의 돌파 3장 선택(TarotUI)과 스킬 카드 3장째 돌파 상점은 그대로다.
 
 ## 3. 돌발 사건 (물음표 · 여신의 제안 · 붉은 길)

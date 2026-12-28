@@ -2,7 +2,7 @@
 script PlayerPet extends Component
 
 	-- 펫 계정 데이터(저장 키 OrbisPetV1): 보유 펫·레벨, 펫 뽑기 레벨·경험치, 펫 뽑기권, 장착 칸(최대 3, 펫 총레벨로 해금).
-	-- 로비 요청: 뽑기(1·10회), 다이아로 뽑기권 구매(PlayerRoster:SpendDiamonds), 장착·해제. 층 첫 클리어·별 구간 상자 뽑기권 소급(CheckPetRewards).
+	-- 로비 요청: 뽑기(1·10회), 다이아로 뽑기권 구매(PlayerRoster:SpendDiamonds), 장착·해제. 펫이 열리면 처음 뽑기권 지급(CheckPetRewards). 그 밖의 뽑기권은 AddTickets(누적 별 상자 추가 보상 등).
 	-- 판에는 PetRunData()로 보유 공격력% 합과 장착 펫 특수 효과를 넘긴다(P-C에서 사용).
 	property string PetKey = "OrbisPetV1"
 	property string LobbyMapName = "Lobby"
@@ -736,62 +736,21 @@ script PlayerPet extends Component
 		return self:Reply("ok", res)
 	end
 
-	-- ───────────────────────── 보상 소급 ─────────────────────────
+	-- ───────────────────────── 해금 선물 ─────────────────────────
 
 	@ExecSpace("ServerOnly")
 	method void CheckPetRewards()
-		-- 1초마다(맵 상관없이): PlayerEngrave를 읽기만 해서 층 첫 클리어(FirstClearEvery 배수 층마다 FirstClearTickets장)·별 구간 마지막 상자(SectionTickets장) 뽑기권을 소급 지급한다.
+		-- 1초마다(맵 상관없이): 펫이 열리면 처음 뽑기권(StartTickets)을 한 번 준다.
+		-- 옛 소급 지급(층 첫 클리어 뽑기권·별 상자 뽑기권)은 2026-12-27 폐지: 뽑기권은 누적 별 상자 추가 보상(PlayerEngrave.ClaimStarUpTo → AddTickets)으로만 나간다.
+		-- 저장 문자열의 bf·bs 는 옛 기록으로만 남는다(읽는 곳 없음).
 		if not self.PetLoaded or self._T.decoding == true then return end
-		---@type PlayerEngrave
-		local eng = self.Entity:GetComponent("script.PlayerEngrave")
-		if eng == nil then return end
 		local changed = false
-		-- 2026-12-06: 펫 뽑기권은 펫 해금(층수) 뒤부터. 해금 전에는 기록만 앞으로 옮겨 소급 지급하지 않는다.
 		local open = _UnlockRules:IsOpen(self.Entity, "Pet")
 		if open and not self._T.gift then
 			self._T.tickets = (self._T.tickets or 0) + math.floor(self:Cfg("StartTickets", 10))
 			self._T.gift = true
 			changed = true
 			log("[VRF] pet unlock gift tickets=" .. tostring(self._T.tickets))
-		end
-		if eng.Loaded then
-			local cleared = math.floor(eng.ClearedFloor or 0)
-			local bf = math.floor(self._T.bf or 0)
-			-- 층 개편(209 → 48층): 옛 층 번호로 저장된 기록이 클리어 층보다 크면 새 층 번호로 낮춘다 (이미 받은 보상은 그대로)
-			if bf > cleared then
-				self._T.bf = cleared
-				bf = cleared
-				changed = true
-			end
-			if cleared > bf then
-				local every = math.max(1, math.floor(self:Cfg("FirstClearEvery", 2)))
-				local per = math.floor(self:Cfg("FirstClearTickets", 3))
-				local n = 0
-				for f = bf + 1, cleared do
-					if f % every == 0 then n = n + per end
-				end
-				self._T.bf = cleared
-				if not open then n = 0 end
-				self._T.tickets = (self._T.tickets or 0) + n
-				changed = true
-				log("[VRF] pet ticket first clear floors " .. tostring(bf + 1) .. "-" .. tostring(cleared) .. " +" .. tostring(n))
-			end
-		end
-		if eng.StarLoaded then
-			local bit = 1 << (math.max(1, math.floor(self:Cfg("SectionLastTier", 3))) - 1)
-			local per = math.floor(self:Cfg("SectionTickets", 5))
-			for _, entry in ipairs(self:Split(eng.SectionData or "", ",")) do
-				local f = self:Split(entry, ":")
-				local sec = self:ToInt(f[1])
-				local bits = self:ToInt(f[2])
-				-- 2026-12-13: 누적 별 상자를 펫 해금(12층) 전에도 받을 수 있게 되어, 해금 전엔 표식만 남기고(지급 안 함) 해금 뒤에 지급한다(예전: 0개로 소모).
-				if open and sec > 0 and (bits & bit) ~= 0 and not self._T.bs[sec] then
-					self._T.bs[sec] = true
-					self._T.tickets = (self._T.tickets or 0) + per
-					changed = true
-					log("[VRF] pet ticket section s=" .. tostring(sec) .. " +" .. tostring(per))
-				end
-			end
 		end
 		if changed then self:SavePet() end
 	end

@@ -19,7 +19,8 @@ script RegionSelectLogic extends Logic
 	property string SlotPressed = "02b8859c01824a5c9295b43abd035d4c"
 	property string SlotDisabled = "cc28857170484a48b02d81289e52ca30"
 	property string SlotSelected = "2fb9188d63824034982c468fec963cb1"
-	property number StarTimeLimit = 1200
+	-- 별 스테이지(별 툴팁): 서버와 같은 RunConfig StarStages
+	property string StarStages = "10|20|30"
 	-- 행 이미지 (기본·호버·누름·선택·선택 호버·선택 누름·비활성)
 	property string RowNormal = "30594a44bc494ed8bfc23af64dda9cc4"
 	property string RowHighlight = "70605ef871c44579afb2e7ef017657b9"
@@ -127,7 +128,10 @@ script RegionSelectLogic extends Logic
 		local cfg = _DataService:GetTable("RunConfig")
 		if cfg ~= nil then
 			for i = 1, cfg:GetRowCount() do
-				if cfg:GetCell(i, "Key") == "StarTimeLimit" then self.StarTimeLimit = tonumber(cfg:GetCell(i, "Value")) or self.StarTimeLimit end
+				if cfg:GetCell(i, "Key") == "StarStages" then
+					local v = cfg:GetCell(i, "Value")
+					if v ~= nil and v ~= "" then self.StarStages = v end
+				end
 			end
 		end
 		log("[VRF] RegionSelectLogic begin handlers=" .. tostring(#self.handlers))
@@ -159,13 +163,13 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ConnectStarTips()
-		-- 별 미션 3개: 별 그림만 보이고 내용·달성 여부는 툴팁으로 (글자 최소 규칙).
+		-- 별 3개(10·20·30 스테이지 도달): 별 그림만 보이고 내용·달성 여부는 툴팁으로 (글자 최소 규칙).
 		for j = 0, 2 do
 			local idx = j
 			local e = self:E("StarCard/Star" .. tostring(j))
 			if isvalid(e) then
 				local show = function()
-					_TooltipLogic:ShowText(e, "별 미션", self:MissionBody())
+					_TooltipLogic:ShowText(e, "별", self:MissionBody())
 				end
 				self:On(e, UITouchDownEvent, function() _UISoundLogic:PlayClick() show() end)
 				_TooltipLogic:Register(e, show)
@@ -175,14 +179,16 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method table MissionNames()
-		-- 별 미션 이름 3개 (공통 조건).
-		local mins = math.floor(self.StarTimeLimit / 60)
-		return { "스테이지 클리어", "제한 시간 내 클리어 (" .. tostring(mins) .. "분)", "체력 50% 이상으로 클리어" }
+		-- 별 조건 3개: "N스테이지 클리어" (StarStages).
+		local names = {}
+		for v in string.gmatch(self.StarStages, "[^|]+") do table.insert(names, v .. "스테이지 클리어") end
+		for k = #names + 1, 3 do names[k] = "" end
+		return names
 	end
 
 	@ExecSpace("ClientOnly")
 	method string MissionBody()
-		-- 별 미션 3줄: 달성 = 노란 점 + 흰 글자, 미달성 = 회색 점 + 회색 글자.
+		-- 별 3줄: 달성 = 노란 점 + 흰 글자, 미달성 = 회색 점 + 회색 글자.
 		local names = self:MissionNames()
 		local bits = self:StarMap()[self._T.sel or 1] or 0
 		local lines = {}
@@ -717,7 +723,7 @@ script RegionSelectLogic extends Logic
 		self:SetText(pano .. "Plate/Text", tostring(n) .. "F", Color(1, 0.84, 0.35, 1))
 		self:SetText(pano .. "HeroName", f.name or "", nil)
 		self:FillMonsters(n, f.mons or {})
-		-- 별 미션 3개: 별 그림만 (내용·달성 여부는 툴팁)
+		-- 별 3개: 별 그림만 (내용·달성 여부는 툴팁)
 		for j = 0, 2 do
 			local done = (bits & (1 << j)) ~= 0
 			local st = self:E("StarCard/Star" .. tostring(j))
@@ -867,15 +873,8 @@ script RegionSelectLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method string ClaimText(string msg)
-		-- 누적 별 상자 수령 성공이면 다이아 안내를 덧붙인다 (실제 지급은 PlayerRoster가 1초 안에 함).
-		if string.sub(msg, 1, string.len("보상 획득")) ~= "보상 획득" then return msg end
-		local dia = 300
-		local p = _UserService.LocalPlayer
-		if isvalid(p) then
-			local roster = p:GetComponent("script.PlayerRoster")
-			if roster ~= nil then dia = math.floor(roster:Cfg("SectionLastDia", 300)) end
-		end
-		return msg .. " · 다이아 +" .. tostring(dia)
+		-- 누적 별 상자 수령 결과 글자: 서버(PlayerEngrave.ClaimStarUpTo)가 "보상 획득! 다이아 +N · 추가 보상 +N"으로 다 적어 보낸다.
+		return msg
 	end
 
 	@ExecSpace("ClientOnly")

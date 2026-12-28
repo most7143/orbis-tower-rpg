@@ -1,9 +1,13 @@
 @Logic
 script CardFlyLogic extends Logic
 	-- 카드 효과 비행 연출 (2026-12-12 사용자 요청): 카드를 고르거나 사면 하얀 빛 구슬이 카드에서 효과를 받을 캐릭터에게
-	-- 베지어 곡선으로 꼬리를 끌며 빨려 들어간다. 돌파 효과만 닿을 때 발밑 고리 + 오르는 빛을 한 번 재생한다.
-	-- 화면: ui/FlyFxUI (구슬 3개 × 머리 1 + 꼬리 24, 그룹 순서 30). 대상 = 파티 1·2·3번(본인·동료·동료2).
+	-- 베지어 곡선으로 꼬리를 끌며 빨려 들어간다. 돌파 효과만 캐릭터에 닿을 때 발밑 고리 + 오르는 빛을 한 번 재생한다.
+	-- 화면: ui/FlyFxUI (구슬 6개 × 머리 1 + 꼬리 24). Orb1~3 = 파티 1·2·3번(본인·동료·동료2)에게 가는 구슬,
+	-- Orb4~6 = 판 안 장비 칸 1~3(어깨 장식·벨트·신발)으로 가는 구슬(2026-12-28, 빌드 .builder-work/book_pick/build.cjs).
+	-- 장비 카드는 모양·속도·궤적이 똑같은 구슬이 캐릭터 대신 그 부위 칸으로 간다(FlyToUI). 닿는 순간 부르는 함수(onArrive)로 칸 연출을 넘긴다.
 	property string FlyRoot = "/ui/FlyFxUI/Orb"
+	-- 화면 칸(UI)으로 가는 구슬 번호 = SlotOrbBase + 칸 번호
+	property integer SlotOrbBase = 3
 	-- 움직임(2026-12-12 개편): 튀어나오기 PopDur(감속) → 멈칫 HoldDur → 빨려 들기 HomeDur(가속), 구슬마다 시간 ±Jitter
 	property number PopDur = 0.16
 	property number HoldDur = 0.01
@@ -16,6 +20,7 @@ script CardFlyLogic extends Logic
 	property number StretchMax = 1.6
 	property number StretchSpeed = 2600
 	property number ArriveShrink = 0.08
+	property number TintWhiteMix = 0.35
 	property number HeadSize = 126
 	property number TrailSize = 112
 	-- 꼬리 = 최근 TrailTime초 동안 머리가 지나온 실제 자리(빠르면 길고, 멈칫하면 머리 쪽으로 줄어든다)
@@ -130,10 +135,89 @@ script CardFlyLogic extends Logic
 				-- 구슬마다 시간·튀는 방향을 조금씩 다르게 (기계적인 느낌 줄이기)
 				local j = 1 + (_UtilLogic:RandomDouble() * 2 - 1) * self.Jitter
 				local pop = Vector2(from.x + side * 0.7 + (_UtilLogic:RandomDouble() * 2 - 1) * 30, from.y + self.PopDist * (0.85 + 0.3 * _UtilLogic:RandomDouble()))
-				table.insert(self._T.flights, { orb = slot, target = e, from = from, pop = pop, j = j, hist = {}, t = -(i - 1) * self.FlyStagger, side = side, strong = strong == true })
+				table.insert(self._T.flights, { orb = slot, target = e, from = from, pop = pop, j = j, hist = {}, t = -(i - 1) * self.FlyStagger, side = side, tint = self._T.nextTint, strong = strong == true })
 			end
 		end
 		log("[VRF] card fly strong=" .. tostring(strong == true) .. " job=" .. tostring(job) .. " n=" .. tostring(#slots) .. " from=" .. tostring(from))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetNextTint(any col)
+		-- 다음에 날리는 구슬의 색(카드 색을 흰색과 TintWhiteMix 만큼 섞어 밝게). nil 이면 기본 색으로 되돌린다.
+		if col == nil then
+			self._T.nextTint = nil
+			return
+		end
+		local k = self.TintWhiteMix
+		self._T.nextTint = Color(col.r + (1 - col.r) * k, col.g + (1 - col.g) * k, col.b + (1 - col.b) * k, 1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ReceiveNow(string job)
+		-- 구슬 없이 그 직업 캐릭터(빈 값·"all" = 파티 전원)에게 받는 이펙트를 바로 낸다. 소비 아이템 카드용 (사용자 확정 2026-12-28).
+		local slots = self:SlotsForJob(job)
+		local mgr = self:Manager()
+		for _, slot in ipairs(slots) do
+			local e = self:MemberEntity(mgr, slot)
+			if isvalid(e) then self:PlayReceive(e, false) end
+		end
+		log("[VRF] card receive now job=" .. tostring(job) .. " n=" .. tostring(#slots))
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean FlyToUI(Entity card, Entity uiTarget, integer orb, any onArrive)
+		-- 카드 엔티티에서 화면의 다른 UI 칸(uiTarget)으로 orb번 구슬을 날린다(캐릭터로 가는 구슬과 같은 움직임). 닿는 순간 onArrive() 를 한 번 부른다. 날렸으면 true.
+		local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(orb))
+		if not isvalid(card) or not isvalid(uiTarget) or not isvalid(o) then
+			log("[VRF] card fly ui skip orb=" .. tostring(orb))
+			return false
+		end
+		-- 같은 구슬이 아직 날고 있으면 먼저 도착시킨다(구슬 엔티티 하나를 두 비행이 같이 쓰지 않게)
+		self:FinishOrb(orb)
+		local from = self:AnchoredOf(card)
+		local to = self:AnchoredOf(uiTarget)
+		local hd = o:GetChildByName("Head")
+		if isvalid(hd) then _UILogic:SetSiblingIndex(hd.UITransformComponent, 99) end
+		local j = 1 + (_UtilLogic:RandomDouble() * 2 - 1) * self.Jitter
+		local pop = Vector2(from.x + (_UtilLogic:RandomDouble() * 2 - 1) * 30, from.y + self.PopDist * (0.85 + 0.3 * _UtilLogic:RandomDouble()))
+		table.insert(self._T.flights, { orb = orb, ui = true, to = to, from = from, pop = pop, j = j, hist = {}, t = 0, side = 0, tint = self._T.nextTint, strong = false, onArrive = onArrive })
+		log("[VRF] card fly ui orb=" .. tostring(orb) .. " from=" .. tostring(from) .. " to=" .. tostring(to))
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FinishOrb(integer orb)
+		-- orb번 구슬로 화면 칸에 가던 비행이 있으면 바로 도착 처리한다(구슬을 끄고 onArrive 를 부른다).
+		local keep = {}
+		local done = {}
+		for _, f in ipairs(self._T.flights or {}) do
+			if f.ui and f.orb == orb then table.insert(done, f) else table.insert(keep, f) end
+		end
+		if #done == 0 then return end
+		self._T.flights = keep
+		local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(orb))
+		if isvalid(o) then o:SetEnable(false) end
+		for _, f in ipairs(done) do
+			if not f.arrived and f.onArrive ~= nil then
+				f.arrived = true
+				f.onArrive()
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CancelUI()
+		-- 화면 칸으로 가던 구슬을 모두 버린다(onArrive 를 부르지 않는다). 장비 칸이 꺼지거나 층이 끝나 장비를 비울 때.
+		local keep = {}
+		for _, f in ipairs(self._T.flights or {}) do
+			if f.ui then
+				local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(f.orb))
+				if isvalid(o) then o:SetEnable(false) end
+			else
+				table.insert(keep, f)
+			end
+		end
+		self._T.flights = keep
 	end
 
 	@ExecSpace("ClientOnly")
@@ -145,15 +229,21 @@ script CardFlyLogic extends Logic
 		for _, f in ipairs(list) do
 			f.t = f.t + delta
 			local o = _EntityService:GetEntityByPath(self.FlyRoot .. tostring(f.orb))
-			if not isvalid(o) or not isvalid(f.target) then
+			if not isvalid(o) or (not f.ui and not isvalid(f.target)) then
 				if isvalid(o) then o:SetEnable(false) end
+				-- 화면 칸으로 가던 구슬은 엔티티가 없어도 도착 처리는 한다(칸 내용이 멈춰 있지 않게)
+				if f.ui and not f.arrived and f.onArrive ~= nil then
+					f.arrived = true
+					f.onArrive()
+				end
 			elseif f.t < 0 then
 				table.insert(keep, f)
 			else
 				local popEnd = self.PopDur * f.j
 				local holdEnd = popEnd + self.HoldDur
 				local arriveT = holdEnd + self.HomeDur * f.j
-				local target = self:TargetPos(f.target)
+				local target = f.to
+				if not f.ui then target = self:TargetPos(f.target) end
 				local pos = nil
 				if f.t < popEnd then
 					-- 튀어나오기: 처음 빠르고 끝에서 거의 멈춤 (3차 감속)
@@ -181,7 +271,8 @@ script CardFlyLogic extends Logic
 				while #f.hist > 2 and f.hist[2].t < f.t - self.TrailTime - 0.05 do table.remove(f.hist, 1) end
 				if not o.Enable then o:SetEnable(true) end
 				local sc = f.strong and self.StrongScale or 1
-				local tint = f.strong and self.StrongTint or Color(1, 1, 1, 1)
+				-- 구슬 색: 산 카드의 색(SetNextTint, 2026-12-28 사용자 요청)이 있으면 그 색, 없으면 흰색(돌파는 StrongTint)
+				local tint = f.tint or (f.strong and self.StrongTint or Color(1, 1, 1, 1))
 				-- 머리: 빠를수록 진행 방향으로 길쭉, 닿으면 짧게 작아지며 옅어짐
 				local head = o:GetChildByName("Head")
 				local hs = self.HeadSize * sc
@@ -224,7 +315,9 @@ script CardFlyLogic extends Logic
 				if f.t >= arriveT and not f.arrived then
 					f.arrived = true
 					-- 도착 이펙트는 돌파 효과에만 (2026-12-12 사용자 확정)
-					if f.strong then self:PlayReceive(f.target, true) end
+					if f.strong and not f.ui then self:PlayReceive(f.target, true) end
+					-- 화면 칸으로 간 구슬: 닿는 순간 칸 연출을 넘긴다
+					if f.onArrive ~= nil then f.onArrive() end
 				end
 				if f.t >= arriveT + math.max(self.TrailTime, self.ArriveShrink) then
 					o:SetEnable(false)

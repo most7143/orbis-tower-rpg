@@ -2300,67 +2300,23 @@ script PlayerRoster extends Component
 	-- ───────────────────────── 다이아 보상 (3단계) ─────────────────────────
 
 	@ExecSpace("ServerOnly")
-	method integer FirstClearDia(integer floor)
-		-- 층 첫 클리어 다이아 = FirstClearDiaBase + FirstClearDiaPerFloor × 층.
-		return math.floor(self:Cfg("FirstClearDiaBase", 200) + self:Cfg("FirstClearDiaPerFloor", 40) * floor)
-	end
-
-	@ExecSpace("ServerOnly")
-	method integer GrantFirstClearDiamonds(integer clearedFloor)
-		-- rf < clearedFloor면 (rf+1 ~ clearedFloor) 층 몫을 한꺼번에 지급하고 rf = clearedFloor. 지급액 반환.
-		if not self.RosterLoaded then return 0 end
-		local rf = math.floor(self._T.rewardFloor or 0)
-		-- 층 개편(209 → 48층): 옛 층 번호 기록은 새 클리어 층으로 낮춘다 (이미 받은 다이아는 그대로)
-		if rf > clearedFloor and clearedFloor > 0 then
-			self._T.rewardFloor = clearedFloor
-			self:SaveRoster()
-			return 0
-		end
-		if clearedFloor <= rf then return 0 end
-		local total = 0
-		for f = rf + 1, clearedFloor do total = total + self:FirstClearDia(f) end
-		self.Diamonds = self.Diamonds + total
-		self._T.rewardFloor = clearedFloor
+	method void AddStarDiamonds(integer n, string why)
+		-- 별 보상 다이아(2026-12-27): why = "first"(별 첫 달성, TowerRunManager.StarCheckpoint) · "chest"(누적 별 상자, PlayerEngrave.ClaimStarUpTo). 바로 저장.
+		-- 옛 층 첫 클리어 다이아·별 상자 소급 지급(rf·rs 장부)은 폐지했다. 저장 문자열의 rf·rs 는 옛 기록으로만 남는다(읽는 곳 없음).
+		if not self.RosterLoaded or n <= 0 then return end
+		self.Diamonds = self.Diamonds + n
 		self:SaveRoster()
-		log("[VRF] dia first clear floors " .. tostring(rf + 1) .. "-" .. tostring(clearedFloor) .. " +" .. tostring(total) .. " total=" .. tostring(self.Diamonds))
-		return total
-	end
-
-	@ExecSpace("ServerOnly")
-	method integer GrantSectionDiamonds(string sectionData)
-		-- "구간:비트,..."에서 마지막 상자 비트가 켜진 구간 중 아직 안 받은 구간마다 다이아 지급. 지급액 반환.
-		if not self.RosterLoaded then return 0 end
-		if self._T.rewardSections == nil then self._T.rewardSections = {} end
-		local bit = 1 << (math.floor(self:Cfg("SectionLastTier", 3)) - 1)
-		local per = math.floor(self:Cfg("SectionLastDia", 300))
-		local total = 0
-		for _, entry in ipairs(self:Split(sectionData or "", ",")) do
-			local f = self:Split(entry, ":")
-			local sec = self:ToInt(f[1])
-			local bits = self:ToInt(f[2])
-			if sec > 0 and (bits & bit) ~= 0 and not self._T.rewardSections[sec] then
-				self._T.rewardSections[sec] = true
-				total = total + per
-				log("[VRF] dia section s=" .. tostring(sec) .. " +" .. tostring(per) .. " total=" .. tostring(self.Diamonds + total))
-			end
-		end
-		if total > 0 then
-			self.Diamonds = self.Diamonds + total
-			self:SaveRoster()
-		end
-		return total
+		log("[VRF] dia star " .. why .. " +" .. tostring(n) .. " total=" .. tostring(self.Diamonds))
 	end
 
 	@ExecSpace("ServerOnly")
 	method void CheckDiamondRewards()
-		-- 1초마다(맵 상관없이): PlayerEngrave를 읽기만 해서 첫 클리어·별 상자 다이아를 지급한다.
+		-- 1초마다(맵 상관없이): PlayerEngrave를 읽기만 해서 직업 해금·레벨 보상을 확인한다. (층 첫 클리어·별 상자 다이아 소급 지급은 2026-12-27 폐지)
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng == nil then return end
 		if eng.Loaded then
-			self:GrantFirstClearDiamonds(eng.ClearedFloor)
 			self:CheckJobUnlocks(eng.ClearedFloor)
 		end
-		if eng.StarLoaded then self:GrantSectionDiamonds(eng.SectionData) end
 		self:CheckLevelRewards()
 	end
 
@@ -2666,28 +2622,6 @@ script PlayerRoster extends Component
 		self.ExchangePoints = math.max(0, n)
 		self:SaveRoster()
 		log("[VRF] gacha debug points " .. tostring(self.ExchangePoints))
-	end
-
-	@ExecSpace("ServerOnly")
-	method void DebugSetRewardMarks(integer floor, string sections)
-		-- 테스트: 다이아 보상 기록 rf·rs 설정 후 저장.
-		if not self.RosterLoaded then return end
-		self._T.rewardFloor = math.max(0, floor)
-		self._T.rewardSections = {}
-		for _, sec in ipairs(self:Split(sections, ",")) do
-			local v = self:ToInt(sec)
-			if v > 0 then self._T.rewardSections[v] = true end
-		end
-		self:SaveRoster()
-		log("[VRF] dia debug marks rf=" .. tostring(self._T.rewardFloor) .. " rs=" .. self:EncodeSections())
-	end
-
-	@ExecSpace("ServerOnly")
-	method integer DebugCheckSection(string sectionData)
-		-- 테스트: 별 상자 다이아 확인을 주어진 문자열로 실행.
-		local n = self:GrantSectionDiamonds(sectionData)
-		log("[VRF] dia debug section " .. sectionData .. " +" .. tostring(n))
-		return n
 	end
 
 	@ExecSpace("ServerOnly")

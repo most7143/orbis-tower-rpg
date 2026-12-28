@@ -178,7 +178,7 @@
 - 값은 `AbyssZoneTable`의 `HpMul`·`AtkMul` 열로 따로 둔다(층 표를 고쳐도 심연은 안 바뀜).
 - 해금 층에 맞춘 이유: 1년 도달표(`Economy-Balance-Year.md` 2-2절) 기준 깊이 1 = 3~5일차, 깊이 5 = 2달, 깊이 8 = 11달. **깊이 9~14(29층~)는 2년차 콘텐츠**다. 높은 깊이는 처음 클리어한 깊이 + 1까지만 고를 수 있다.
 - 같은 등급 안에서는 부위 균등, 부위 안에서는 종류 균등.
-- **드롭 개수**: 정예 3마리 각 1개 + 보스 2개 = 5개, 별 3개 클리어(시간 기준, 탑 판과 같은 규칙)면 +1 = 최대 6개.
+- **드롭 개수**: 정예 3마리 각 1개 + 보스 2개 = 5개(2026-12-27: 옛 별 조건(시간·체력)이 없어져 "별 3개 추가 장신구" `DropStar3`는 0 = 지급 없음. 옛 지급량보다 후해지지 않게 둔 값이며, 올리면 클리어할 때마다 추가로 준다).
 - **기대값**(깊이 5, 판당 5개): 레전더리 0.075 · 유니크 0.43 · 에픽 1.6. 하루 4판(무료 3 + 추가 1)이면 레전더리 하루 0.3개(주 2개).
 
 ### 6-4. 목표 세트와 천장
@@ -325,7 +325,7 @@ A 세부(권장):
 - 새 `Data/AbyssZoneTable.csv`: `Depth,ZoneName,MapId,BossMapId,BgRUID,TileSetRUID,BossBgRUID,BossTileSetRUID,MonsterIds,EliteId,BossId,BgDim,FogFx` 14행(6-7절, `BgDim` = 배경 덮개 알파: 깊이 1·4만 0.35, `FogFx` = 안개 효과 RUID: 깊이 1만). 구역 몬스터 66종 중 본편에 없는 **59종**(깊이 1~11·13의 56종 + 시그너스·타락마족 방패병·데미안)은 `MonsterTable`에 새 행으로 넣는다(겹치는 7종은 기존 행 사용)(`PackRUID` = `mob/번호.img`, 본편 층 표에는 넣지 않음).
 - 새 `Data/AbyssShopTable.csv`: 7-2절.
 - `GearConfig.csv` 새 키: `AccGradeMul1~5`, `AccBaseMul` 1.5, `AccStarMax` 5, `AccStarPct` 20, `AccSetStarPct` 20, `AccStarNeed1~5`, `AccOverflowCoin1~5`.
-- 새 `Data/AbyssConfig.csv`(키=값): `DailyFree` 3, `ExtraDia1` 100, `ExtraDia2` 200, `ExtraCoin` 300, `Stages` 10, `EliteStages` 3,6,9, `DropElite` 1, `DropBoss` 2, `DropStar3` 1, `TargetPct` 50, `PityLeg` 80, `PityUni` 25, `PityFromDepth` 4, `StartMeso` 20, `StartShopLevel` 3, `ChaosToCoin` 10.
+- 새 `Data/AbyssConfig.csv`(키=값): `DailyFree` 3, `ExtraDia1` 100, `ExtraDia2` 200, `ExtraCoin` 300, `Stages` 10, `EliteStages` 3,6,9, `DropElite` 1, `DropBoss` 2, `DropStar3` 0(2026-12-27, 처음 값 1), `TargetPct` 50, `PityLeg` 80, `PityUni` 25, `PityFromDepth` 4, `StartMeso` 20, `StartShopLevel` 3, `ChaosToCoin` 10.
 - `UnlockTable.csv`: `Abyss,심연,6,Q0xx`(해금 퀘스트 새 번호).
 - 저장: `OrbisGearV1`에 새 섹션 — `ak` = `Id:별:예비,...`(보유 종류), `aq` 그대로(값 = 종류 Id로 바꿈), `amig2`. 심연은 새 `Abyss/PlayerAbyss.mlua` 저장(`OrbisAbyssV1`: 코인·오늘 입장 수·추가 입장 수·천장 2개·목표 세트·최고 깊이·상점 한정 기록·주간 초기화 날짜).
 

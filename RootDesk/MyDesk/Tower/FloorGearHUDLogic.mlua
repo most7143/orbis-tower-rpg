@@ -1,23 +1,33 @@
 @Logic
 script FloorGearHUDLogic extends Logic
 
-	-- 판 안 장비 칸 3개(어깨 장식·벨트·신발) — Docs/Plans/20261226-Run-Gear-V2.md 1.3절 (옛 층 장비 무기·방패·부적을 대체).
+	-- 판 안 장비 칸 3개(어깨 장식·벨트·신발, ui/BattleHUD/GearSlots/G1~G3) — Docs/Plans/20261226-Run-Gear-V2.md 1.3절 (옛 층 장비 무기·방패·부적을 대체).
 	-- 서버 TowerRunManager 의 @Sync FloorGear("SH03:2:1,,SO05:3:0" = Id:등급:강화)·FloorGearFx("순번|칸|종류|등급|강화")를 보고 다시 그리고 연출한다.
+	-- 상점에서 손으로 산 장비(2026-12-28): 다른 카드와 똑같은 빛 구슬이 카드에서 그 부위 칸까지 날아가고(FlyFromCard → CardFlyLogic.FlyToUI, 구슬 Orb4~6),
+	--   구슬이 닿는 순간에 칸 내용이 바뀌며 소리가 하나 난다(FlyArrive). 장비 아이콘이 날아가는 연출은 쓰지 않는다(ui/FlyFxUI/GearFly1~5 는 꺼 둔 채 남김).
+	--   화면에 그리는 값은 _T.view(칸별 {id, tier, enh}) — 구슬이 날아가는 동안은 서버 값이 먼저 바뀌어도 이전 모습을 그대로 둔다.
+	--   오토 구매·디버그처럼 구슬이 없는 경로는 서버 연출 신호(FloorGearFx)로 제자리 연출(SlotFx)을 한다. 소리는 어느 경로든 칸당 하나.
 	-- 표 FloorGearTable 정의(Def)·효과 글(Text)·툴팁 글(TipBody)은 하단 상점(RunShopUILogic) 장비 카드도 같이 쓴다.
 	property string RootPath = "/ui/BattleHUD/GearSlots"
 	property string TableName = "FloorGearTable"
-	-- 등급 테두리(gradethick 레어~레전더리)·연한 바탕(gradebg) — EquipUILogic 과 같은 그림
+	-- 등급 테두리(gradethick 레어~레전더리)·연한 바탕(gradebg) — EquipUILogic 과 같은 그림.
+	-- 2026-12-28(C안): 전투 화면 장비 칸은 이 두 그림을 쓰지 않는다(차콜 판 + 어두운 칸 + GradeHex 색 얇은 테두리, Draw 참고). 결과 화면·탑 장비 도감(ResultPopupLogic·RunGearUILogic)은 이 값을 계속 읽으니 지우지 않는다.
 	property string GradeFrameRUIDs = "0651eaceea5942f0956265b7fe562383,2eecb0de78614114b965666c4a8f1859,d000eb9c8d3048a8881869779ff3fc74,42a54156f5c94d94b846dca7b6c3b120"
 	property string GradeBgRUIDs = "007f8f75b1a54fca8e0f18e95cb7bff9,4c3ba9cbf7a94aa4a151563ed45119d7,9f09e4abe59e4f5ba0dc48c1b7d8636a,217b364df8324d96a5cf2109e66d0756"
 	property string GradeHex = "#5C6675,#2F7FB5,#7D49A9,#A87C0E,#4E8F33"
 	property string GradeNames = "일반,레어,에픽,유니크,레전더리"
 	-- 유니크 부가 효과 이름 글자 색 (툴팁·상점 카드)
 	property string ProcHex = "#FFD24A"
-	-- 빈 칸 = 옛 장비창 영어 표기 칸 2배 (SHOULDER 80x64 · BELT · SHOES). 그림 output/ui/run_gear_v2/manifest.json
-	property string EmptyRUIDs = "55b2b16004b349f2bf99d8980cfe1dc2,da88e3c20a37406d9ac69883afaed853,2ef7c9e7a6804033a0d8b964c09f2165"
+	-- 빈 칸 = 글자 없는 빈 칸 판(64x64, 세 칸 같음) + 그 위에 글자만 그림(Empty/Txt: SHOULDER·BELT·SHOES, 옛 장비창 영어 표기 2배, 2026-12-27).
+	-- 2026-12-28(C안): 전투 화면에서는 밝은 빈 칸 판(EmptyRUID)을 그리지 않고(Empty 는 투명) 어두운 칸(G/Cell) 위에 글자 그림만 보인다.
+	-- 글자 크기는 화면 파일에 고정(SHOULDER 만 폭 56 으로 같은 비율 축소). 그림 output/ui/run_gear_v2/manifest.json "slotLabel", 빌드 .builder-work/gear_slot_label/
+	property string EmptyRUID = "62ac2dbccaa24bcebc5440a013c7c535"
+	property string EmptyLabelRUIDs = "e3b919aff66743e0b2fe9348c714315b,f7b3716b4b3f468eaa34455917146f31,d60987c469f248e090ec1b2d27ab3c00"
 	property string SlotNames = "어깨 장식,벨트,신발"
 	-- 칸 종류 대표 장비(상점 카드 모서리 아이콘): 부위별 첫 일반 장비
 	property string SlotRepIds = "SH01,BT01,SO01"
+	-- 구슬이 칸에 닿은 뒤 서버 값이 예상과 같아질 때까지 칸을 붙잡아 두는 최대 초(그 뒤에는 서버 값으로 맞춘다)
+	property number FlyLockSec = 1.5
 
 	@HideFromInspector
 	property table handlers = {}
@@ -29,6 +39,11 @@ script FloorGearHUDLogic extends Logic
 		self._T.key = nil
 		self._T.fxSeq = nil
 		self._T.shown = nil
+		self._T.flights = {}
+		self._T.view = {}
+		self._T.lock = {}
+		self._T.parsed = {}
+		self._T.dirty = true
 		for s = 1, 3 do
 			local ss = s
 			local e = _EntityService:GetEntityByPath(self.RootPath .. "/G" .. tostring(s))
@@ -105,6 +120,15 @@ script FloorGearHUDLogic extends Logic
 	method string Hex(integer grade)
 		-- 등급 색 (1~5).
 		return self:Split(self.GradeHex)[math.max(1, math.min(5, grade))] or "#FFFFFF"
+	end
+
+	method Color HexColor(string hex)
+		-- "#RRGGBB" → Color (전투 화면 장비 칸의 등급 테두리 색).
+		local h = string.gsub(hex or "", "#", "")
+		local r = tonumber(string.sub(h, 1, 2), 16) or 255
+		local g = tonumber(string.sub(h, 3, 4), 16) or 255
+		local b = tonumber(string.sub(h, 5, 6), 16) or 255
+		return Color(r / 255, g / 255, b / 255, 1)
 	end
 
 	method table Parse(string s)
@@ -272,7 +296,11 @@ script FloorGearHUDLogic extends Logic
 		if root.Enable ~= show then
 			root:SetEnable(show)
 			self._T.key = nil
-			if not show then _TooltipLogic:Hide() end
+			self._T.dirty = true
+			if not show then
+				_TooltipLogic:Hide()
+				self:FlyClear()
+			end
 			log("[VRF] gear hud show=" .. tostring(show))
 		end
 		if not show then
@@ -280,27 +308,134 @@ script FloorGearHUDLogic extends Logic
 			if m ~= nil then self._T.fxSeq = m.FloorGearFx end
 			return
 		end
-		local fx = m.FloorGearFx
 		if self._T.key ~= m.FloorGear then
-			-- 교체 연출용으로 바로 전에 그린 칸 내용을 남겨 둔다
-			self._T.prevGear = self:Parse(self._T.key or "")
 			self._T.key = m.FloorGear
-			self:Draw(m)
+			self._T.parsed = self:Parse(m.FloorGear)
 		end
+		local parsed = self._T.parsed
+		-- 서버 연출 신호: 그 칸으로 날아가는 구슬이 있거나 방금 도착했으면(붙잡는 중) 구슬 쪽이 연출을 맡으니 건너뛴다. 그 밖에는 제자리 연출.
+		local fx = m.FloorGearFx
+		local inPlace = nil
 		if self._T.fxSeq ~= fx then
 			local first = self._T.fxSeq == nil
 			self._T.fxSeq = fx
-			if not first then self:PlayFx(fx) end
+			local seq, slot, mode, grade, enh = string.match(fx or "", "^(%d+)|(%d+)|(%a+)|(%d+)|(%d+)$")
+			if not first and seq ~= nil then
+				local s = math.floor(tonumber(slot) or 0)
+				if mode == "clear" then
+					-- 층이 끝나 장비를 비움: 날아가던 구슬도 버리고 바로 서버 값으로
+					self:FlyClear()
+				elseif self:FlyPending(s) > 0 or self._T.lock[s] ~= nil then
+					log("[VRF] gear hud fx skip (fly) slot=" .. tostring(s) .. " mode=" .. mode)
+				else
+					inPlace = { s = s, mode = mode, g = math.floor(tonumber(grade) or 1), enh = math.floor(tonumber(enh) or 0), old = self._T.view[s] }
+				end
+			end
 		end
+		-- 화면 값 맞추기: 날아가는 구슬이 없는 칸만 서버 값으로. 방금 도착한 칸은 서버 값이 예상과 같아지거나 FlyLockSec 가 지나면 푼다.
+		local now = _UtilLogic.ElapsedSeconds
+		local dirty = self._T.dirty == true
+		for s = 1, 3 do
+			if self:FlyPending(s) == 0 then
+				local lk = self._T.lock[s]
+				if lk == nil or self:SameGear(lk.want, parsed[s]) or now >= lk.untilT then
+					self._T.lock[s] = nil
+					if not self:SameGear(self._T.view[s], parsed[s]) then
+						self._T.view[s] = parsed[s]
+						dirty = true
+					end
+				end
+			end
+		end
+		if dirty then
+			self._T.dirty = false
+			self:Draw(m)
+		end
+		if inPlace ~= nil then self:SlotFx(inPlace.s, inPlace.mode, inPlace.g, inPlace.enh, inPlace.old, false) end
+	end
+
+	method boolean SameGear(any a, any b)
+		-- 칸 내용 두 개가 같은지 (둘 다 빈 칸이면 같음).
+		if a == nil or b == nil then return a == nil and b == nil end
+		return a.id == b.id and a.tier == b.tier and a.enh == b.enh
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer FlyPending(integer s)
+		-- s번 칸으로 날아가는 중인 구슬 수.
+		local n = 0
+		for _, f in ipairs(self._T.flights or {}) do
+			if f.s == s then n = n + 1 end
+		end
+		return n
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean FlyFromCard(Entity card, integer cardIdx, string id)
+		-- 상점 장비 카드를 산 순간(RunShopUILogic.OnCardClick): 다른 카드와 같은 빛 구슬을 카드에서 그 부위 칸까지 날린다(도착지만 캐릭터 대신 장비 칸). 날렸으면 true.
+		-- 도착 때 칸에 보일 모습(끼움·강화·교체)은 지금 화면 값 기준으로 미리 정한다(서버 FloorGearMode 와 같은 규칙).
+		local d = self:Def(id)
+		local m = self:GetManager()
+		if d == nil or m == nil or not self:Visible(m) or not isvalid(card) then return false end
+		local s = math.max(1, math.min(3, d.slot))
+		local slotE = self:Slot(s)
+		if not isvalid(slotE) then return false end
+		-- 구슬은 칸마다 하나(Orb4~6): 같은 칸으로 앞서 날린 구슬이 아직 날고 있으면 먼저 도착시킨다(연타) → 그 결과가 아래 기준 값이 된다
+		local orb = _CardFlyLogic.SlotOrbBase + s
+		_CardFlyLogic:FinishOrb(orb)
+		local base = self._T.view[s]
+		local mode = "equip"
+		local enh = 0
+		if base ~= nil and base.id == d.id then
+			mode = "up"
+			enh = math.min(self:EnhMax(), base.enh + 1)
+		elseif base ~= nil then
+			mode = "swap"
+		end
+		local rec = { card = cardIdx, s = s, mode = mode, want = { id = d.id, tier = d.tier, enh = enh } }
+		if not _CardFlyLogic:FlyToUI(card, slotE, orb, function() self:FlyArrive(rec) end) then return false end
+		table.insert(self._T.flights, rec)
+		log("[VRF] gear orb start slot=" .. tostring(s) .. " card=" .. tostring(cardIdx) .. " id=" .. d.id .. " mode=" .. mode .. " enh=" .. tostring(enh))
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlyArrive(table f)
+		-- 구슬 도착: 그 칸을 미리 정해 둔 새 모습으로 바꾼 뒤 칸 연출 + 소리 하나. 서버 값이 같아질 때까지 칸을 붙잡아 둔다.
+		if f.done then return end
+		f.done = true
+		local keep = {}
+		for _, x in ipairs(self._T.flights or {}) do
+			if x ~= f then table.insert(keep, x) end
+		end
+		self._T.flights = keep
+		local old = self._T.view[f.s]
+		self._T.view[f.s] = f.want
+		self._T.lock[f.s] = { want = f.want, untilT = _UtilLogic.ElapsedSeconds + self.FlyLockSec }
+		local m = self:GetManager()
+		if m ~= nil then self:Draw(m) end
+		local key = self:SlotFx(f.s, f.mode, f.want.tier, f.want.enh, old, true)
+		log("[VRF] gear orb arrive slot=" .. tostring(f.s) .. " mode=" .. f.mode .. " sound=" .. key .. " id=" .. f.want.id .. " enh=" .. tostring(f.want.enh))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FlyClear()
+		-- 날아가던 구슬·붙잡아 둔 칸을 모두 버린다(장비 칸이 꺼질 때·층이 끝나 장비를 비울 때). 다음 갱신에서 서버 값으로 다시 그린다.
+		for _, f in ipairs(self._T.flights or {}) do f.done = true end
+		_CardFlyLogic:CancelUI()
+		self._T.flights = {}
+		self._T.lock = {}
+		self._T.dirty = true
 	end
 
 	@ExecSpace("ClientOnly")
 	method void Draw(Component m)
-		-- 칸 3개 그리기: 빈 칸 = 영어 표기 칸, 찬 칸 = 연한 등급 바탕 + 아이콘 + 등급 테두리(일반은 없음) + 오른쪽 아래 강화 글자(+1·+2, 강화 0이면 숨김).
-		local gear = self:Parse(m.FloorGear)
-		local empties = self:Split(self.EmptyRUIDs)
-		local frames = self:Split(self.GradeFrameRUIDs)
-		local bgs = self:Split(self.GradeBgRUIDs)
+		-- 칸 3개 그리기(화면 값 _T.view 기준 — 날아가는 동안은 서버 값보다 늦다). 2026-12-28 C안: 차콜 판(GearSlots/Plate) 위에
+		--   빈 칸 = 어두운 칸(G/Edge 옅은 테두리 + G/Cell) + 글자 그림(Empty/Txt),
+		--   찬 칸 = 등급 색 얇은 테두리(Fill/Bg: 흰 단색 72 에 GradeHex 색, 일반 포함) + 어두운 칸(Fill/Pad 68) + 아이콘 + 오른쪽 아래 강화 글자(+1·+2, 강화 0이면 숨김).
+		--   등급 색 바탕·등급 틀 그림(Fill/Frame)은 쓰지 않는다.
+		local gear = self._T.view or {}
+		local labels = self:Split(self.EmptyLabelRUIDs)
 		for s = 1, 3 do
 			local e = self:Slot(s)
 			if isvalid(e) then
@@ -309,7 +444,7 @@ script FloorGearHUDLogic extends Logic
 				local empty = e:GetChildByName("Empty")
 				local fill = e:GetChildByName("Fill")
 				if isvalid(empty) then
-					_IconLogic:Set(empty, empties[s] or "")
+					_IconLogic:Set(empty:GetChildByName("Txt"), labels[s] or "")
 					if empty.Enable ~= (d == nil) then empty:SetEnable(d == nil) end
 				end
 				if isvalid(fill) then
@@ -319,15 +454,11 @@ script FloorGearHUDLogic extends Logic
 						local bg = fill:GetChildByName("Bg")
 						local fr = fill:GetChildByName("Frame")
 						if isvalid(bg) then
-							local r = (grade >= 2) and (bgs[grade - 1] or "") or ""
-							bg:SetEnable(r ~= "")
-							if r ~= "" then bg.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
+							-- 등급 = 얇은 테두리 색만 (그림은 화면 파일의 흰 단색 그대로)
+							if not bg.Enable then bg:SetEnable(true) end
+							bg.SpriteGUIRendererComponent.Color = self:HexColor(self:Hex(grade))
 						end
-						if isvalid(fr) then
-							local r = (grade >= 2) and (frames[grade - 1] or "") or ""
-							fr:SetEnable(r ~= "")
-							if r ~= "" then fr.SpriteGUIRendererComponent.ImageRUID = DataRef(r) end
-						end
+						if isvalid(fr) and fr.Enable then fr:SetEnable(false) end
 						_IconLogic:Set(fill:GetChildByName("Icon"), d.icon)
 						local enhE = fill:GetChildByName("Enh")
 						if isvalid(enhE) then
@@ -341,30 +472,29 @@ script FloorGearHUDLogic extends Logic
 		-- 툴팁이 이 칸에 떠 있으면 새 내용으로
 		local tipSlot = self._T.tipSlot
 		if tipSlot ~= nil and _TooltipLogic:IsShowing(self:Slot(tipSlot)) then self:ShowTip(tipSlot) end
-		log("[VRF] gear hud draw " .. m.FloorGear)
+		log("[VRF] gear hud draw " .. m.FloorGear .. " fly=" .. tostring(#(self._T.flights or {})))
 	end
 
 	@ExecSpace("ClientOnly")
-	method void PlayFx(string fx)
-		-- 연출: equip = 올라오며 나타남 + equip 소리, up = 강화(제자리 페이드 + gear_up), swap = 옛 것 위로 사라짐 뒤 새 것 등장, 레전더리(3단계) = 배너 + reveal_legend.
-		local seq, slot, mode, grade, enh = string.match(fx or "", "^(%d+)|(%d+)|(%a+)|(%d+)|(%d+)$")
-		if seq == nil or mode == "clear" then return end
-		local s = math.floor(tonumber(slot) or 0)
-		local g = math.floor(tonumber(grade) or 1)
+	method string SlotFx(integer s, string mode, integer g, integer enh, any old, boolean landed)
+		-- 칸 연출 + 소리 하나: equip = 나타남, up = 강화(제자리 페이드), swap = 옛 것(old) 위로 사라짐 뒤 새 것 등장. 크기 변화 없음. 낸 소리 키를 돌려준다.
+		-- landed = 빛 구슬이 날아와 닿은 경우(제자리에서 페이드로 나타남) / 아니면 아래 20px 에서 올라오며 나타남(오토 구매·디버그).
+		-- 소리는 하나만: 레전더리(끼움·교체) = reveal_legend(배너와 함께, equip 대신), 강화 = gear_up, 그 밖 = equip.
 		local e = self:Slot(s)
-		if not isvalid(e) then return end
+		if not isvalid(e) then return "" end
 		local fill = e:GetChildByName("Fill")
-		if not isvalid(fill) then return end
-		local m = self:GetManager()
-		local gear = self:Parse(m ~= nil and m.FloorGear or "")
-		local d = gear[s] ~= nil and self:Def(gear[s].id) or nil
+		if not isvalid(fill) then return "" end
+		local cur = (self._T.view or {})[s]
+		local d = cur ~= nil and self:Def(cur.id) or nil
+		local rise = landed and 0 or 20
+		local legend = g == 5 and d ~= nil and mode ~= "up"
+		local key = "equip"
 		if mode == "up" then
 			-- 강화: 칸 내용이 제자리에서 알파로 다시 들어온다(크기 변화 없음)
 			_MainPanelLogic:UiRiseIn(fill, 0, 0, 0.25)
-			_UISoundLogic:Play("gear_up")
+			key = "gear_up"
 		elseif mode == "swap" then
-			-- 교체: 옛 아이콘(Ghost)이 위로 올라가며 0.2초 페이드, 그 뒤 새 장비가 아래에서 올라온다
-			local old = (self._T.prevGear or {})[s]
+			-- 교체: 옛 아이콘(Ghost)이 위로 올라가며 0.2초 페이드, 그 뒤 새 장비가 나타난다
 			local od = old ~= nil and self:Def(old.id) or nil
 			local ghost = e:GetChildByName("Ghost")
 			if od ~= nil and isvalid(ghost) then
@@ -372,21 +502,21 @@ script FloorGearHUDLogic extends Logic
 				ghost:SetEnable(true)
 				_MainPanelLogic:UiRiseOut(ghost, 0, 20, 0.2, true, nil)
 			end
-			_MainPanelLogic:UiRiseIn(fill, 0.2, 20, 0.25)
-			_UISoundLogic:Play("equip")
+			_MainPanelLogic:UiRiseIn(fill, landed and 0.08 or 0.2, rise, 0.25)
 		else
-			_MainPanelLogic:UiRiseIn(fill, 0, 20, 0.25)
-			_UISoundLogic:Play("equip")
+			_MainPanelLogic:UiRiseIn(fill, 0, rise, 0.25)
 		end
-		if g == 5 and d ~= nil and mode ~= "up" then
+		if legend then
 			-- 레전더리 배너 둘째 줄: 기본 능력치(강화 반영 수치) + 금색 효과 이름 (설명은 칸 툴팁)
-			local sub = self:Text(d, math.floor(tonumber(enh) or 0), "  ")
+			local sub = self:Text(d, enh, "  ")
 			local pn = self:ProcName(d)
 			if pn ~= "" then sub = sub .. "  " .. pn end
 			_BattleHUDLogic:ShowRuleBanner(d.icon, "<color=" .. self:Hex(5) .. ">" .. d.name .. "</color>", sub)
-			_UISoundLogic:Play("reveal_legend")
+			key = "reveal_legend"
 		end
-		log("[VRF] gear hud fx slot=" .. tostring(s) .. " mode=" .. mode .. " tier=" .. tostring(g) .. " enh=" .. tostring(enh))
+		_UISoundLogic:Play(key)
+		log("[VRF] gear hud fx slot=" .. tostring(s) .. " mode=" .. mode .. " tier=" .. tostring(g) .. " enh=" .. tostring(enh) .. " landed=" .. tostring(landed) .. " sound=" .. key)
+		return key
 	end
 
 	@ExecSpace("ClientOnly")
@@ -404,11 +534,11 @@ script FloorGearHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowTip(integer s)
-		-- 칸 툴팁: 찬 칸 = 이름(등급 색, +강화)·효과(강화 반영 수치)·등급, 빈 칸 = 칸 이름 + "이번 층 전용".
+		-- 칸 툴팁(화면에 보이는 값 기준): 찬 칸 = 이름(등급 색, +강화)·효과(강화 반영 수치)·등급, 빈 칸 = 칸 이름 + "이번 층 전용".
 		local e = self:Slot(s)
 		local m = self:GetManager()
 		if not isvalid(e) or m == nil then return end
-		local g = self:Parse(m.FloorGear)[s]
+		local g = (self._T.view or {})[s]
 		local d = g ~= nil and self:Def(g.id) or nil
 		self._T.tipSlot = s
 		if d == nil then

@@ -49,6 +49,7 @@ script BattleHUDLogic extends Logic
 	property TextGUIRendererComponent symbolTitle = "c2d56c73-1116-48f0-b103-132d67dcb556"
 	property TextGUIRendererComponent symbolSub = "924204c8-86cd-44de-a85d-301d634a9d30"
 	property number SymbolBannerTime = 3.0
+	property boolean ShowBlessBanner = false
 	-- 설명 띠 나타남·사라짐 초, 미끄러지는 거리(px)
 	-- 2026-12-16 3차: 반투명 상태가 오래 보여 회색 배너로 읽혔다 → 등장 0.2초·사라짐 0.18초(UI 규칙 §14-7 범위), 알파는 앞쪽에서 빨리 1이 된다
 	property number SymbolBannerInDur = 0.2
@@ -58,6 +59,11 @@ script BattleHUDLogic extends Logic
 	property number BannerMinShow = 1.6
 	property integer BannerQueueMax = 8
 	-- 배너 높이(위 끝, 화면 위에서 px): 평소 / 보스 체력 막대가 있을 때 / 보스 경고 글자까지 있을 때 (피해 숫자보다 위, 층 띠·심연 경고 아래)
+	-- 고른 축복 줄(2026-12-28): 캐릭터 카드 묶음 바로 위 아이콘 칸(Members/BlessRow/B1~B6, 고정 칸에 내용만 교체). 서버 TowerRunManager.BlessOwned 를 읽는다.
+	-- 새로 받은 칸은 BlessRowSlide px 아래에서 올라오며 BlessRowInDur 초 동안 나타난다(크기 변화 없음).
+	property integer BlessRowCells = 6
+	property number BlessRowInDur = 0.22
+	property number BlessRowSlide = 10
 	property number BannerTopY = 112
 	property number BannerTopYBoss = 156
 	property number BannerTopYWarn = 206
@@ -154,6 +160,7 @@ script BattleHUDLogic extends Logic
 		self:ConnectBossHud()
 		self:ConnectAuto()
 		self:ConnectReward()
+		self:ConnectBlessRow()
 		log("[VRF] BattleHUDLogic begin (client) coins=" .. tostring(#self._T.coins))
 	end
 
@@ -377,7 +384,7 @@ script BattleHUDLogic extends Logic
 		end
 		if mgr == nil then return end
 		local key = tostring(mgr.RunGoldMeso) .. "|" .. tostring(mgr.RunDiamonds) .. "|" .. tostring(mgr.RunFeathers)
-			.. "|" .. tostring(mgr.RunCubes) .. "|" .. tostring(mgr.RunFreeCubes) .. "|" .. tostring(mgr.BossResult)
+			.. "|" .. tostring(mgr.RunCubes) .. "|" .. tostring(mgr.RunFreeCubes) .. "|" .. tostring(mgr.BossResult) .. "|" .. tostring(mgr.RunKeys)
 		if key == self._T.rewardKey then return end
 		self._T.rewardKey = key
 		self._T.rewardItems = _ResultPopupLogic:RunRewardItems(mgr, mgr.RunMode == "boss")
@@ -454,6 +461,141 @@ script BattleHUDLogic extends Logic
 			end
 		end
 		self._T.bossHandlers = {}
+		for _, rec in ipairs(self._T.blessCells or {}) do
+			if isvalid(rec.entity) then
+				rec.entity:DisconnectEvent(ButtonClickEvent, rec.fn)
+				_TooltipLogic:Unregister(rec.entity)
+			end
+		end
+		self._T.blessCells = {}
+	end
+
+	-- ===== 고른 축복 줄 (2026-12-28) =====
+
+	@ExecSpace("ClientOnly")
+	method void ConnectBlessRow()
+		-- 축복 칸(B1~B6)을 찾아 누름(툴팁) 연결 후 모두 꺼 둔다. 칸은 미리 만들어 둔 고정 칸이다.
+		self._T.blessCells = {}
+		self._T.blessOwnedLast = ""
+		local row = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/BlessRow")
+		if not isvalid(row) then
+			log_warning("[VRF] bless row missing entity")
+			return
+		end
+		for i = 1, self.BlessRowCells do
+			local e = row:GetChildByName("B" .. tostring(i))
+			if isvalid(e) then
+				local ci = i
+				local show = function() self:ShowBlessTip(ci) end
+				local h = e:ConnectEvent(ButtonClickEvent, function()
+					_UISoundLogic:PlayScaled("click", 0.6)
+					show()
+				end)
+				_TooltipLogic:Register(e, show)
+				local p = e.UITransformComponent.anchoredPosition
+				table.insert(self._T.blessCells, { entity = e, icon = e:GetChildByName("Icon"), fn = h, baseX = p.x, baseY = p.y, id = "", t = -1 })
+				e:SetEnable(false)
+			end
+		end
+		row:SetEnable(false)
+		log("[VRF] bless row ready cells=" .. tostring(#self._T.blessCells))
+	end
+
+	@ExecSpace("ClientOnly")
+	method table BlessRowInfo(string id)
+		-- 축복 표에서 이름·아이콘·효과 글을 읽는다(한 번 읽으면 기억). 효과 글은 특성 '축복 강화' 배율이 적용된 카드와 같은 글.
+		if self._T.blessInfo == nil then self._T.blessInfo = {} end
+		local hit = self._T.blessInfo[id]
+		if hit ~= nil then return hit end
+		local info = { name = id, icon = "", desc = "" }
+		local t = _DataService:GetTable("BlessTable")
+		if t ~= nil then
+			for r = 1, t:GetRowCount() do
+				if t:GetCell(r, "Id") == id then
+					info.name = t:GetCell(r, "Name") or id
+					info.icon = t:GetCell(r, "IconRUID") or ""
+					local desc = string.gsub(t:GetCell(r, "Desc") or "", "\\n", "\n")
+					info.desc = _TarotLogic:BlessPowerDesc(desc, t, r)
+					break
+				end
+			end
+		end
+		self._T.blessInfo[id] = info
+		return info
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowBlessTip(integer i)
+		-- 축복 칸을 누르면 이름 + 효과 글 툴팁.
+		local c = (self._T.blessCells or {})[i]
+		if c == nil or c.id == "" or not isvalid(c.entity) or not c.entity.EnabledInHierarchy then return end
+		local info = self:BlessRowInfo(c.id)
+		_TooltipLogic:ShowText(c.entity, info.name, info.desc)
+		log("[VRF] bless row tip cell=" .. tostring(i) .. " id=" .. c.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetBlessCellLook(table c, number a, number dy)
+		-- 칸 하나의 불투명도·세로 위치(등장 연출용).
+		local cg = c.entity.CanvasGroupComponent
+		if cg ~= nil and cg.GroupAlpha ~= a then cg.GroupAlpha = a end
+		c.entity.UITransformComponent.anchoredPosition = Vector2(c.baseX, c.baseY + dy)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBlessRow(Component mgr, number delta)
+		-- 고른 축복 줄: 서버 BlessOwned("Id,Id,…")가 바뀌면 칸 내용을 바꾸고, 새로 생긴 칸만 아래에서 올라오며 나타난다.
+		-- 줄은 캐릭터 카드 묶음(Members)의 자식이라 묶음이 꺼지면 같이 안 보인다. 판이 끝나거나(RESULT·DEFEAT) 탑 밖이면 비운다. 0개면 줄 전체를 끈다.
+		local cells = self._T.blessCells
+		if cells == nil or #cells == 0 then return end
+		local owned = ""
+		if mgr ~= nil and mgr.RunState ~= "RESULT" and mgr.RunState ~= "DEFEAT" and mgr.RunState ~= "" then owned = mgr.BlessOwned or "" end
+		if owned ~= self._T.blessOwnedLast then
+			self._T.blessOwnedLast = owned
+			-- '축복 강화' 값이 판마다 다를 수 있어 효과 글 기억은 목록이 바뀔 때마다 새로 읽는다
+			self._T.blessInfo = nil
+			local ids = {}
+			for id in string.gmatch(owned, "[^,]+") do table.insert(ids, id) end
+			-- 칸 수보다 많으면 최근에 받은 것부터 칸 수만큼
+			while #ids > #cells do table.remove(ids, 1) end
+			local had = {}
+			for _, c in ipairs(cells) do
+				if c.id ~= "" then had[c.id] = true end
+			end
+			for i, c in ipairs(cells) do
+				local id = ids[i] or ""
+				if id ~= c.id then
+					if _TooltipLogic:IsShowing(c.entity) then _TooltipLogic:Hide() end
+					c.id = id
+					if id == "" then
+						c.t = -1
+						if c.entity.Enable then c.entity:SetEnable(false) end
+					else
+						if isvalid(c.icon) then _IconLogic:Set(c.icon, self:BlessRowInfo(id).icon) end
+						if had[id] then
+							c.t = -1
+							self:SetBlessCellLook(c, 1, 0)
+						else
+							c.t = 0
+							self:SetBlessCellLook(c, 0, -self.BlessRowSlide)
+						end
+						if not c.entity.Enable then c.entity:SetEnable(true) end
+					end
+				end
+			end
+			local row = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/BlessRow")
+			if isvalid(row) and row.Enable ~= (#ids > 0) then row:SetEnable(#ids > 0) end
+			log("[VRF] bless row update n=" .. tostring(#ids) .. " owned=" .. owned)
+		end
+		for _, c in ipairs(cells) do
+			if c.t >= 0 then
+				c.t = c.t + delta
+				local q = math.min(1, c.t / math.max(0.01, self.BlessRowInDur))
+				local e = 1 - (1 - q) ^ 3
+				self:SetBlessCellLook(c, math.min(1, q / 0.6), -self.BlessRowSlide * (1 - e))
+				if q >= 1 then c.t = -1 end
+			end
+		end
 	end
 
 	-- ===== 보스 개편 B3: 보스 HUD (보호막·그로기·예고 띠·제한 시간·약점 점·방어 버튼) =====
@@ -1341,6 +1483,8 @@ script BattleHUDLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void QueueBlessBanner(string id)
 		-- 축복 카드를 고르면(TarotLogic.OnPick) 전투가 시작될 때 그 축복을 배너로 먼저 보여 준다.
+		-- 2026-12-28 사용자 확정: 고른 축복은 캐릭터 카드 위 축복 줄에 남으므로 배너 알림은 띄우지 않는다 (ShowBlessBanner = true 로 되살림)
+		if not self.ShowBlessBanner then return end
 		local t = _DataService:GetTable("BlessTable")
 		if t == nil or id == "" then return end
 		for r = 1, t:GetRowCount() do
@@ -1918,6 +2062,7 @@ script BattleHUDLogic extends Logic
 			if isvalid(self.procText) and self.procText.Entity.Enable then self.procText.Entity:SetEnable(false) end
 			self:UpdateHeroRes(nil)
 			self:UpdateParty(nil)
+			self:UpdateBlessRow(nil, 0)
 			self:UpdateStone(nil)
 			self:UpdateAuto(nil)
 			return
@@ -2008,6 +2153,7 @@ script BattleHUDLogic extends Logic
 		self:UpdateProcText(mgr, player, delta)
 		self:UpdateHeroRes(mgr)
 		self:UpdateParty(mgr)
+		self:UpdateBlessRow(mgr, delta)
 		self:UpdateStone(mgr)
 	end
 
@@ -2405,7 +2551,7 @@ script BattleHUDLogic extends Logic
 		local lp = _UserService.LocalPlayer
 		local hc = (function() if not isvalid(lp) then return nil end for _, n in ipairs({ "script.HeroCombat", "script.BishopCombat", "script.JobCombat" }) do local c = lp:GetComponent(n) if c ~= nil and c.Active then return c end end return nil end)()
 		local show = hc ~= nil and hc.Active and self:RunHud(mgr)
-		-- 돌파 상점(BOOK) 동안에는 숨긴다: 이 줄 자리(화면 아래 가운데) 바로 위에 띠 위 초상 버튼이 뜬다
+		-- 돌파 상점(BOOK) 동안에는 숨긴다: 이 줄 자리(화면 아래 가운데) 바로 위에 고른 캐릭터 칩(RunShopUI Root/BookPicked)이 뜬다
 		if show and mgr ~= nil and mgr.RunState == "BOOK" then show = false end
 		if root.Enable ~= show then root:SetEnable(show) end
 		if not show then return end

@@ -100,7 +100,12 @@ script TarotLogic extends Logic
 	property number NewChestShiftX = 6
 	-- 상자를 고른 뒤: 못 고른 카드는 바로 위로 사라지고(BlessOutRise·BlessOutDur), 고른 카드는 상자 열림 → 보상 공개 뒤 TreasureOutAt 초(고른 순간부터)에 제목과 함께 위로 사라진다.
 	-- 서버가 보상을 주고 화면을 닫는 시간(TowerRunManager.TreasureOpenSec 3초)보다 BlessOutDur(0.2초) 이상 앞이어야 한다
-	property number TreasureOutAt = 2.55
+	property number TreasureOutAt = 1.4
+	-- 2026-12-28 사용자 확정: 고르자마자 보상을 바로 보여 준다(상자 열리는 프레임을 기다리지 않음). 못 고른 상자·고른 상자 모두 TreasureFadeDur 초 동안 천천히 위로 사라진다
+	property boolean TreasureInstant = true
+	property boolean TreasureOpenAll = true
+	property number TreasureOtherAlpha = 0.55
+	property number TreasureFadeDur = 0.35
 	-- 수치가 있는 보상의 공개 글("{n}" = 서버가 정한 수치 TreasureAmount). 수치가 0이면 TreasureDescs 를 쓴다
 	property string TreasureAmountDescs = "meso=메소 +{n},feather=여신의 깃털 +{n}"
 	-- 돌파 카드(새 카드): 직업 → 이름 띠·카드 바탕(전사 빨강 / 마법사 파랑 / 궁수 초록 / 도적 보라 / 해적 금)·고름 연출 색(BlessFx_* 는 금·빨강·파랑뿐)
@@ -1270,7 +1275,7 @@ script TarotLogic extends Logic
 		if self._T.trSeen ~= seq then
 			self._T.trSeen = seq
 			local slot = mgr.TreasurePick
-			self._T.tr = { slot = slot, t = 0, age = 0, frame = 0, done = false, out = false, open = (self._T.cardMode or {})[slot] == "chestopen", items = {} }
+			self._T.tr = { slot = slot, t = 0, age = 0, frame = 0, done = false, out = false, open = (self._T.cardMode or {})[slot] == "chestopen", items = {}, others = {} }
 			self._T.trLock = true
 			self._T.trGone = {}
 			for i = 1, self.MaxCards do
@@ -1280,20 +1285,31 @@ script TarotLogic extends Logic
 						self:SetBlessGlow(i, true)
 						local cg = e.CanvasGroupComponent
 						if isvalid(cg) then cg.Interactable = false end
+					elseif self.TreasureOpenAll then
+						-- 2026-12-28 사용자 확정: 못 고른 상자도 같이 열려 내용을 보여 주고(조금 흐리게), 고른 상자와 함께 사라진다
+						self:SetBlessGlow(i, false)
+						local cg = e.CanvasGroupComponent
+						if isvalid(cg) then
+							cg.Interactable = false
+							cg.GroupAlpha = self.TreasureOtherAlpha
+						end
+						local k = mgr.ChoiceIds[tostring(i)] or ""
+						if k ~= "" and (self._T.cardMode or {})[i] ~= "chestopen" then self:ShowTreasureFace(i, k, 0) end
+						table.insert(self._T.tr.others, i)
 					else
 						self._T.trGone[i] = true
 						self:SetBlessGlow(i, false)
-						_MainPanelLogic:UiRiseOut(e, 0, self.BlessOutRise, self.BlessOutDur, true, nil)
+						_MainPanelLogic:UiRiseOut(e, 0, self.BlessOutRise, self.TreasureFadeDur, true, nil)
 					end
 				end
 			end
-			log("[VRF] treasure open anim slot=" .. tostring(slot))
+			log("[VRF] treasure open anim others=" .. tostring(#self._T.tr.others) .. " slot=" .. tostring(slot))
 		end
 		local tr = self._T.tr
 		if tr == nil then return end
 		tr.age = tr.age + delta
 		if not tr.done then
-			local reveal = tr.open
+			local reveal = tr.open or self.TreasureInstant
 			if not reveal then
 				tr.t = tr.t + delta
 				local frames = self._T.chestFrames or {}
@@ -1326,7 +1342,14 @@ script TarotLogic extends Logic
 			local card = self:NewCardPart(tr.slot, "")
 			if isvalid(card) then
 				local base = _MainPanelLogic:UiTakeBase(card)
-				table.insert(tr.items, { e = card, base = Vector2(base.x, self.BlessCardY) })
+				table.insert(tr.items, { e = card, base = Vector2(base.x, self.BlessCardY), a = 1 })
+			end
+			for _, oi in ipairs(tr.others or {}) do
+				local oc = self:NewCardPart(oi, "")
+				if isvalid(oc) then
+					local ob = _MainPanelLogic:UiTakeBase(oc)
+					table.insert(tr.items, { e = oc, base = Vector2(ob.x, self.BlessCardY), a = self.TreasureOtherAlpha })
+				end
 			end
 			local head = _EntityService:GetEntityByPath(self.BlessPickPath .. "/Head")
 			if isvalid(head) then
@@ -1336,12 +1359,12 @@ script TarotLogic extends Logic
 			end
 			log("[VRF] treasure out slot=" .. tostring(tr.slot) .. " age=" .. string.format("%.2f", tr.age))
 		end
-		local p = math.max(0, math.min(1, (tr.age - self.TreasureOutAt) / math.max(0.05, self.BlessOutDur)))
+		local p = math.max(0, math.min(1, (tr.age - self.TreasureOutAt) / math.max(0.05, self.TreasureFadeDur)))
 		for _, c in ipairs(tr.items) do
 			if isvalid(c.e) then
 				c.e.UITransformComponent.anchoredPosition = Vector2(c.base.x, c.base.y + self.BlessOutRise * p * p)
 				local cg = c.e.CanvasGroupComponent
-				if isvalid(cg) then cg.GroupAlpha = 1 - p end
+				if isvalid(cg) then cg.GroupAlpha = (c.a or 1) * (1 - p) end
 			end
 		end
 	end

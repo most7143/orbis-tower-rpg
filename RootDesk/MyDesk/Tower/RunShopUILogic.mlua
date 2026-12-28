@@ -6,8 +6,11 @@ script RunShopUILogic extends Logic
 	-- + 오른쪽 위 어두운 사각 판(능력치 기호 / 스킬·빌드 아이콘, 2026-12-27).
 	-- 카드를 누르면 바로 구매, 길게 누르면 툴팁. 왼쪽 = 메소·레벨업·리롤, 카드 위 줄 = Lv·경험치·등급 확률·잠금.
 	-- 카드 문자열: "종류|참조|등급|가격|아이콘|값|대상|이름|설명|그림키|키워드" (종류 skill/stat/item/break).
-	-- 마법의 서 돌파 상점(2026-12-26): 서버 ShopBreakSkill == "@book" 이면 띠가 고른 직업 색으로 바뀌고 카드 5칸 = 그 직업 돌파(돌파석으로 구매, 값 BookCost), 리롤 = 돌파석 BookRerollCost.
-	-- 메소 판은 평소와 같다(메소·이자 | 돌파석, 2026-12-27), 레벨업·행운 막대·위 줄은 숨김, 띠 위에 초상 버튼·[출발] (UpdateBook).
+	-- 마법의 서 돌파 상점(2026-12-26): 서버 ShopBreakSkill == "@book" 이면 띠가 금색 돌파 상점으로 바뀌고 카드 5칸 = 고른 캐릭터의 돌파(돌파석으로 구매, 값 BookCost), 리롤 = 돌파석 BookRerollCost.
+	-- 메소 판은 평소와 같다(메소·이자 | 돌파석, 2026-12-27), 레벨업·행운 막대·위 줄은 숨김, 띠 위에 [출발] (UpdateBook).
+	-- 캐릭터 고르기(2026-12-28 사용자 확정): 돌파 상점이 열리면 카드 자리에 편성 캐릭터 카드(가운데 정렬, 금테)가 나오고(서버 BookWho == 0, DrawPick),
+	-- 한 장을 고르면(BookPickChar → 서버 RequestBookPick) 나머지는 위로 사라지고 그 캐릭터의 돌파 카드 진열이 올라온다. 그 뒤로는 바꿀 수 없다(서버가 거절).
+	-- 고른 캐릭터는 띠 위 작은 칩(bookPicked: 초상 + 직업 이름)으로 보인다. 옛 초상 버튼 묶음(bookWho)은 꺼 둔 채 쓰지 않는다.
 
 	-- RunShopUI 바인딩 (UIBuilder bind 로 주입)
 	property Entity root = "00e4f4c1-8267-4e83-998a-752cd1eea793"
@@ -25,7 +28,6 @@ script RunShopUILogic extends Logic
 	-- 황금 진열 + 이자 보이기 (Docs/Plans/20261210-Save-Spend-Jackpot.md, 빌드 .builder-work/run_shop/gold_shop/patch_gold.cjs)
 	property Entity mesoChip = "be6fdb4a-45c8-4035-b668-4cd64f9c3a59"
 	property TextGUIRendererComponent interestGain = "92b6b4d4-224b-4243-975a-54ee2aa4ec4b"
-	property Entity interestPips = "f9491d61-639c-4bf5-8a99-9083c1bdbf8a"
 	property Entity luckBar = "94f6b114-2d40-46d7-842d-2d4021d4fbe2"
 	property Entity luckFill = "f1c408a5-49f0-48ce-ab26-a67d13fee3d3"
 	property Entity luckHit = "04752a7d-3ab9-43a3-ad47-ca193b5391c3"
@@ -36,13 +38,21 @@ script RunShopUILogic extends Logic
 	-- 이자 점 개수(기본 상한까지 표시), 행운 막대 채움 최대 폭, 막대가 차오르는 초
 	-- 돌파 상점 상태(2026-12-26 A안): 서버 ShopBreakSkill == "@book" 인 동안 띠가 금색 "LIMIT BREAK" 상점이 되고 돌파석으로 산다
 	-- (정해진 정예를 깬 그 자리에서 열린다. 띠 바탕은 그대로, 윗변 선·카드 테두리만 금색. 직업마다 다른 색은 쓰지 않는다)
-	-- 윗변 금색 연출 묶음(Line·Flow1·Flow2) / [출발] 묶음(옛 [뒤로]는 꺼 둠) / 띠 위 초상 버튼 묶음(P1~P3) / LIMIT BREAK 이름표
+	-- 윗변 금색 연출 묶음(Line·Flow1·Flow2) / [출발] 묶음(옛 [뒤로]는 꺼 둠) / 옛 초상 버튼 묶음(P1~P3, 쓰지 않고 꺼 둠) / LIMIT BREAK 이름표 / 고른 캐릭터 칩(Face·Name)
 	property Entity bookFx = "abd25ef7-8ad3-45f4-99dc-253adfc627f6"
 	property Entity bookNav = "c6b53b76-52b1-4ec4-939e-23d2c757f6b6"
 	property ButtonComponent btnBookBack = "d9240e94-9c24-4bc0-adf8-f79053f3c819"
 	property ButtonComponent btnBookLeave = "0a6ebe0b-c146-480d-b295-0a3856e616b4"
 	property Entity bookWho = "872f3cfe-4929-43eb-b5b3-96c8bc3a9ab2"
 	property Entity bookTag = "869757dc-2716-4c6e-9976-453451ecf042"
+	property Entity bookPicked = "cbd43a58-62f2-419d-a11e-58e9e5037028"
+	property boolean ShowBookPicked = false
+	property string KindLineColor = "#8FD3FF"
+	property string BookLeaveText = "다음"
+	-- 캐릭터 카드 고르기: 고르지 않은 카드가 위로 사라지는 초, 서버 답을 기다리는 최대 초(지나면 캐릭터 카드를 다시 그린다), 돌파 개수 글자를 띠 안에 넣으려고 값 글자 칸을 왼쪽으로 옮기는 px
+	property number PickOutDur = 0.16
+	property number PickWaitSec = 1.5
+	property number PickCountShift = 44
 	-- 돌파석·메소 아이콘(리롤 값·카드 값 자리에서 서로 바꿔 끼운다. 메소 판은 메소·돌파석을 늘 함께 보인다)
 	property string BookStoneIcon = "ef5f462993df4bb4869dfcc36cbaab5e"
 	property string MesoIcon = "87fe31a09da8405c9d494c126bf29e28"
@@ -54,16 +64,22 @@ script RunShopUILogic extends Logic
 	property number BookRiseSec = 0.2
 	property number BookFlowSec = 2.6
 	property number BookFlowSpan = 2340
-	property integer PipCount = 10
-	property number LuckFillWidth = 198
+	property number LuckFillWidth = 230
 	property number LuckAnimSec = 0.15
-	-- 황금 진열 연출: 카드 등장 간격, 입력 차단 총 초, 띠 위 금빛 페이드 초, 새로 채워진 이자 점 페이드 초
+	-- 황금 진열 연출: 카드 등장 간격, 입력 차단 총 초, 띠 위 금빛 페이드 초
 	property number GoldStagger = 0.08
 	property number GoldFxSec = 1.4
 	-- 단순함 점검 F2: 무료 리롤 때 리롤 가격 칸이 초록 0으로 보이는 시간
 	property number FreeRerollFlashSec = 0.5
 	property number GoldFlashSec = 0.25
-	property number PipFadeSec = 0.2
+
+	-- 띠 배치 정돈(2026-12-28, 빌드 .builder-work/shop_layout/build.cjs): 확률 칸 간격(확률 묶음은 잠금 버튼 왼쪽에 붙어 오른쪽부터 채운다),
+	-- 카드 직업 이름표(왼쪽 위 고정) 기본 폭·가장 넓은 폭(종류 판 앞에서 멈춤), 이름표와 별 사이 틈, 별 3개 묶음 폭
+	property number OddsPitch = 96
+	property number JobChipW = 112
+	property number JobChipMaxW = 252
+	property number JobStarGap = 6
+	property number StarsW = 76
 
 	property number LongPress = 0.45
 	property number XpFillWidth = 176
@@ -91,8 +107,10 @@ script RunShopUILogic extends Logic
 	property string GradColors = "0.660,0.660,0.660;0.399,0.545,0.721;0.544,0.431,0.695;0.830,0.685,0.290;0.569,0.818,0.302;1.000,0.930,0.620"
 	-- 2026-12-12 사용자 확정(A안): 아래 이름 띠 색 = 카드 종류 (스킬·돌파 보라 / 아이템 주황 / 능력치 초록). 테두리·바탕은 그대로 등급 색. 그 밖의 종류는 BandColors(등급)
 	property string KindBandColors = "skill=0.380,0.250,0.600;break=0.380,0.250,0.600;item=0.640,0.370,0.120;stat=0.180,0.480,0.270;gear=0.150,0.470,0.470"
+	-- 아래 띠 밝기: 테두리(등급) 색 × 이 값
+	property number BandFromFrame = 0.55
 	property string BandColors = "0.186,0.186,0.186;0.120,0.151,0.187;0.151,0.127,0.183;0.210,0.180,0.097;0.156,0.208,0.100;0.360,0.260,0.040"
-	-- 소리는 _UISoundLogic:Play(키)로 낸다(2026-12-06, UI-Kit-Guide "UI 소리 기준"): 구매 buy / 돌파 고름 success / 리롤 reroll /
+	-- 소리는 _UISoundLogic:Play(키)로 낸다(2026-12-06, UI-Kit-Guide "UI 소리 기준"): 구매 buy(금테 gold_buy, 장비 카드는 칸 도착 때 equip 등 하나) / 돌파 고름 success / 리롤 reroll /
 	-- 레벨업 shop_levelup / 잠금 lock·unlock / 메소 부족 fail. RUID 는 UISoundLogic 표 한 곳에서만 바꾼다.
 	-- 리롤·카드 교체 연출(02 기획 §6-7): 기존 카드 위로 SwapOutDist px·SwapOutDur 초 퇴장 → 새 값 → 아래 SwapInDist px 에서 SwapInDur 초 등장(칸마다 SwapStagger 초 간격)
 	property number SwapOutDist = 12
@@ -123,6 +141,8 @@ script RunShopUILogic extends Logic
 	property number DeckStep = 331
 	property number BuyAnimDur = 0.24
 	property number BuyRise = 60
+	-- 구매 소리는 카드 한 장에 하나(2026-12-28): 구매 직후 이 초 동안은 곁따라 나던 소리(이자 오름 meso_get·돌파 2개 gold_jackpot·레전더리 장비 카드 등장 gold_star5)를 내지 않는다
+	property number BuyQuietSec = 0.6
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -158,8 +178,7 @@ script RunShopUILogic extends Logic
 		self._T.goldFxUntil = -100
 		self._T.goldFxAt = -100
 		self._T.flashAt = -100
-		self._T.lastPips = nil
-		self._T.pipFade = {}
+		self._T.lastInterest = nil
 		self._T.luckW = nil
 		self._T.luckTarget = 1
 		self._T.infoPress = nil
@@ -176,14 +195,18 @@ script RunShopUILogic extends Logic
 		self._T.band = self:Colors(self.BandColors)
 		if isvalid(self.root) then self.root:SetEnable(false) end
 		self:Bind(self.btnLevel, function() local m = self:Mgr() if m ~= nil then m:RequestShopLevelUp() end end)
-		-- 돌파 상점: [출발] = 띠를 원래대로 돌리고 상점 정비 → 다음 스테이지, 초상 버튼 = 그 구성원의 진열로 (서버가 상태 확인)
+		-- 돌파 상점: [출발] = 띠를 원래대로 돌리고 상점 정비 → 다음 스테이지. 캐릭터는 카드 자리의 캐릭터 카드로 고른다(OnCardClick → BookPickChar)
 		self._T.book = false
+		self._T.pick = false
+		self._T.pickSent = nil
+		self._T.costPos = {}
 		self._T.bookLook = false
 		self._T.bookTr = nil
 		if isvalid(self.bookFx) then self.bookFx:SetEnable(false) end
 		if isvalid(self.bookNav) then self.bookNav:SetEnable(false) end
 		if isvalid(self.bookWho) then self.bookWho:SetEnable(false) end
 		if isvalid(self.bookTag) then self.bookTag:SetEnable(false) end
+		if isvalid(self.bookPicked) then self.bookPicked:SetEnable(false) end
 		if isvalid(self.btnBookBack) then self.btnBookBack.Entity:SetEnable(false) end
 		if isvalid(self.root) then self._T.rootBase = self.root.UITransformComponent.anchoredPosition end
 		self:Bind(self.btnBookLeave, function()
@@ -193,19 +216,6 @@ script RunShopUILogic extends Logic
 			log("[VRF] book strip depart click who=" .. tostring(m.BookWho) .. " stone=" .. tostring(m.SkillStone))
 			m:RequestBookClose()
 		end)
-		for i = 1, 3 do
-			local idx = i
-			local pe = isvalid(self.bookWho) and self.bookWho:GetChildByName("P" .. tostring(idx)) or nil
-			if isvalid(pe) then
-				self:Bind(pe.ButtonComponent, function()
-					local m = self:Mgr()
-					if m == nil or not self._T.book or self._T.bookTr ~= nil or m.BookWho == idx then return end
-					_TooltipLogic:Hide()
-					log("[VRF] book strip who click " .. tostring(idx) .. " from=" .. tostring(m.BookWho))
-					m:RequestBookWho(idx)
-				end)
-			end
-		end
 		-- 리롤은 클릭음 대신 리롤 소리(섞는 소리)를 낸다
 		if isvalid(self.btnReroll) then
 			self:On(self.btnReroll.Entity, ButtonClickEvent, function()
@@ -637,12 +647,13 @@ script RunShopUILogic extends Logic
 			self._T.lastMeso = nil
 			self._T.lastStone = nil
 			self._T.lastLevel = nil
-			-- 다시 보일 때(판 시작·재접속)는 황금 연출 없이 현재 값만, 점·막대도 바로
+			-- 다시 보일 때(판 시작·재접속)는 황금 연출 없이 현재 값만, 막대도 바로
 			self._T.lastGoldSeq = nil
-			self._T.lastPips = nil
+			self._T.lastInterest = nil
 			self._T.luckW = nil
 			self._T.lastFreeSeq = nil
 			self._T.lastBothFx = nil
+			self._T.pickSent = nil
 		end
 		self:UpdateBook(m, show, delta)
 		if not show then return end
@@ -654,13 +665,20 @@ script RunShopUILogic extends Logic
 			self:StartGoldFx(m)
 		end
 		local goldFx = self:GoldFxOn()
-		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable) .. ":" .. tostring(m.ShopFreeLeft) .. ":" .. tostring(m.ShopSaleLeft) .. ":" .. tostring(m.SkillStone) .. ":" .. tostring(m.BookCost) .. ":" .. m.BookJob .. ":" .. tostring(m.BookRerollCost) .. ":" .. tostring(m.BookWho) .. ":" .. m.FloorGear
+		local sig = tostring(m.RunShopSeq) .. ":" .. tostring(m.Meso) .. ":" .. m.ShopLockMask .. ":" .. tostring(self._T.lockMode) .. ":" .. m.ShopBreakSkill .. ":" .. tostring(m.ShopLevel) .. ":" .. m.ShopGoldMask .. ":" .. tostring(m.ShopLuckPct) .. ":" .. tostring(m.ShopInterestCap) .. ":" .. tostring(goldFx) .. ":" .. tostring(m.ShopGreedPct) .. ":" .. tostring(m.ShopLevelUpCost) .. ":" .. tostring(m.ShopLevelUpBaseCost) .. ":" .. tostring(m.Rerolls) .. ":" .. tostring(m.ShopBreakRerollable) .. ":" .. tostring(m.ShopFreeLeft) .. ":" .. tostring(m.ShopSaleLeft) .. ":" .. tostring(m.SkillStone) .. ":" .. tostring(m.BookCost) .. ":" .. m.BookJob .. ":" .. tostring(m.BookRerollCost) .. ":" .. tostring(m.BookWho) .. ":" .. m.FloorGear .. ":" .. m.BookInfo
+		-- 캐릭터 카드를 골라 서버에 보냈는데 PickWaitSec 안에 받아들여지지 않았으면(거절) 캐릭터 카드를 다시 그린다
+		if self._T.pickSent ~= nil and m.BookWho == 0 and _UtilLogic.ElapsedSeconds - (self._T.pickSentAt or 0) > self.PickWaitSec then
+			log("[VRF] book pick no answer slot=" .. tostring(self._T.pickSent) .. " -> redraw")
+			self._T.pickSent = nil
+			self._T.sig = ""
+		end
 		-- 죽은 효과 정리 B6: 깨달음(두 장 모두 얻기) 신호 → 대박 소리
 		if self._T.lastBothFx == nil then
 			self._T.lastBothFx = m.BreakBothFx
 		elseif m.BreakBothFx ~= self._T.lastBothFx then
 			self._T.lastBothFx = m.BreakBothFx
-			_UISoundLogic:Play("gold_jackpot")
+			-- 돌파 카드를 고른 직후면 구매 소리(success) 하나만 (배너는 그대로)
+			if not self:BuyQuiet() then _UISoundLogic:Play("gold_jackpot") end
 			-- 단순함 점검 F3: 깨달음(돌파 2개) 배너. 아이콘은 서버가 "순번|아이콘" 한 값으로 보낸 두 번째 돌파 카드 그림
 			local icon = string.match(m.BreakBothFx, "^[^|]*|(.*)$") or ""
 			if icon == "" then icon = m.GreedIconRUID end
@@ -714,7 +732,8 @@ script RunShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void BookApplyLook(boolean on)
-		-- 띠 모습 바꾸기(전환 연출 한가운데 = 띠가 안 보이는 순간): 금색 윗변 선·빛 막대를 켜고/끄고, 켤 때는 LIMIT BREAK 이름표 → 초상 버튼 → [출발] 순으로 아래에서 올라온다.
+		-- 띠 모습 바꾸기(전환 연출 한가운데 = 띠가 안 보이는 순간): 금색 윗변 선·빛 막대를 켜고/끄고, 켤 때는 LIMIT BREAK 이름표 → [출발] 순으로 아래에서 올라온다.
+		-- 고른 캐릭터 칩은 캐릭터를 고른 뒤 UpdateBookPicked 가 올린다.
 		-- 띠 바탕 색은 건드리지 않는다. 카드·지갑·리롤 값은 바로 다음 Refresh 가 다시 그린다.
 		self._T.bookLook = on
 		self._T.sig = ""
@@ -729,34 +748,42 @@ script RunShopUILogic extends Logic
 			self.bookTag:SetEnable(true)
 			_MainPanelLogic:UiRiseIn(self.bookTag, 0.08, 16, 0.22)
 		end
-		if isvalid(self.bookWho) then
-			self.bookWho:SetEnable(true)
-			_MainPanelLogic:UiRiseIn(self.bookWho, 0.12, 24, 0.25)
-		end
 		if isvalid(self.bookNav) then
+			-- 버튼 글자는 실행 때도 맞춘다(화면 파일 글자가 Maker 에 늦게 반영되는 경우 대비). 2026-12-28 [출발] → [다음]
+			local leave = self.bookNav:GetChildByName("Leave")
+			local labels = isvalid(leave) and leave:GetChildByName("Labels") or nil
+			if isvalid(labels) then
+				for _, n in ipairs({ "Front", "Glow" }) do
+					local t = labels:GetChildByName(n)
+					if isvalid(t) and t.TextGUIRendererComponent.Text ~= self.BookLeaveText then t.TextGUIRendererComponent.Text = self.BookLeaveText end
+				end
+			end
 			self.bookNav:SetEnable(true)
 			_MainPanelLogic:UiRiseIn(self.bookNav, 0.16, 24, 0.25)
 		end
 	end
 
 	@ExecSpace("ClientOnly")
-	method void UpdateBookWho(Component m)
-		-- 띠 위 초상 버튼: 파티 인원수만큼 보이고, 보고 있는 구성원 = 금테(Sel, 계속 켜 둠), 살 돌파가 없는 구성원 = 비활성(입력 차단·초상 흐리게).
-		-- 구성원·남은 돌파 수는 서버 BookInfo("직업=스킬:얻은:남은,…/…")에서 읽는다. 초상 그림 = 직업 표 IconRUID(전투 화면 파티 칸과 같은 그림).
-		if not isvalid(self.bookWho) then return end
-		local sig = m.BookInfo .. "|" .. tostring(m.BookWho)
-		if self._T.whoSig == sig then return end
-		self._T.whoSig = sig
-		if self._T.jobFaces == nil then
-			self._T.jobFaces = {}
+	method table JobInfo(string job)
+		-- 직업 Id → { name = 직업 이름(4차 이름), icon = 초상 그림 } (직업 표 CharJobTable, 전투 화면 파티 칸과 같은 그림).
+		if self._T.jobInfo == nil then
+			self._T.jobInfo = {}
 			local jt = _DataService:GetTable("CharJobTable")
 			if jt ~= nil then
-				for row = 1, jt:GetRowCount() do self._T.jobFaces[jt:GetCell(row, "JobId")] = jt:GetCell(row, "IconRUID") or "" end
+				for row = 1, jt:GetRowCount() do
+					local id = jt:GetCell(row, "JobId") or ""
+					if id ~= "" then self._T.jobInfo[id] = { name = jt:GetCell(row, "Name4") or id, icon = jt:GetCell(row, "IconRUID") or "" } end
+				end
 			end
 		end
-		local jobs = {}
-		local lefts = {}
-		for part in string.gmatch(m.BookInfo, "[^/]+") do
+		return self._T.jobInfo[job] or { name = job, icon = "" }
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PickInfo(Component m)
+		-- 서버 BookInfo("직업=스킬:얻은:남은,…/…") → 구성원 순서대로 { job, taken = 얻은 돌파 수, left = 남은(살 수 있는) 돌파 수 }.
+		local out = {}
+		for part in string.gmatch(m.BookInfo or "", "[^/]+") do
 			local eq, _ = string.find(part, "=", 1, true)
 			local job = part
 			local list = ""
@@ -764,51 +791,214 @@ script RunShopUILogic extends Logic
 				job = string.sub(part, 1, eq - 1)
 				list = string.sub(part, eq + 1)
 			end
+			local taken = 0
 			local left = 0
-			for entry in string.gmatch(list, "[^,]+") do left = left + (tonumber(string.match(entry, ":(%d+)$")) or 0) end
-			table.insert(jobs, job or "")
-			table.insert(lefts, left)
+			for entry in string.gmatch(list, "[^,]+") do
+				local a, b = string.match(entry, ":(%d+):(%d+)$")
+				taken = taken + (tonumber(a) or 0)
+				left = left + (tonumber(b) or 0)
+			end
+			table.insert(out, { job = job or "", taken = taken, left = left })
 		end
-		local states = {}
-		for i = 1, 3 do
-			local pe = self.bookWho:GetChildByName("P" .. tostring(i))
-			if isvalid(pe) then
-				local on = i <= #jobs
-				self:Show(pe, on)
-				if on then
-					local sel = i == m.BookWho
-					local can = (lefts[i] or 0) > 0
-					local icon = pe:GetChildByName("Icon")
-					if isvalid(icon) then
-						self:SetImg(icon, self._T.jobFaces[jobs[i]] or "")
-						icon.SpriteGUIRendererComponent.Color = Color(1, 1, 1, (can or sel) and 1 or 0.35)
-					end
-					self:Show(pe:GetChildByName("Sel"), sel)
-					local bc = pe.ButtonComponent
-					local en = can or sel
-					if isvalid(bc) and bc.Enable ~= en then bc.Enable = en end
-					table.insert(states, jobs[i] .. (sel and ":selected" or (can and ":normal" or ":disabled")) .. ":" .. tostring(lefts[i] or 0))
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateBookPicked(Component m)
+		-- 고른 캐릭터 칩(초상 + 직업 이름): 캐릭터를 고른 뒤(BookWho > 0)에만 보인다. 나타날 때 아래에서 올라오고, 고르기 전으로 돌아가면 위로 사라진다. 누를 수 없다.
+		if not isvalid(self.bookPicked) then return end
+		-- 2026-12-28 사용자 확정: 고른 캐릭터 칩은 보여 주지 않는다(카드가 그 캐릭터 것이라 충분). 켜려면 ShowBookPicked = true
+		if not self.ShowBookPicked then
+			if self.bookPicked.Enable then self.bookPicked:SetEnable(false) end
+			return
+		end
+		local sig = tostring(m.BookWho) .. "|" .. m.BookJob
+		if self._T.whoSig == sig then return end
+		self._T.whoSig = sig
+		if m.BookWho <= 0 or m.BookJob == "" then
+			if self.bookPicked.Enable then _MainPanelLogic:UiRiseOut(self.bookPicked, 0, 16, self.BookDipSec, true, nil) end
+			return
+		end
+		local info = self:JobInfo(m.BookJob)
+		self:SetImg(self.bookPicked:GetChildByName("Face"), info.icon)
+		self:SetLabel(self.bookPicked:GetChildByName("Name"), info.name)
+		self.bookPicked:SetEnable(true)
+		_MainPanelLogic:UiRiseIn(self.bookPicked, 0.1, 24, 0.25)
+		log("[VRF] book strip picked ui who=" .. tostring(m.BookWho) .. " job=" .. m.BookJob .. " name=" .. info.name)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPick(Component m)
+		-- 캐릭터 고르기 단계: 카드 자리 1~3칸에 편성 캐릭터 카드를 가운데 정렬로 그린다(4·5칸은 숨김). 처음 나올 때 아래에서 차례로 올라온다.
+		-- 고르기를 서버에 보낸 뒤(pickSent)에는 다시 그리지 않는다(카드가 사라지는 연출 중).
+		if self._T.pickSent ~= nil then return end
+		local list = self:PickInfo(m)
+		local n = math.min(3, #list)
+		local drawn = 0
+		local keys = {}
+		for i = 1, 5 do
+			local card = self:Card(i)
+			local bp = self._T.basePos[i]
+			if bp ~= nil then
+				local x = bp.x
+				if i <= n then x = self.DeckCenterX + (i - (n + 1) / 2) * self.DeckStep end
+				self._T.targetPos[i] = Vector2(x, bp.y)
+			end
+			if isvalid(card) and self._T.buyAnim[i] == nil and not self._T.swap[i] then
+				local info = nil
+				if i <= n then info = list[i] end
+				local key = ""
+				if info ~= nil then key = "@pick:" .. info.job .. ":" .. tostring(info.taken) .. ":" .. tostring(info.left) end
+				self:PlaceCard(i)
+				self:DrawPickCard(i, info)
+				if info ~= nil then
+					drawn = drawn + 1
+					local old = self._T.cardStr[i]
+					if old == nil or string.sub(old, 1, 6) ~= "@pick:" then _MainPanelLogic:UiRiseIn(card, (i - 1) * self:Stagger(), self.SwapInDist, self.SwapInDur) end
 				end
+				self._T.cardStr[i] = key
+				table.insert(keys, key)
 			end
 		end
-		log("[VRF] book strip who ui sel=" .. tostring(m.BookWho) .. " " .. table.concat(states, " "))
+		local logKey = table.concat(keys, " ")
+		if self._T.pickLog ~= logKey then
+			self._T.pickLog = logKey
+			log("[VRF] book pick cards drawn n=" .. tostring(drawn) .. " " .. logKey)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPickCard(integer i, any info)
+		-- 캐릭터 카드 한 장(돌파 상점 카드와 같은 금테·어두운 바탕): 큰 그림 = 능력치 카드와 같은 캐릭터 그림, 아래 띠 = 직업 이름 + 돌파 개수 "얻은 / 전체". 값·설명 글자는 없다.
+		-- 살 돌파가 남지 않은 캐릭터는 어둡게 하고 누를 수 없다. info 가 nil 이면 그 칸을 숨긴다.
+		local card = self:Card(i)
+		if not isvalid(card) then return end
+		local function child(n) return card:GetChildByName(n) end
+		self._T.cardData[i] = nil
+		self._T.newCard[i] = false
+		self._T.glowCard[i] = false
+		self._T.goldCard[i] = false
+		self._T.badgeStat[i] = nil
+		local has = info ~= nil
+		for _, n in ipairs({ "Gold", "Grad", "Art", "Band", "Line", "Name", "Cost" }) do self:Show(child(n), has) end
+		for _, n in ipairs({ "Shade", "Badge", "Tags", "CIc", "Stars", "Job", "New", "LockCover", "LockIc", "Rim" }) do self:Show(child(n), false) end
+		if not has then
+			card.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
+			card.ButtonComponent.Enable = false
+			return
+		end
+		local can = info.left > 0
+		local dim = can and 1 or 0.4
+		local fc = self._T.frame[6] or Color(1, 0.84, 0.3, 1)
+		local bg = self.BookCardBg
+		local band = self._T.band[6] or Color(0.36, 0.26, 0.04, 1)
+		card.SpriteGUIRendererComponent.Color = Color(fc.r * (can and 1 or 0.5), fc.g * (can and 1 or 0.5), fc.b * (can and 1 or 0.5), 1)
+		self._T.newCol[i] = card.SpriteGUIRendererComponent.Color
+		self:Tint(child("Grad"), Color(bg.r * dim, bg.g * dim, bg.b * dim, 1))
+		self:Tint(child("Band"), Color(band.r * (can and 1 or 0.6), band.g * (can and 1 or 0.6), band.b * (can and 1 or 0.6), 1))
+		card.ButtonComponent.Enable = can
+		-- 큰 그림: 능력치 카드와 같은 캐릭터 그림(아틀라스 칸 = 직업 Id). 칸이 없으면 초상 아이콘 확대
+		local jobInfo = self:JobInfo(info.job)
+		local art = child("Art")
+		local atlas = art:GetChildByName("Atlas")
+		local big = art:GetChildByName("Big")
+		local idx = self._T.atlas[info.job]
+		self:Show(atlas, idx ~= nil)
+		self:Show(big, idx == nil)
+		if idx ~= nil then
+			local per = self.AtlasCols * self.AtlasSheetRows
+			local sheet = self._T.sheets[idx // per + 1] or ""
+			if sheet ~= "" and atlas.SpriteGUIRendererComponent.ImageRUID.DataId ~= sheet then atlas.SpriteGUIRendererComponent.ImageRUID = DataRef(sheet) end
+			local loc = idx % per
+			atlas.UITransformComponent.anchoredPosition = Vector2(-(loc % self.AtlasCols) * self.CellW, (loc // self.AtlasCols) * self.CellH)
+			atlas.SpriteGUIRendererComponent.Color = Color(dim, dim, dim, 1)
+		else
+			self:SetImg(big, jobInfo.icon)
+			big.SpriteGUIRendererComponent.Color = Color(dim, dim, dim, 1)
+		end
+		local nameE = child("Name")
+		self:SetLabel(nameE, jobInfo.name)
+		if isvalid(nameE) and self._T.nameCol ~= nil then nameE.TextGUIRendererComponent.FontColor = self._T.nameCol end
+		-- 돌파 개수: 값 글자 칸을 왼쪽으로 옮겨 띠 안에 "얻은 / 전체" 를 넣는다(DrawCard 가 제자리로 되돌린다)
+		local costE = child("Cost")
+		self:CostShift(i, true)
+		self:SetLabel(costE, tostring(info.taken) .. "/" .. tostring(info.taken + info.left))
+		self:TalentCostColor(costE, false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CostShift(integer i, boolean on)
+		-- 카드 값 글자 칸 위치: 캐릭터 카드(on)면 왼쪽으로 PickCountShift px, 아니면 처음 자리.
+		local card = self:Card(i)
+		local e = isvalid(card) and card:GetChildByName("Cost") or nil
+		if not isvalid(e) then return end
+		local rt = e.UITransformComponent
+		if self._T.costPos[i] == nil then self._T.costPos[i] = Vector2(rt.anchoredPosition.x, rt.anchoredPosition.y) end
+		local base = self._T.costPos[i]
+		local x = base.x
+		if on then x = base.x - self.PickCountShift end
+		if rt.anchoredPosition.x ~= x then rt.anchoredPosition = Vector2(x, base.y) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean BookPickChar(integer i)
+		-- 돌파 상점 캐릭터 카드 i번(= 편성 i번 구성원)을 고른다: 소리 하나(success), 고른 카드는 구매 때처럼 위로 떠오르며 사라지고 나머지는 위로 짧게 사라진다.
+		-- 서버(RequestBookPick)가 받아들이면 그 구성원의 돌파 카드가 아래에서 올라오고 띠 위에 고른 캐릭터 칩이 뜬다. 골랐으면 true.
+		-- (테스트 스크립트에서 바로 불러도 된다. 띠 전환 연출이 끝난 뒤·고르기 단계일 때만 받는다)
+		local m = self:Mgr()
+		if m == nil or not self._T.pick or self._T.pickSent ~= nil or self._T.bookTr ~= nil then
+			log("[VRF] book pick click ignored slot=" .. tostring(i) .. " pick=" .. tostring(self._T.pick) .. " sent=" .. tostring(self._T.pickSent))
+			return false
+		end
+		local info = self:PickInfo(m)[i]
+		local card = self:Card(i)
+		if info == nil or i > 3 or not isvalid(card) or info.left <= 0 then
+			log("[VRF] book pick click blocked slot=" .. tostring(i) .. " left=" .. tostring(info ~= nil and info.left or -1))
+			return false
+		end
+		_TooltipLogic:Hide()
+		_UISoundLogic:Play("success")
+		self._T.pickSent = i
+		self._T.pickSentAt = _UtilLogic.ElapsedSeconds
+		for k = 1, 5 do
+			local c = self:Card(k)
+			if isvalid(c) then
+				c.ButtonComponent.Enable = false
+				self:Show(c:GetChildByName("Rim"), false)
+				local shown = self._T.cardStr[k] ~= nil and self._T.cardStr[k] ~= ""
+				if k == i then
+					local pos = _MainPanelLogic:UiTakeBase(c)
+					self._T.buyAnim[k] = { t = 0, base = Vector2(pos.x, pos.y) }
+				elseif shown and self._T.buyAnim[k] == nil and not self._T.swap[k] then
+					self._T.swap[k] = true
+					local idx = k
+					_MainPanelLogic:UiRiseOut(c, 0, self.SwapOutDist, self.PickOutDur, false, function() self:SwapIn(idx) end)
+				end
+			end
+			self._T.cardStr[k] = ""
+		end
+		log("[VRF] book pick click slot=" .. tostring(i) .. " job=" .. info.job .. " taken=" .. tostring(info.taken) .. " left=" .. tostring(info.left))
+		m:RequestBookPick(i)
+		return true
 	end
 
 	@ExecSpace("ClientOnly")
 	method void UpdateBook(Component m, boolean show, number delta)
 		-- 돌파 상점 상태(서버 ShopBreakSkill == "@book")에 맞춰 띠를 바꾼다. 색은 금색 하나(직업 색 없음), 띠 바탕은 원래 차콜 그대로.
-		-- 전환: 띠 전체가 아래로 BookDipDist px 내려가며 사라졌다가(위치 + 알파), 바뀐 모습(금색 윗변 선·흐르는 빛 막대·LIMIT BREAK 이름표·초상 버튼·[출발]·금테 돌파 카드)으로 다시 올라온다.
+		-- 전환: 띠 전체가 아래로 BookDipDist px 내려가며 사라졌다가(위치 + 알파), 바뀐 모습(금색 윗변 선·흐르는 빛 막대·LIMIT BREAK 이름표·[출발]·금테 캐릭터 카드)으로 다시 올라온다.
 		-- 닫을 때도 같은 방식으로 원래 상점으로 돌아간다(떠 있던 버튼·이름표는 위로 사라짐). 크기 변화·번짐은 쓰지 않는다. 전환 중에는 띠 입력을 막는다.
-		local on = show and m ~= nil and m.ShopBreakSkill == "@book" and m.BookJob ~= ""
+		local on = show and m ~= nil and m.ShopBreakSkill == "@book"
 		local rootCg = nil
 		if isvalid(self.root) then rootCg = self.root.CanvasGroupComponent end
 		if not show then
 			-- 띠가 안 보이면 연출 없이 바로 원래대로
 			if self._T.book or self._T.bookLook or self._T.bookTr ~= nil then
 				self._T.book = false
+				self._T.pick = false
+				self._T.pickSent = nil
 				self._T.bookTr = nil
 				self:BookApplyLook(false)
-				for _, e in ipairs({ self.bookNav, self.bookWho, self.bookTag }) do
+				for _, e in ipairs({ self.bookNav, self.bookPicked, self.bookTag }) do
 					if isvalid(e) then e:SetEnable(false) end
 				end
 				self:BookRootPose(0, 1)
@@ -825,7 +1015,7 @@ script RunShopUILogic extends Logic
 			if on then
 				log("[VRF] book strip ui open who=" .. tostring(m.BookWho) .. " job=" .. m.BookJob .. " stone=" .. tostring(m.SkillStone) .. " cost=" .. tostring(m.BookCost) .. " reroll=" .. tostring(m.BookRerollCost) .. " shown=" .. m.BookShop)
 			else
-				for _, e in ipairs({ self.bookNav, self.bookWho, self.bookTag }) do
+				for _, e in ipairs({ self.bookNav, self.bookPicked, self.bookTag }) do
 					if isvalid(e) and e.Enable then _MainPanelLogic:UiRiseOut(e, 0, 16, self.BookDipSec, true, nil) end
 				end
 				log("[VRF] book strip ui close")
@@ -856,7 +1046,7 @@ script RunShopUILogic extends Logic
 			end
 		end
 		if not self._T.bookLook or not isvalid(self.bookFx) then return end
-		self:UpdateBookWho(m)
+		self:UpdateBookPicked(m)
 		-- 윗변 금색 빛 막대 두 줄: 반 바퀴 차이로 좌→우 등속 이동, 양 끝에서 알파 0 (가운데에서 가장 밝다)
 		local t = _UtilLogic.ElapsedSeconds / math.max(0.1, self.BookFlowSec)
 		for n = 1, 2 do
@@ -874,11 +1064,12 @@ script RunShopUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void UpdateBuyAnim(Component m, number delta)
 		-- 산 카드: 크기는 그대로, 위로 BuyRise px 올라가며 빠르게 사라진다. 끝나면 제자리로 되돌리고 그 칸을 새 값으로 다시 그린다.
+		-- 장비 카드도 다른 카드와 똑같이 사라진다(빛 구슬만 장비 칸으로 간다). 돌파 상점에서 고른 캐릭터 카드도 이 연출을 쓴다.
 		for i = 1, 5 do
 			local a = self._T.buyAnim[i]
 			if a ~= nil then
 				a.t = a.t + delta
-				local p = math.max(0, math.min(1, a.t / self.BuyAnimDur))
+				local p = math.max(0, math.min(1, a.t / math.max(0.05, self.BuyAnimDur)))
 				local card = self:Card(i)
 				if isvalid(card) then
 					local rt = card.UITransformComponent
@@ -1066,6 +1257,13 @@ script RunShopUILogic extends Logic
 		local breakShop = m.ShopBreakSkill ~= ""
 		-- 마법의 서 돌파 상점(돌파석으로 사는 상태). breakShop 이기도 해서 레벨업·잠금 차단은 그대로 탄다
 		local book = self._T.book == true and m.ShopBreakSkill == "@book"
+		-- 캐릭터 고르기 단계(돌파 상점이 열렸고 아직 아무도 고르지 않음): 카드 자리에 캐릭터 카드, 리롤 비활성, [출발]은 가능
+		local pick = book and m.BookWho == 0
+		if self._T.pick ~= pick then
+			self._T.pick = pick
+			if not pick then self._T.pickSent = nil end
+			log("[VRF] book pick phase=" .. tostring(pick) .. " who=" .. tostring(m.BookWho))
+		end
 		local lv = m.ShopLevel
 		local lvUp = self._T.lastLevel ~= nil and lv > self._T.lastLevel
 		local fromLv = self._T.lastLevel or lv
@@ -1090,7 +1288,8 @@ script RunShopUILogic extends Logic
 			self._T.walletIcon = wi
 			if isvalid(self.btnReroll) then self:SetImg(self.btnReroll.Entity:GetChildByName("CIc"), wi) end
 		end
-		self:Show(self.luckBar, not book)
+		-- 행운 막대(황금 진열 다음 리롤 확률): 황금 진열이 꺼져 있으면(서버가 ShopLuckPct 를 0 으로 둠) 막대째 숨긴다
+		self:Show(self.luckBar, not book and m.ShopLuckPct > 0)
 		if isvalid(self.btnLevel) then self:Show(self.btnLevel.Entity, not book) end
 		if isvalid(self.odds) then self:Show(self.odds.Parent, not book) end
 		if self._T.bookViewLog ~= book then
@@ -1122,7 +1321,7 @@ script RunShopUILogic extends Logic
 		local costText = tostring(m.ShopRerollCost)
 		-- 2026-12-16 4차 수정: 덤 무료 리롤이 남아 있으면 가격 대신 남은 무료 횟수 "×n"(초록, 동전 숨김) — 돌파 상점의 "×n"과 같은 표기
 		-- 마법의 서 돌파 상점: 다시 뽑기 값 = 돌파석 BookRerollCost (아이콘 + 숫자, 오르지 않음)
-		local bookReroll = book and m.ShopBreakRerollable and m.SkillStone >= m.BookRerollCost
+		local bookReroll = book and not pick and m.ShopBreakRerollable and m.SkillStone >= m.BookRerollCost
 		if book then
 			breakReroll = false
 			costText = tostring(m.BookRerollCost)
@@ -1158,6 +1357,10 @@ script RunShopUILogic extends Logic
 			local le = self.btnLock.Entity
 			self:SetImg(le:GetChildByName("Icon"), self._T.lockMode and self.LockClosedRUID or self.LockOpenRUID)
 			self:Show(le:GetChildByName("Glow"), self._T.lockMode)
+		end
+		if pick then
+			self:DrawPick(m)
+			return
 		end
 		-- 돌파 상점: 채워진 카드를 가운데 정렬 (평소엔 원래 자리)
 		local filled = 0
@@ -1268,6 +1471,14 @@ script RunShopUILogic extends Logic
 			end
 		end
 		for k = 1, slot do self:Show(self.odds:GetChildByName("O" .. tostring(k)), true) end
+		-- 오른쪽 정렬: 화면 파일의 자리는 6칸이 다 보일 때 기준(마지막 칸이 잠금 버튼 바로 왼쪽). 보이는 칸이 적으면 묶음을 그만큼 오른쪽으로 민다
+		local ort = self.odds.UITransformComponent
+		if self._T.oddsBase == nil then self._T.oddsBase = Vector2(ort.anchoredPosition.x, ort.anchoredPosition.y) end
+		local ox = self._T.oddsBase.x + (6 - math.max(1, slot)) * self.OddsPitch
+		if ort.anchoredPosition.x ~= ox then
+			ort.anchoredPosition = Vector2(ox, self._T.oddsBase.y)
+			log("[VRF] shop odds align slots=" .. tostring(slot) .. " x=" .. tostring(ox))
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1296,7 +1507,7 @@ script RunShopUILogic extends Logic
 		local function child(n) return card:GetChildByName(n) end
 		for _, n in ipairs({ "Gold", "Grad", "Art", "Shade", "Badge", "Tags", "Band", "Line", "Name", "CIc", "Cost" }) do self:Show(child(n), has) end
 		self:Show(child("Stars"), has and c.kind == "skill")
-		-- 직업 칩(2026-12-05 사용자 요청): 스킬·능력치 카드 위 가운데, 어두운 알약 + 직업 색 글자 (설명 글자와 다른 모양)
+		-- 직업 칩(2026-12-05 사용자 요청, 2026-12-28 자리 고정): 스킬·능력치 카드 왼쪽 위, 어두운 알약 + 직업 색 글자 (설명 글자와 다른 모양)
 		local jobChip = child("Job")
 		local showJob = has and (c.jobName or "") ~= ""
 		self:Show(jobChip, showJob)
@@ -1318,6 +1529,8 @@ script RunShopUILogic extends Logic
 			card.ButtonComponent.Enable = false
 			return
 		end
+		-- 캐릭터 카드가 옮겨 둔 값 글자 칸을 제자리로
+		self:CostShift(i, false)
 		local tier = math.max(1, math.min(6, c.tier))
 		-- 황금 진열 칸 = 6번(럭키) 금색 테두리·바탕·띠
 		local gold = c.kind ~= "break" and string.sub(m.ShopGoldMask or "", i, i) == "1"
@@ -1325,12 +1538,21 @@ script RunShopUILogic extends Logic
 		if gold then tier = 6 end
 		-- 돌파 상점 카드: 돌파석으로 사고(값 = BookCost), 금테 + 어두운 바탕으로 통일(직업 색 없음)
 		local book = self._T.book == true and m.ShopBreakSkill == "@book" and c.kind == "break"
-		-- 직업 칩 자리에 어느 스킬의 돌파인지(스킬 이름)를 쓰므로 글자 수에 맞춰 칩 폭을 늘린다(평소 112)
+		-- 직업 칩 자리에 어느 스킬의 돌파인지(스킬 이름)를 쓰므로 글자 수에 맞춰 칩 폭을 늘린다(평소 JobChipW).
+		-- 칩은 카드 왼쪽 위에 고정(피벗 왼쪽)이라 폭이 늘어도 왼쪽 끝은 그대로고, 종류 판(Badge) 앞에서 멈춘다(JobChipMaxW)
+		local jw = self.JobChipW
 		if isvalid(jobChip) then
-			local jw = 112
-			if book and showJob then jw = math.max(112, math.min(290, (utf8.len(c.jobName) or #c.jobName) * 17 + 28)) end
+			if book and showJob then jw = math.max(self.JobChipW, math.min(self.JobChipMaxW, (utf8.len(c.jobName) or #c.jobName) * 17 + 28)) end
 			local jr = jobChip.UITransformComponent
 			if jr.RectSize.x ~= jw then jr.RectSize = Vector2(jw, jr.RectSize.y) end
+			-- 별: 이름표 바로 오른쪽. 이름표가 없는 카드면 이름표 자리(왼쪽 위)에
+			local starsE = child("Stars")
+			if isvalid(starsE) then
+				local sr = starsE.UITransformComponent
+				local sx = jr.anchoredPosition.x + self.StarsW / 2
+				if showJob then sx = sx + jw + self.JobStarGap end
+				if sr.anchoredPosition.x ~= sx then sr.anchoredPosition = Vector2(sx, sr.anchoredPosition.y) end
+			end
 		end
 		local can = c.kind == "break" or m.Meso >= self:TalentCardCost(m, c)
 		if book then can = m.SkillStone >= m.BookCost end
@@ -1338,12 +1560,16 @@ script RunShopUILogic extends Logic
 		local function mul(col, k) return Color(col.r * k, col.g * k, col.b * k, 1) end
 		local fc = self._T.frame[tier] or Color(1, 1, 1, 1)
 		local gc = self._T.grad[tier] or fc
-		local bandCol = self:KindBand(c.kind) or self._T.band[tier] or Color(0.2, 0.2, 0.2, 1)
+		-- 아래 이름 띠 = 코스트(등급) 색으로 통일: 테두리 색을 어둡게 한 색 (사용자 확정 2026-12-28, 종류별 띠 색 폐지 — 1코스트가 좋아 보이는 문제)
+		local bandCol = mul(fc, self.BandFromFrame)
 		if book then
 			fc = self._T.frame[6] or Color(1, 0.84, 0.3, 1)
 			gc = self.BookCardBg
 			bandCol = self._T.band[6] or Color(0.36, 0.26, 0.04, 1)
 		end
+		-- 빛 구슬 색에 쓰려고 이 카드의 테두리 색을 기억한다
+		self._T.cardCol = self._T.cardCol or {}
+		self._T.cardCol[i] = fc
 		card.SpriteGUIRendererComponent.Color = mul(fc, can and 1 or 0.6)
 		self:Tint(child("Grad"), mul(gc, dim))
 		self:Tint(child("Band"), bandCol)
@@ -1467,7 +1693,8 @@ script RunShopUILogic extends Logic
 			if self._T.legendSeen == nil then self._T.legendSeen = {} end
 			if self._T.legendSeen[i] ~= raw then
 				self._T.legendSeen[i] = raw
-				_UISoundLogic:Play("gold_star5")
+				-- 구매 직후 진열 정리로 들어온 카드면 소리 없이(구매 소리 하나만)
+				if not self:BuyQuiet() then _UISoundLogic:Play("gold_star5") end
 				log("[VRF] shop gear legend card slot=" .. tostring(i) .. " " .. c.ref)
 			end
 		end
@@ -1519,7 +1746,26 @@ script RunShopUILogic extends Logic
 		elseif c.ref ~= "Greed" then
 			body = "<color=#9BF07A>+" .. self:Num(c.value) .. "%</color>"
 		end
-		_TooltipLogic:ShowText(card:GetChildByName("Badge"), sb.name, body)
+		_TooltipLogic:ShowText(card:GetChildByName("Badge"), sb.name, self:KindLine(c) .. body)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string KindLine(table c)
+		-- 툴팁 첫 줄: 이 카드가 어떤 종류인지(스킬·전용 패시브·돌파·소비 아이템·능력치·장비). 사용자 요청 2026-12-28. 뒤에 줄바꿈까지 붙여 돌려준다.
+		local name = ""
+		if c.kind == "skill" then
+			name = string.sub(c.ref, 1, 3) == "PS_" and "전용 패시브" or "스킬"
+		elseif c.kind == "break" then
+			name = "돌파"
+		elseif c.kind == "item" then
+			name = "소비 아이템"
+		elseif c.kind == "stat" then
+			name = "능력치"
+		elseif c.kind == "gear" then
+			name = "장비"
+		end
+		if name == "" then return "" end
+		return "<color=" .. self.KindLineColor .. ">" .. name .. "</color>\n"
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1562,7 +1808,7 @@ script RunShopUILogic extends Logic
 		self._T.hover[i] = on
 		local card = self:Card(i)
 		if not isvalid(card) then return end
-		local can = self._T.cardData[i] ~= nil and card.ButtonComponent.Enable
+		local can = (self._T.cardData[i] ~= nil or (self._T.pick == true and self._T.pickSent == nil)) and card.ButtonComponent.Enable
 		self:Show(card:GetChildByName("Rim"), on and can)
 	end
 
@@ -1575,6 +1821,11 @@ script RunShopUILogic extends Logic
 		end
 		local m = self:Mgr()
 		local card = self:Card(i)
+		-- 돌파 상점 캐릭터 고르기 단계: 카드 = 캐릭터 카드
+		if self._T.pick then
+			if isvalid(card) and card.ButtonComponent.Enable and self._T.buyAnim[i] == nil and not self._T.swap[i] then self:BookPickChar(i) end
+			return
+		end
 		if m == nil or self._T.cardData[i] == nil or not isvalid(card) or not card.ButtonComponent.Enable then return end
 		if self._T.buyAnim[i] ~= nil or self._T.swap[i] then return end
 		local cd = self._T.cardData[i]
@@ -1591,26 +1842,48 @@ script RunShopUILogic extends Logic
 		self._T.buyAnim[i] = { t = 0, base = Vector2(pos.x, pos.y) }
 		self:Show(card:GetChildByName("Rim"), false)
 		card.ButtonComponent.Enable = false
-		if self._T.cardData[i].kind == "break" then
-			_UISoundLogic:Play("success")
+		-- 구매 소리는 카드 한 장에 하나. 장비 카드는 여기서 내지 않고, 빛 구슬이 장비 칸에 닿을 때 FloorGearHUDLogic 이 equip·gear_up·reveal_legend 중 하나를 낸다.
+		-- 장비 카드(2026-12-28 사용자 확정): 다른 카드와 똑같은 빛 구슬·카드 사라짐이고, 구슬의 도착지만 캐릭터가 아니라 그 장비의 부위 칸이다.
+		local sfxKey = "buy"
+		local gearFly = false
+		-- 빛 구슬 색 = 산 카드의 색(등급 테두리 색, 돌파 카드는 금색). 사용자 요청 2026-12-28
+		_CardFlyLogic:SetNextTint((self._T.cardCol or {})[i])
+		if cd.kind == "gear" then
+			gearFly = _FloorGearHUDLogic:FlyFromCard(card, i, cd.ref)
+			if gearFly then sfxKey = "none" end
+		elseif cd.kind == "break" then
+			sfxKey = "success"
 		elseif self._T.goldCard[i] == true then
-			_UISoundLogic:Play("gold_buy")
-		else
-			_UISoundLogic:Play("buy")
+			sfxKey = "gold_buy"
 		end
-		log("[VRF] shop buy sound card=" .. tostring(i))
+		if sfxKey ~= "none" then _UISoundLogic:Play(sfxKey) end
+		self._T.buyAt = _UtilLogic.ElapsedSeconds
+		log("[VRF] shop buy sound card=" .. tostring(i) .. " key=" .. sfxKey .. " kind=" .. cd.kind)
 		if self._T.book then log("[VRF] book strip buy click slot=" .. tostring(i) .. " id=" .. cd.ref .. " cost=" .. tostring(m.BookCost) .. " stone=" .. tostring(m.SkillStone)) end
 		-- 2026-12-12: 산 카드에서 효과 받을 캐릭터에게 하얀 빛 구슬 (직업 없는 아이템 = 파티 전원)
 		local bought = self._T.cardData[i]
-		if bought ~= nil then
+		-- 장비 카드는 같은 빛 구슬이 이미 장비 칸으로 날아갔다(위 FlyFromCard). 칸이 없어 못 날렸을 때만 다른 카드처럼 캐릭터에게 날린다
+		if bought ~= nil and not gearFly then
 			local flyJob = bought.job or ""
 			-- 돌파 카드는 직업 칸이 비어 있어 돌파 → 스킬 → 직업으로 찾는다 (그 캐릭터에게만. 2026-12-12 사용자 요청)
 			if bought.kind == "break" then flyJob = _CardFlyLogic:JobOfBreak(bought.ref) end
 			if flyJob == "" and bought.kind ~= "break" then flyJob = "all" end
-			_CardFlyLogic:FlyFromCard(card, flyJob, bought.kind == "break")
+			if bought.kind == "item" then
+				-- 소비 아이템: 빛 구슬 없이 이펙트가 바로 뜬다(효과도 서버에서 바로 적용). 사용자 확정 2026-12-28
+				_CardFlyLogic:ReceiveNow(flyJob)
+			else
+				_CardFlyLogic:FlyFromCard(card, flyJob, bought.kind == "break")
+			end
 		end
 		_TooltipLogic:Hide()
 		m:RequestShopBuy(i)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean BuyQuiet()
+		-- 방금(BuyQuietSec 안에) 카드를 샀는지 — 구매 소리 하나만 들리게 곁따라 나는 소리를 막는 데 쓴다.
+		local at = self._T.buyAt
+		return at ~= nil and _UtilLogic.ElapsedSeconds - at < self.BuyQuietSec
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1702,7 +1975,7 @@ script RunShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void AnimGold(number delta)
-		-- 매 프레임: 띠 위 금빛(알파만 0→1→0), 새로 채워진 이자 점 페이드 인, 행운 막대 폭(가로로만) 차오름.
+		-- 매 프레임: 띠 위 금빛(알파만 0→1→0), 행운 막대 폭(가로로만) 차오름.
 		local now = _UtilLogic.ElapsedSeconds
 		if isvalid(self.goldFlash) then
 			local u = (now - self._T.flashAt) / math.max(0.01, self.GoldFlashSec)
@@ -1710,17 +1983,6 @@ script RunShopUILogic extends Logic
 			if u >= 0 and u < 1 then a = 1 - math.abs(u * 2 - 1) end
 			local sr = self.goldFlash.SpriteGUIRendererComponent
 			if sr.Color.a ~= a then sr.Color = Color(sr.Color.r, sr.Color.g, sr.Color.b, a) end
-		end
-		if isvalid(self.interestPips) then
-			for k, t0 in pairs(self._T.pipFade) do
-				local p = self.interestPips:GetChildByName("P" .. tostring(k))
-				local u = math.min(1, (now - t0) / math.max(0.01, self.PipFadeSec))
-				if isvalid(p) then
-					local c = p.SpriteGUIRendererComponent.Color
-					p.SpriteGUIRendererComponent.Color = Color(c.r, c.g, c.b, u)
-				end
-				if u >= 1 then self._T.pipFade[k] = nil end
-			end
 		end
 		if isvalid(self.luckFill) then
 			local target = self._T.luckTarget or 1
@@ -1758,41 +2020,18 @@ script RunShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void DrawInterest(Component m)
-		-- 메소 칩: 다음 이자 +n(초록), 이자 점 PipCount개(채움 = 보유 메소 / 단위, 기본 상한까지). 새로 채워진 점만 페이드 인.
-		local per = self:InterestPer(m)
+		-- 메소 판: 다음 이자 +n(초록) 글자만. 이자 구슬은 2026-12-27 화면에서 뺐다(Mp/Pips 는 꺼 둔 채 남김). 이자가 오르면 meso_get 소리.
 		local nextI = self:NextInterest(m)
 		self:SetText(self.interestGain, "+" .. tostring(nextI))
-		if not isvalid(self.interestPips) then return end
-		local filled = math.max(0, math.min(self.PipCount, math.floor(m.Meso / per)))
-		local prev = self._T.lastPips
-		for k = 1, self.PipCount do
-			local p = self.interestPips:GetChildByName("P" .. tostring(k))
-			if isvalid(p) then
-				local on = k <= filled
-				local a = 1
-				if on and prev ~= nil and k > prev then
-					self._T.pipFade[k] = _UtilLogic.ElapsedSeconds
-					a = 0
-				elseif on and self._T.pipFade[k] ~= nil then
-					a = p.SpriteGUIRendererComponent.Color.a
-				else
-					self._T.pipFade[k] = nil
-				end
-				if on then
-					p.SpriteGUIRendererComponent.Color = Color(1, 0.84, 0.3, a)
-				else
-					p.SpriteGUIRendererComponent.Color = Color(0.30, 0.30, 0.34, 1)
-				end
-			end
-		end
-		if prev ~= nil and filled > prev then _UISoundLogic:Play("meso_get") end
-		if prev ~= filled then log("[VRF] shop interest view meso=" .. tostring(m.Meso) .. " next=+" .. tostring(nextI) .. " pips=" .. tostring(filled) .. " cap=" .. tostring(m.ShopInterestCap)) end
-		self._T.lastPips = filled
+		local prev = self._T.lastInterest
+		if prev ~= nil and nextI > prev and not self:BuyQuiet() then _UISoundLogic:Play("meso_get") end
+		if prev ~= nextI then log("[VRF] shop interest view meso=" .. tostring(m.Meso) .. " next=+" .. tostring(nextI) .. " cap=" .. tostring(m.ShopInterestCap)) end
+		self._T.lastInterest = nextI
 	end
 
 	@ExecSpace("ClientOnly")
 	method void DrawLuck(Component m)
-		-- 리롤 위 행운 막대: 폭 = 다음 리롤 황금 확률 / 상한 (처음 보일 땐 바로, 이후 LuckAnimSec 동안 가로로 차오름).
+		-- [레벨업]·[리롤] 사이 행운 막대(황금 진열이 꺼져 있으면 Refresh 가 막대째 숨긴다): 폭 = 다음 리롤 황금 확률 / 상한 (처음 보일 땐 바로, 이후 LuckAnimSec 동안 가로로 차오름).
 		local maxP = math.max(1, math.min(100, m.GoldRerollMax + m.ShopGoldLuckBonus))
 		local r = math.max(0, math.min(1, m.ShopLuckPct / maxP))
 		local target = math.max(1, self.LuckFillWidth * r)
@@ -1848,6 +2087,16 @@ script RunShopUILogic extends Logic
 		-- 카드 툴팁: 이름 + 짧은 설명.
 		local c = self._T.cardData[i]
 		local card = self:Card(i)
+		if self._T.pick and isvalid(card) then
+			-- 캐릭터 카드: 직업 이름 + 돌파 개수, 고르면 고정된다는 한 줄
+			local pm = self:Mgr()
+			local info = pm ~= nil and self:PickInfo(pm)[i] or nil
+			if info == nil then return end
+			local body = "돌파 <color=#FFD54A>" .. tostring(info.taken) .. " / " .. tostring(info.taken + info.left) .. "</color>"
+			if info.left <= 0 then body = body .. "\n<color=#9AA0A8>남은 돌파 없음</color>" else body = body .. "\n<color=#9AA0A8>고르면 이번 돌파 상점은 이 캐릭터만</color>" end
+			_TooltipLogic:ShowText(card, self:JobInfo(info.job).name, body)
+			return
+		end
 		if c == nil or not isvalid(card) then return end
 		local body = c.desc
 		if body ~= "" then body = body .. "\n" end
@@ -1890,7 +2139,7 @@ script RunShopUILogic extends Logic
 			end
 		end
 		if self._T.goldCard[i] == true then body = body .. "\n<color=#FFD54A>황금 카드</color>" end
-		_TooltipLogic:ShowText(card, title, body)
+		_TooltipLogic:ShowText(card, title, self:KindLine(c) .. body)
 	end
 
 end

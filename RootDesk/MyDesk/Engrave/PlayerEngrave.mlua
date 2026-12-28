@@ -202,23 +202,24 @@ script PlayerEngrave extends Component
 	property string Comp2Job = "NightLord"
 
 	-- 입장 에너지: 서버 UTC로 충전. 충전은 마지막 차감 시각에서 계산하므로 매초 저장하지 않는다.
-	-- 별 미션 (층마다 3개: 1=클리어, 2=제한 시간 안 클리어, 4=체력 50% 이상 클리어, 영구 누적)
-	-- 구간 보상 (SectionSize층마다 별 합계가 기준을 넘으면 상자 직접 수령, 서버가 판정·지급·저장)
+	-- 별 = 구간 도달(2026-12-27): 층마다 '가장 높은 별' 하나. 저장·표시 값은 1·3·7(★1·★2·★3, 아래 별부터 채운 비트)이라 화면은 비트 개수로 별을 센다.
+	-- ★1·★2 = 10·20 스테이지 클리어, ★3 = 30 스테이지 보스 클리어(층 클리어). 저장 형식 버전 StarVersion(옛 기록은 LoadStars 가 한 번 변환).
+	property integer StarVersion = 2
 	property string StarKey = "OrbisStar"
-	-- 2026-12-06 탑 개편: 구역 = 5층, 상자 기준 별 5·10·15. 수령 기록 키 = SectionKeyBase + 구역 번호
-	-- (옛 10층 구역 기록 1~5번은 그대로 남아 섞이지 않는다. 다른 보상 시스템이 구역 번호로 지급 여부를 기억하므로 번호가 겹치면 안 됨)
-	property integer SectionSize = 5
+	-- 옛 구역 상자(5층 구역, 별 5·10·15) 수령 기록 키 = SectionKeyBase + 구역 번호. 구역 상자는 폐지됐고, 이 두 값은 LoadStars 가
+	-- 옛 수령 기록을 누적 별 상자 개수로 한 번 옮길 때만 쓴다.
 	property string SectionThresholds = "5|10|15"
 	property integer SectionKeyBase = 100
-	property string SectionBooks = "20|40|80"
-	property string SectionFeathers = "5|10|20"
-	-- 2026-12-06 누적 별 보상(사용자 확정): 구역 구분 없이 전체 별 StarChestStars개마다 상자 1개. 받은 개수 = 수령 기록 StarChestKey 값.
-	-- 상자 하나 = 옛 구역 상자 3개 합(깃털 5+10+20) + 옛 3번째 상자 보너스(다이아·큐브·펫 티켓). 보너스는 SectionData에 StarChestSectionBase+n:4 를
-	-- 남겨 기존 지급 시스템(PlayerRoster·PlayerGear·PlayerPet)이 한 번씩 지급한다.
+	-- 누적 별 보상: 구역 구분 없이 전체 별 StarChestStars개마다 상자 1개. 받은 개수 = 수령 기록 StarChestKey 값.
+	-- 2026-12-27 2차(사용자 확정): 상자 하나 = 다이아 StarChestDia + 추가 보상 1종(StarChestExtra 의 상자 번호 칸, 목록이 끝나면 StarChestExtraLoopFrom 번부터 반복).
+	-- 받는 순간 추가 보상의 콘텐츠(펫·축복·큐브)가 안 열렸으면 StarChestSwap(탑의 열쇠 3)으로 대신 준다. 값은 RunConfig 같은 이름 줄이 덮어쓴다(StarChestCfg).
+	-- 지급은 ClaimStarUpTo 가 그 자리에서 한다(옛 SectionData 표식 1000+n:4 → 다른 컴포넌트가 소급 지급하던 방식은 폐지. 옛 표식은 저장에 남아도 읽는 곳이 없다).
 	property integer StarChestStars = 15
-	property integer StarChestFeathers = 35
+	property integer StarChestDia = 600
+	property string StarChestExtra = "key:3|key:5|petticket:10|feather:70|blackcube:6|platinum:2"
+	property integer StarChestExtraLoopFrom = 3
+	property string StarChestSwap = "key:3"
 	property integer StarChestKey = 900
-	property integer StarChestSectionBase = 1000
 	@Sync
 	property integer StarChestClaimed = 0
 	@Sync
@@ -226,9 +227,6 @@ script PlayerEngrave extends Component
 	-- "층:비트,층:비트" (클라이언트 표시용)
 	@Sync
 	property string StarData = ""
-	-- "구간:수령비트,..." (1·2·4 = 첫째·둘째·셋째 상자)
-	@Sync
-	property string SectionData = ""
 	@Sync
 	property integer StarSeq = 0
 	@Sync
@@ -2292,14 +2290,16 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("ServerOnly")
 	method void LoadStars()
-		-- 별·구간 수령 기록을 불러온다. 저장 형식 {"s":{"층":비트},"c":{"구간":비트}}.
+		-- 별·구간 수령 기록을 불러온다. 저장 형식 {"v":버전,"s":{"층":별 값 1·3·7},"c":{"구간":비트}}.
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		local errorCode, raw = ds:GetAndWait(self.StarKey)
 		self._T.stars = {}
 		self._T.claims = {}
+		local ver = self.StarVersion
 		if errorCode == 0 and raw ~= nil and raw ~= "" then
 			local t = _HttpService:JSONDecode(raw)
 			if t ~= nil then
+				ver = math.floor(tonumber(t["v"]) or 1)
 				for k, v in pairs(t["s"] or {}) do self._T.stars[math.floor(tonumber(k) or 0)] = math.floor(v) end
 				for k, v in pairs(t["c"] or {}) do self._T.claims[math.floor(tonumber(k) or 0)] = math.floor(v) end
 			end
@@ -2313,11 +2313,28 @@ script PlayerEngrave extends Component
 			self._T.stars = {}
 			self._T.starMigrate48 = true
 		end
-		-- 별 기능 이전에 깬 층은 '클리어' 별 1개를 채워 준다 (한 번만, 저장)
+		-- 옛 별 기록 변환(2026-12-27, 한 번만): 옛 조건 3비트(1 클리어·2 시간·4 체력) → 클리어 비트가 있으면 ★3(7), 없으면 0. 수령 기록은 그대로.
 		local migrated = 0
+		if ver < self.StarVersion then
+			local to3 = 0
+			local to0 = 0
+			local conv = {}
+			for f, b in pairs(self._T.stars) do
+				if f > 0 and b & 1 ~= 0 then
+					conv[f] = 7
+					to3 = to3 + 1
+				elseif f > 0 and b ~= 0 then
+					to0 = to0 + 1
+				end
+			end
+			self._T.stars = conv
+			migrated = migrated + 1
+			log("[VRF] star migrate v" .. tostring(ver) .. "->v" .. tostring(self.StarVersion) .. " star3=" .. tostring(to3) .. " dropped=" .. tostring(to0))
+		end
+		-- 깬 층(ClearedFloor 까지)은 ★3 이다 (별 기능 이전에 깬 층·층 개편 뒤 다시 채우기 포함, 저장)
 		for f = 1, self.ClearedFloor do
-			if (self._T.stars[f] or 0) & 1 == 0 then
-				self._T.stars[f] = (self._T.stars[f] or 0) | 1
+			if (self._T.stars[f] or 0) ~= 7 then
+				self._T.stars[f] = 7
 				migrated = migrated + 1
 			end
 		end
@@ -2361,7 +2378,7 @@ script PlayerEngrave extends Component
 		for k, v in pairs(self._T.claims or {}) do if v > 0 then c[tostring(k)] = v end end
 		if self:CountKeys(s) == 0 then s["0"] = 0 end
 		if self:CountKeys(c) == 0 then c["0"] = 0 end
-		return _HttpService:JSONEncode({ s = s, c = c })
+		return _HttpService:JSONEncode({ v = self.StarVersion, s = s, c = c })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2369,11 +2386,8 @@ script PlayerEngrave extends Component
 		-- 클라이언트 표시용 문자열 갱신.
 		local a = {}
 		for k, v in pairs(self._T.stars or {}) do if k > 0 and v > 0 then table.insert(a, tostring(k) .. ":" .. tostring(v)) end end
-		local b = {}
-		for k, v in pairs(self._T.claims or {}) do if k > 0 and v > 0 and k ~= self.StarChestKey then table.insert(b, tostring(k) .. ":" .. tostring(v)) end end
 		self.StarChestClaimed = (self._T.claims or {})[self.StarChestKey] or 0
 		self.StarData = table.concat(a, ",")
-		self.SectionData = table.concat(b, ",")
 		self.StarSeq = self.StarSeq + 1
 	end
 
@@ -2394,38 +2408,56 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("ServerOnly")
 	method integer GetStars(integer floor)
-		-- 층의 별 비트 (1·2·4).
+		-- 층의 별 값 (0·1·3·7 = 없음·★1·★2·★3).
 		return (self._T.stars or {})[floor] or 0
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer RecordStars(integer floor, integer bits)
-		-- 이번 판에서 달성한 별을 누적하고 새로 얻은 비트를 돌려준다 (기존 별은 사라지지 않음).
-		if not self.StarLoaded or floor <= 0 then return 0 end
-		local prev = self:GetStars(floor)
-		local now = prev | bits
-		local gained = now & (~prev)
-		if gained ~= 0 then
-			self._T.stars[floor] = now
-			self:SyncStars()
-			self:SaveStars()
-		end
-		log("[VRF] stars floor=" .. tostring(floor) .. " prev=" .. tostring(prev) .. " now=" .. tostring(now) .. " gained=" .. tostring(gained))
-		return gained
+	method integer StarLevel(integer floor)
+		-- 층의 가장 높은 별(0~3).
+		local b = self:GetStars(floor)
+		if b & 4 ~= 0 then return 3 end
+		if b & 2 ~= 0 then return 2 end
+		if b & 1 ~= 0 then return 1 end
+		return 0
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer SectionStars(integer section)
-		-- 구간(SectionSize층 묶음)의 별 합계.
-		local total = 0
-		local first = (section - 1) * self.SectionSize + 1
-		for f = first, first + self.SectionSize - 1 do
-			local b = self:GetStars(f)
-			if b & 1 ~= 0 then total = total + 1 end
-			if b & 2 ~= 0 then total = total + 1 end
-			if b & 4 ~= 0 then total = total + 1 end
+	method integer RecordStarLevel(integer floor, integer star)
+		-- 별 도달 기록: 층의 가장 높은 별을 star(1~3)로 올리고 바로 저장한다. 돌려주는 값 = 기록 전 별(0~3). 불러오기 전이면 -1(기록 안 함).
+		-- 이미 그 별 이상이면 그대로 두고 지금 별을 돌려준다(= 새로 딴 별 없음).
+		if not self.StarLoaded or floor <= 0 then return -1 end
+		local prev = self:StarLevel(floor)
+		local s = math.max(0, math.min(3, star))
+		if s > prev then
+			self._T.stars[floor] = (1 << s) - 1
+			self:SyncStars()
+			self:SaveStars()
 		end
-		return total
+		log("[VRF] stars floor=" .. tostring(floor) .. " prev=" .. tostring(prev) .. " now=" .. tostring(math.max(prev, s)))
+		return prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStarSet(integer floor, integer star)
+		-- 테스트: 층의 별을 0~3 으로 바로 정하고 저장한다(보상 없음). 별 첫 달성 보상을 다시 확인할 때 0 으로 되돌린다.
+		if not self.StarLoaded or floor <= 0 then return end
+		local s = math.max(0, math.min(3, star))
+		self._T.stars[floor] = (1 << s) - 1
+		self:SyncStars()
+		self:SaveStars()
+		log("[VRF] star debug set floor=" .. tostring(floor) .. " star=" .. tostring(s) .. " total=" .. tostring(self:TotalStars()))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStarOldSave(string json)
+		-- 테스트: 옛 형식(버전 없음) 별 기록을 저장 키에 써 넣고 다시 불러와 변환을 확인한다. 예: DebugStarOldSave('{"s":{"1":7,"2":1,"3":6},"c":{"900":1}}')
+		-- 주의: 깬 층(ClearedFloor 까지)은 변환 뒤 ★3 으로 채워진다.
+		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
+		local code = ds:SetAndWait(self.StarKey, json)
+		log("[VRF] star debug old save code=" .. tostring(code))
+		self.StarLoaded = false
+		self:LoadStars()
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2437,35 +2469,6 @@ script PlayerEngrave extends Component
 			if i == idx then return math.floor(tonumber(v) or 0) end
 		end
 		return 0
-	end
-
-	@ExecSpace("Server")
-	method void RequestClaimSection(integer section, integer tier)
-		-- 구간 상자 수령: 본인·로드 완료·별 기준 달성·미수령일 때만 지급하고 바로 저장한다 (중복 수령 차단).
-		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
-		local function reply(msg)
-			self.ClaimMsg = msg
-			self.ClaimSeq = self.ClaimSeq + 1
-			log("[VRF] section claim " .. tostring(section) .. "-" .. tostring(tier) .. ": " .. msg)
-		end
-		-- 2026-12-06 누적 별 보상으로 바뀌어 구역 상자는 더 받을 수 없다 (RequestClaimStarChest 사용, 이중 지급 방지)
-		if true then reply("누적 별 보상으로 바뀌었습니다") return end
-		if not self.StarLoaded or not self.SkillLoaded or not self.GraceLoaded then reply("보상 정보를 불러오는 중입니다") return end
-		if section < 1 or tier < 1 or tier > 3 then reply("잘못된 요청입니다") return end
-		local need = self:ListValue(self.SectionThresholds, tier)
-		if self:SectionStars(section) < need then reply("별이 부족합니다") return end
-		local bit = 1 << (tier - 1)
-		local key = self.SectionKeyBase + section
-		local claimed = (self._T.claims or {})[key] or 0
-		if claimed & bit ~= 0 then reply("이미 받은 보상입니다") return end
-		self._T.claims[key] = claimed | bit
-		-- 스킬북은 게임에서 제거됨(2026-11-22): 구간 상자는 깃털만 지급한다.
-		local feathers = self:ListValue(self.SectionFeathers, tier)
-		if feathers > 0 then self:AddFeathers(feathers) end
-		self:SyncStars()
-		self:SaveStars()
-		self:FlushGrace()
-		reply("보상 획득! 여신의 깃털 +" .. tostring(feathers))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2498,31 +2501,194 @@ script PlayerEngrave extends Component
 		self:ClaimStarUpTo(stage)
 	end
 
+	method table StarChestCfg()
+		-- 누적 별 상자 설정(서버·클라이언트 공용, 처음 한 번 RunConfig 에서 읽어 캐시): { dia, list = { { kind, n } ... }, loop, swap = { kind, n } }.
+		if self._T.chestCfg ~= nil then return self._T.chestCfg end
+		local dia = self.StarChestDia
+		local extra = self.StarChestExtra
+		local loop = self.StarChestExtraLoopFrom
+		local swap = self.StarChestSwap
+		local rc = _DataService:GetTable("RunConfig")
+		if rc ~= nil then
+			for i = 1, rc:GetRowCount() do
+				local k = rc:GetCell(i, "Key")
+				local v = rc:GetCell(i, "Value")
+				if v ~= nil and v ~= "" then
+					if k == "StarChestDia" then dia = math.floor(tonumber(v) or dia)
+					elseif k == "StarChestExtra" then extra = v
+					elseif k == "StarChestExtraLoopFrom" then loop = math.floor(tonumber(v) or loop)
+					elseif k == "StarChestSwap" then swap = v end
+				end
+			end
+		end
+		local function pair(text)
+			local kind, n = string.match(text or "", "^%s*([%a]+)%s*:%s*(%d+)%s*$")
+			if kind == nil then return nil end
+			return { kind = kind, n = math.floor(tonumber(n) or 0) }
+		end
+		local list = {}
+		for part in string.gmatch(extra, "[^|]+") do
+			local it = pair(part)
+			if it ~= nil and it.n > 0 then table.insert(list, it) end
+		end
+		local cfg = { dia = math.max(0, dia), list = list, loop = math.max(1, loop), swap = pair(swap) or { kind = "key", n = 3 } }
+		self._T.chestCfg = cfg
+		return cfg
+	end
+
+	method string StarChestUnlockId(string kind)
+		-- 추가 보상 종류 → 그 재화를 쓰는 콘텐츠의 해금 Id(UnlockTable). 빈 글자 = 해금 조건 없음(탑의 열쇠 등).
+		if kind == "petticket" then return "Pet" end
+		if kind == "feather" then return "Grace" end
+		if kind == "blackcube" or kind == "platinum" then return "Cube" end
+		return ""
+	end
+
+	method table StarChestReward(integer no, boolean live)
+		-- 상자 no(1부터)의 보상(서버·클라이언트 공용): { dia, kind, n, swapped }. 추가 보상은 목록의 no번째, 목록이 끝나면 loop 번부터 반복.
+		-- live = true 면 지금 이 계정의 해금 상태로 대체 여부를 정한다(안 열린 콘텐츠의 재화 → swap). false 면 표에 적힌 그대로.
+		local cfg = self:StarChestCfg()
+		local r = { dia = cfg.dia, kind = "", n = 0, swapped = false }
+		local cnt = #cfg.list
+		if cnt <= 0 or no <= 0 then return r end
+		local idx = no
+		if idx > cnt then
+			local from = math.min(cfg.loop, cnt)
+			idx = from + (no - cnt - 1) % (cnt - from + 1)
+		end
+		local it = cfg.list[idx]
+		r.kind = it.kind
+		r.n = it.n
+		if live then
+			local id = self:StarChestUnlockId(it.kind)
+			if id ~= "" and not _UnlockRules:IsOpen(self.Entity, id) then
+				r.kind = cfg.swap.kind
+				r.n = cfg.swap.n
+				r.swapped = true
+			end
+		end
+		return r
+	end
+
+	method string StarChestKindName(string kind)
+		-- 추가 보상 종류의 화면 이름.
+		if kind == "key" then return "탑의 열쇠" end
+		if kind == "petticket" then return "펫 뽑기권" end
+		if kind == "feather" then return "여신의 깃털" end
+		if kind == "blackcube" then return "블랙 큐브" end
+		if kind == "platinum" then return "플래티넘 큐브" end
+		if kind == "dia" then return "다이아" end
+		return kind
+	end
+
+	method string StarChestText(integer no)
+		-- 상자 no 의 보상 한 줄(지금 해금 상태 기준): "다이아 600 · 탑의 열쇠 3". 결과 화면 상자 툴팁용.
+		local r = self:StarChestReward(no, true)
+		local t = "다이아 " .. tostring(r.dia)
+		if r.n > 0 then t = t .. " · " .. self:StarChestKindName(r.kind) .. " " .. tostring(r.n) end
+		return t
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean StarChestGrant(string kind, integer n)
+		-- 누적 별 상자 추가 보상 1종 지급(각 컴포넌트의 기존 지급 함수, 바로 저장). 모르는 종류면 false.
+		if n <= 0 then return true end
+		if kind == "key" then self:AddTowerKeys(n) self:FlushRelics() return true end
+		if kind == "feather" then self:AddFeathers(n) self:FlushGrace() return true end
+		if kind == "dia" then
+			---@type PlayerRoster
+			local roster = self.Entity:GetComponent("script.PlayerRoster")
+			if roster == nil then return false end
+			roster:AddStarDiamonds(n, "chest")
+			return true
+		end
+		if kind == "blackcube" or kind == "platinum" then
+			---@type PlayerGear
+			local gear = self.Entity:GetComponent("script.PlayerGear")
+			if gear == nil then return false end
+			gear:AddCubes(kind == "blackcube" and "B" or "P", n)
+			gear:Flush()
+			return true
+		end
+		if kind == "petticket" then
+			---@type PlayerPet
+			local pet = self.Entity:GetComponent("script.PlayerPet")
+			return pet ~= nil and pet:AddTickets(n)
+		end
+		return false
+	end
+
 	@ExecSpace("ServerOnly")
 	method void ClaimStarUpTo(integer stage)
 		-- 누적 별 상자 수령: 받은 개수 claimed < stage 이고 전체 별이 stage × StarChestStars 이상이면 claimed+1 ~ stage 를 지급하고 바로 저장.
-		-- 한 단계 = 깃털 StarChestFeathers + SectionData 보너스 표식(StarChestSectionBase+n:4 → PlayerRoster 다이아·PlayerGear 큐브·PlayerPet 뽑기권이 한 번씩 지급).
+		-- 상자 하나 = 다이아 StarChestDia + 추가 보상 1종(StarChestReward: 안 열린 콘텐츠면 탑의 열쇠로 대체). 지급은 여기서 바로 한다.
 		local function reply(msg)
 			self.ClaimMsg = msg
 			self.ClaimSeq = self.ClaimSeq + 1
 			log("[VRF] star chest claim: " .. msg)
 		end
-		if not self.StarLoaded or not self.SkillLoaded or not self.GraceLoaded then reply("보상 정보를 불러오는 중입니다") return end
-		-- 2026-12-13: 축복(15층) 해금 전에도 받는다(사용자 확정). 깃털은 쌓아 두었다가 축복이 열리면 쓴다.
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		---@type PlayerPet
+		local pet = self.Entity:GetComponent("script.PlayerPet")
+		if not self.StarLoaded or not self.GraceLoaded or not self.RelicLoaded or roster == nil or not roster.RosterLoaded or gear == nil or not gear.GearLoaded or pet == nil or not pet.PetLoaded then
+			reply("보상 정보를 불러오는 중입니다")
+			return
+		end
 		local claimed = self._T.claims[self.StarChestKey] or 0
 		if stage <= claimed then reply("이미 받은 보상입니다") return end
 		local need = stage * self.StarChestStars
 		local total = self:TotalStars()
 		if total < need then reply("별이 부족합니다") return end
-		local cnt = stage - claimed
-		for n = claimed + 1, stage do self._T.claims[self.StarChestSectionBase + n] = 4 end
+		-- 수령 기록을 먼저 올려 저장한 뒤 지급한다(중복 지급 방지)
 		self._T.claims[self.StarChestKey] = stage
-		if self.StarChestFeathers > 0 then self:AddFeathers(self.StarChestFeathers * cnt) end
 		self:SyncStars()
 		self:SaveStars()
-		self:FlushGrace()
-		log("[VRF] star chest stage=" .. tostring(stage) .. " from=" .. tostring(claimed + 1) .. " cnt=" .. tostring(cnt) .. " total=" .. tostring(total) .. " feathers=" .. tostring(self.Feathers) .. " graceOpen=" .. tostring(_UnlockRules:IsOpen(self.Entity, "Grace")))
-		reply("보상 획득! 여신의 깃털 +" .. tostring(self.StarChestFeathers * cnt))
+		local diaSum = 0
+		local sums = {}
+		local order = {}
+		for k = claimed + 1, stage do
+			local r = self:StarChestReward(k, true)
+			diaSum = diaSum + r.dia
+			if r.n > 0 then
+				local ok = self:StarChestGrant(r.kind, r.n)
+				if ok then
+					if sums[r.kind] == nil then
+						sums[r.kind] = 0
+						table.insert(order, r.kind)
+					end
+					sums[r.kind] = sums[r.kind] + r.n
+				end
+				log("[VRF] star chest claim k=" .. tostring(k) .. " dia=" .. tostring(r.dia) .. " extra=" .. r.kind .. ":" .. tostring(r.n) .. " swapped=" .. tostring(r.swapped) .. " ok=" .. tostring(ok))
+			else
+				log("[VRF] star chest claim k=" .. tostring(k) .. " dia=" .. tostring(r.dia) .. " extra=none:0 swapped=false ok=true")
+			end
+		end
+		if diaSum > 0 then roster:AddStarDiamonds(diaSum, "chest") end
+		local msg = "보상 획득! 다이아 +" .. tostring(diaSum)
+		for _, kind in ipairs(order) do msg = msg .. " · " .. self:StarChestKindName(kind) .. " +" .. tostring(sums[kind]) end
+		log("[VRF] star chest stage=" .. tostring(stage) .. " from=" .. tostring(claimed + 1) .. " cnt=" .. tostring(stage - claimed) .. " total=" .. tostring(total) .. " dia=" .. tostring(diaSum))
+		reply(msg)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugStarChest(integer total, integer claimed)
+		-- 테스트: 누적 별 창을 채워 본다. 1층부터 차례로 ★3 을 채워 전체 별을 total 개(3 의 배수로 올림)로 만들고, 받은 상자 수를 claimed 로 정한 뒤 저장한다(보상 지급 없음).
+		-- 주의: 별 기록이 바뀐다(깬 층은 다음 접속 때 ★3 으로 다시 채워지고, 안 깬 층의 별은 DebugStarSet(층, 0) 으로 지운다). 테스트 계정에서만.
+		if not self.StarLoaded then return end
+		local floors = math.ceil(math.max(0, total) / 3)
+		for f = 1, floors do self._T.stars[f] = 7 end
+		self._T.claims[self.StarChestKey] = math.max(0, claimed)
+		self:SyncStars()
+		self:SaveStars()
+		local line = ""
+		for k = 1, 8 do
+			local r = self:StarChestReward(k, true)
+			line = line .. " " .. tostring(k) .. "=" .. r.kind .. ":" .. tostring(r.n) .. (r.swapped and "(swap)" or "")
+		end
+		log("[VRF] star chest debug total=" .. tostring(self:TotalStars()) .. " claimed=" .. tostring(claimed) .. " dia=" .. tostring(self:StarChestCfg().dia) .. " chests" .. line)
 	end
 
 

@@ -3,7 +3,9 @@ script StarRewardLogic extends Logic
 
 	-- 누적 별 보상 창 (ui/StarRewardUI, 2026-12-13 사용자 요청). 지역 선택창 왼쪽 위 상자를 누르면 열린다.
 	-- 위 줄 = 누적 별 수 + [모두 받기](파랑). 아래 = 고정 4칸에 단계(누적 15·30·45 …)를 내용만 바꿔 넣는다(휠·끌기 스크롤).
-	-- 단계 줄: 목표 누적 별 · 보상 아이콘 5개(아이콘+숫자) · 상태(받음 = 흐림+체크 / 받기 가능 = 초록 [받기] / 아직 = 흐림+자물쇠).
+	-- 단계 줄: 목표 누적 별 · 보상 2칸(다이아 + 상자별 추가 보상 1종, 아이콘+숫자, 누르면 이름 툴팁) · 상태(받음 = 흐림+체크 / 받기 가능 = 초록 [받기] / 아직 = 흐림+자물쇠).
+	-- 보상 내용은 서버 지급과 같은 PlayerEngrave.StarChestReward(상자 번호): 받은 줄은 표 그대로, 안 받은 줄은 지금 해금 상태 기준(안 열린 콘텐츠면 탑의 열쇠로 대체).
+	-- 칸 R2~R4 는 쓰지 않는다(숨김, .builder-work/star_chest_two/build.cjs).
 	-- 판정·지급은 서버 PlayerEngrave.RequestClaimStarStage(단계). 응답은 ClaimSeq/ClaimMsg 변화로 받는다.
 	property Entity root = "9dc6cc32-a1fc-4af6-94fc-c6343ef7ebd8"
 	property Entity frame = "704e3a71-97c6-4206-87d0-4ac75137d2a0"
@@ -20,6 +22,8 @@ script StarRewardLogic extends Logic
 	property string IconBlack = "b549f52a96d44ee68a7eccec8108d969"
 	property string IconPlatinum = "750f6a5cb28c44deb27392d20f0494fc"
 	property string IconTicket = "0925dfe470344711a7031e16baf66e92"
+	property string IconKey = "579434ddc8ef4706979f251009c49133"
+	property integer RewardCells = 2
 	property Color TextOn = Color(0.141, 0.169, 0.212, 1)
 	property Color TextOff = Color(0.541, 0.565, 0.600, 1)
 
@@ -46,7 +50,7 @@ script StarRewardLogic extends Logic
 					local idx = i
 					local r = isvalid(content) and content:GetChildByName("R" .. tostring(i)) or nil
 					if isvalid(r) then
-						local show = function() local it = self:Rewards()[idx + 1] if it ~= nil then _TooltipLogic:ShowText(r, it.name, "") end end
+						local show = function() local it = self:Rewards(self._T.top + slot)[idx + 1] if it ~= nil then _TooltipLogic:ShowText(r, it.name, it.tip or "") end end
 						self:On(r, UITouchDownEvent, show)
 						_TooltipLogic:Register(r, show)
 					end
@@ -98,29 +102,33 @@ script StarRewardLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method number Cfg(string comp, string key, number def)
-		-- 다른 컴포넌트의 설정값(Cfg) 읽기. 없으면 기본값.
-		local p = _UserService.LocalPlayer
-		if not isvalid(p) then return def end
-		local c = p:GetComponent(comp)
-		if c == nil then return def end
-		return c:Cfg(key, def)
+	method string KindIcon(string kind)
+		-- 추가 보상 종류 → 재화 아이콘(기존 재화 아이콘 재사용).
+		if kind == "key" then return self.IconKey end
+		if kind == "petticket" then return self.IconTicket end
+		if kind == "feather" then return self.IconFeather end
+		if kind == "blackcube" then return self.IconBlack end
+		if kind == "platinum" then return self.IconPlatinum end
+		return self.IconDia
 	end
 
 	@ExecSpace("ClientOnly")
-	method table Rewards()
-		-- 단계 하나의 보상 (서버 지급과 같은 값: 다이아 CharConfig SectionLastDia · 깃털 PlayerEngrave.StarChestFeathers · 큐브 GearConfig · 뽑기권 PetConfig).
-		if self._T.rewards == nil then
-			local eng = self:Engrave()
-			self._T.rewards = {
-				{ name = "다이아", icon = self.IconDia, n = math.floor(self:Cfg("script.PlayerRoster", "SectionLastDia", 300)) },
-				{ name = "여신의 깃털", icon = self.IconFeather, n = eng ~= nil and eng.StarChestFeathers or 35 },
-				{ name = "블랙 큐브", icon = self.IconBlack, n = math.floor(self:Cfg("script.PlayerGear", "SectionBlack", 3)) },
-				{ name = "플래티넘 큐브", icon = self.IconPlatinum, n = math.floor(self:Cfg("script.PlayerGear", "SectionPlatinum", 1)) },
-				{ name = "펫 뽑기권", icon = self.IconTicket, n = math.floor(self:Cfg("script.PlayerPet", "SectionTickets", 5)) },
-			}
+	method table Rewards(integer stage)
+		-- 상자 하나의 보상 { { name, icon, n, tip? } ... } = 다이아 + 추가 보상 1종. 서버 지급과 같은 PlayerEngrave.StarChestReward.
+		local eng = self:Engrave()
+		if eng == nil then return {} end
+		local got = stage <= self:Claimed()
+		local r = eng:StarChestReward(stage, not got)
+		local list = { { name = "다이아", icon = self.IconDia, n = r.dia } }
+		if r.n > 0 then
+			local it = { name = eng:StarChestKindName(r.kind), icon = self:KindIcon(r.kind), n = r.n }
+			if r.swapped then
+				local base = eng:StarChestReward(stage, false)
+				it.tip = eng:StarChestKindName(base.kind) .. " 콘텐츠가 열리기 전이라 대신 받습니다"
+			end
+			table.insert(list, it)
 		end
-		return self._T.rewards
+		return list
 	end
 
 	@ExecSpace("ClientOnly")
@@ -158,14 +166,15 @@ script StarRewardLogic extends Logic
 		if not isvalid(self.root) then return end
 		self._T.closing = false
 		self._T.waiting = false
-		self._T.rewards = nil
 		local first = self:Claimed() + 1
 		self._T.top = self:ClampTop(first)
 		self.root:SetEnable(true)
 		_MainPanelLogic:PopupOpen(self.frame)
 		_UISoundLogic:Play("popup_open")
 		self:Refresh()
-		log("[VRF] star popup open total=" .. tostring(self:Total()) .. " claimed=" .. tostring(self:Claimed()) .. " ready=" .. tostring(self:Ready()) .. " stages=" .. tostring(self:StageCount()) .. " top=" .. tostring(self._T.top))
+		local eng = self:Engrave()
+		local nextNo = self:Claimed() + 1
+		log("[VRF] star popup open total=" .. tostring(self:Total()) .. " claimed=" .. tostring(self:Claimed()) .. " ready=" .. tostring(self:Ready()) .. " stages=" .. tostring(self:StageCount()) .. " top=" .. tostring(self._T.top) .. " next=" .. tostring(nextNo) .. " reward=" .. (eng ~= nil and eng:StarChestText(nextNo) or ""))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -298,7 +307,6 @@ script StarRewardLogic extends Logic
 		self._T.sig = tostring(total) .. "|" .. tostring(claimed)
 		self._T.top = self:ClampTop(self._T.top or 1)
 		if isvalid(self.totalText) then self.totalText.Text = tostring(total) end
-		local rw = self:Rewards()
 		for k = 0, self.Rows - 1 do
 			local row = self:Row(k)
 			local idx = self._T.top + k
@@ -312,9 +320,12 @@ script StarRewardLogic extends Logic
 					if isvalid(content) then
 						content.CanvasGroupComponent.GroupAlpha = (got or not can) and 0.5 or 1
 						self:SetText(content:GetChildByName("Target"), tostring(idx * self.StepStars), (got or can) and self.TextOn or self.TextOff)
+						-- 보상 칸: 다이아 + 추가 보상(2칸). 남는 칸은 숨긴다
+						local rw = self:Rewards(idx)
 						for i = 0, 4 do
 							local r = content:GetChildByName("R" .. tostring(i))
-							local it = rw[i + 1]
+							local it = i < self.RewardCells and rw[i + 1] or nil
+							self:Show(r, it ~= nil)
 							if isvalid(r) and it ~= nil then
 								local icon = r:GetChildByName("Icon")
 								if isvalid(icon) and icon.SpriteGUIRendererComponent.ImageRUID.DataId ~= it.icon then _IconLogic:Set(icon, it.icon) end
