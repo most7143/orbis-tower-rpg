@@ -532,10 +532,9 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method integer HolyMax()
-		-- 성수 최대치: 기본 5, 샤이닝 레이 돌파 3 '어드밴스드 성수' 10, 디바인 퍼니시먼트 돌파 5 15.
+		-- 성수 최대치: 기본 5, 샤이닝 레이 돌파 3 '어드밴스드 성수' 10.
 		local m = self.HolyBaseMax
-		if self:Has("B15", 5) then m = 15
-		elseif self:Has("B03", 3) then m = 10 end
+		if self:Has("B03", 3) then m = 10 end
 		-- 고유 패시브 단계의 성수 최대 (CharPassiveTable Max: 5 / 5 / 10)
 		m = math.max(m, self._T.pMax or 0)
 		return m
@@ -582,7 +581,7 @@ script BishopCombat extends Component
 		if self.CostMode == "cd" then cost = 0 end
 		if self.CostMode == "mana" then cost = cost * self.ManaModeCostMul end
 		-- 2026-12-13: 비용 ×1.8로 최대 마나(기본 100)를 넘으면 헤븐즈 도어·디바인 퍼니시먼트를 영영 못 쓰므로 최대 마나에서 멈춘다
-		return math.min(math.ceil(self.ManaMax), math.ceil(cost))
+		return math.ceil(math.min(math.ceil(self.ManaMax), math.ceil(cost)) * _BreakLogic:ManaMul(self._T.mgr, sk.id))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -933,6 +932,8 @@ script BishopCombat extends Component
 	method void OnHolySpent(integer n)
 		-- 2026-12-25 고유 패시브 3단계 '정화': 성수를 소모하면 1개당 파티 전원 최대 HP HolyCleansePct% 회복 (성수를 쓰는 모든 경로 공통).
 		local mgr = self._T.mgr
+		-- 전용 패시브 돌파 1 심판의 성수 · 3 성스러운 분수 · 4 성수 축제
+		if n > 0 and mgr ~= nil then _BreakLogic:OnHolyUsed(self, n) end
 		if n <= 0 or mgr == nil or not (self._T.pExtra or {}).HolyHeal then return end
 		for _, e in ipairs(mgr:Actors()) do
 			if not mgr:IsDown(e) then self:HealTo(e, self.HolyCleansePct * n) end
@@ -986,11 +987,15 @@ script BishopCombat extends Component
 		-- 성수 n개 획득. 가득 찬 뒤 얻은 몫은 빛 구체로 바뀐다 (넘침).
 		-- 2026-12-12: 상점 판에서 전용 패시브(성수)를 아직 안 샀으면(HolyLv 0) 얻지 않는다
 		if self.HolyLv <= 0 then return end
+		-- 판 안 미션 '성수 채우기' (가득 찬 뒤 얻은 몫도 센다)
+		if self._T.mgr ~= nil then self._T.mgr:RunMisNote("res", self.Entity, n) end
 		for i = 1, n do
 			if self.HolyWater < self:HolyMax() then
 				self.HolyWater = self.HolyWater + 1
 			else
 				self:HolyOrb(target)
+				-- 전용 패시브 돌파 2 '넘치는 성수': 파티 보호막
+				_BreakLogic:OnHolyOver(self)
 			end
 		end
 	end
@@ -1072,8 +1077,10 @@ script BishopCombat extends Component
 
 			mul = mul * (1 + resDmg / 100)
 		end
-		local crit = _UtilLogic:RandomDouble() * 100 < mgr:ActorCrit(self.Entity) + starCrit
-		if crit then mul = mul * (mgr:ActorCritDmg(self.Entity) + starCrit * 2) / 100 end
+		-- 공통 돌파 (2026-12-30): 위력(최종 피해 따로 곱)·예리(치명 확률)·치명(치명 피해)
+		mul = mul * _BreakLogic:PowMul(mgr, id)
+		local crit = _UtilLogic:RandomDouble() * 100 < mgr:ActorCrit(self.Entity) + starCrit + _BreakLogic:CritAdd(mgr, id)
+		if crit then mul = mul * (mgr:ActorCritDmg(self.Entity) + starCrit * 2 + _BreakLogic:CritDmgAdd(mgr, id)) / 100 end
 		return { dmg = math.max(1, math.floor(base * mul + 0.5)), crit = crit }
 	end
 
@@ -1082,7 +1089,7 @@ script BishopCombat extends Component
 		-- 시전 1회 결과를 미리 계산 (TowerPlayer가 공격 동작과 함께 넘겨주고, 타격 순간 ApplyCast로 돌아온다).
 		local a = sk.a
 		local r = { hero = true, id = sk.id, sk = sk, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
-			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = a.targets,
+			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = (a.targets or 1) + _BreakLogic:Wider(self._T.mgr, sk.id),
 			actionFrames = a.actionFrames, actionTime = a.actionTime * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
 			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(a.ballClip or ""),
 			hitFront = a.hitFront or 0, hitBack = a.hitBack or 0 }
@@ -1282,7 +1289,8 @@ script BishopCombat extends Component
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - mgr:AccessoryBonus(self.Entity, "CdReduce") / 100) end
 		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
 		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
-		return cd
+		-- 공통 돌파 '신속': 다른 감소를 모두 적용한 뒤 곱한다
+		return cd * _BreakLogic:CdMul(mgr, sk.id)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1343,6 +1351,11 @@ script BishopCombat extends Component
 		self._T.mgr = mgr
 		local list = {}
 		self:PickActed(mgr, self:RunSkills(mgr), list)
+		if #list == 0 and mgr:FeverOn() and self._T.cd ~= nil then
+			-- 특수 카드 '피버 타임': 쓸 스킬이 모두 대기 중이면 대기를 한꺼번에 비우고 다시 고른다 (스킬이 차례로 돌아가며 나간다)
+			for cid, _ in pairs(self._T.cd) do self._T.cd[cid] = 0 end
+			self:PickActed(mgr, self:RunSkills(mgr), list)
+		end
 		if #list == 0 then return list end
 		return self:FinishCasts(list)
 	end
@@ -1532,8 +1545,8 @@ script BishopCombat extends Component
 				self:AddMiracle("pray")
 			end
 			self:StartPray(mgr, sk)
-			if (sk.v1 or 0) > 0 then mgr:AddBuff("v2PartyDmgB12", "PartyDmg", sk.v1, sk.buffTime, 0) end
-			log("[VRF] v2 pray ult partyDmg=" .. tostring(sk.v1) .. " dur=" .. tostring(sk.buffTime))
+			if (sk.v1 or 0) > 0 then mgr:AddBuff("v2PartyDmgB12", "PartyDmg", sk.v1, sk.buffTime * _BreakLogic:DurMul(mgr, "B12"), 0) end
+			log("[VRF] v2 pray ult partyDmg=" .. tostring(sk.v1) .. " dur=" .. tostring(sk.buffTime * _BreakLogic:DurMul(mgr, "B12")))
 			return
 		end
 		if (r.delay or 0) > 0 then
@@ -1555,6 +1568,8 @@ script BishopCombat extends Component
 			return
 		end
 		if (r.holyUse or 0) > 0 then self:UseHoly(r.holyUse) end
+		-- 돌파 확장 2차: 이 스킬의 새 효과
+		_BreakNewLogic:BishopCast(self, r, target)
 		if (r.holyRefund or 0) > 0 then self:GainHoly(r.holyRefund, target) end
 		if (r.manaGain or 0) > 0 then self:AddMana(r.manaGain) end
 		if (r.invuln or 0) > 0 then self:SetTill("inv", self:Now() + r.invuln) end
@@ -1596,7 +1611,7 @@ script BishopCombat extends Component
 			local tg = r.targets or 1
 			_TimerService:SetTimerOnce(function()
 				local mon = mgr:HeroMonster()
-				if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealTo(mon, dmg, false, fx, tg, 0.5) end
+				if mgr.RunState == "FIGHT" and isvalid(mon) then _BreakLogic:Under(mgr, r.id, function() self:DealTo(mon, dmg, false, fx, tg, 0.5) end) end
 			end, 0.35)
 		end
 		if (r.ward or 0) > 0 then
@@ -1875,7 +1890,7 @@ script BishopCombat extends Component
 		if sk.id == "B08" then
 			local old = self._T.summon
 			if old ~= nil and (old.serial or 0) ~= 0 then _EffectService:RemoveEffect(old.serial) end
-			local serial = _EffectService:PlayEffectAttached(self.BahamutStandRUID, self.Entity, Vector3(self.BahamutOffset.x * self.Entity.TransformComponent.Scale.x, self.BahamutOffset.y, 0), 0, Vector3(1, 1, 1), true, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+			local serial = _EffectService:PlayEffectAttached(self.BahamutStandRUID, self.Entity, Vector3(self.BahamutOffset.x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), self.BahamutOffset.y, 0), 0, Vector3(1, 1, 1), true, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
 			local dur = sk.buffTime
 			if self:Has("B08", 1) then dur = 30 end
 			self._T.summon = { left = dur, next = 0.5, serial = serial, count = 0 }
@@ -1887,7 +1902,8 @@ script BishopCombat extends Component
 		elseif sk.id == "B11" then
 			local power = self:BuffPower(sk.id)
 			local dur = sk.buffTime
-			if self:Has("B11", 2) then dur = 22 end
+			-- 공통 돌파 '지속' (옛 돌파 2 '22초'는 2026-12-30 교체)
+			dur = dur * _BreakLogic:DurMul(mgr, "B11")
 			local atk = sk.pct
 			if self:Has("B11", 1) then atk = 24 end
 			local red = self.BlessReducePct
@@ -1919,8 +1935,8 @@ script BishopCombat extends Component
 	method void StartPray(Component mgr, table sk)
 		-- 프레이: 지속 동안 파티 회복량 증가 + 기본 공격에 기도의 빛.
 		local dur = sk.buffTime
-		-- 2026-12-09 돌파 2 '끝없는 기도': 지속 +7초 (표 15 → 22초. 예전 '15초'는 표 값과 같아 효과가 없었음)
-		if self:Has("B12", 2) then dur = sk.buffTime + 7 end
+		-- 공통 돌파 '지속' (옛 돌파 2 '+7초'는 2026-12-30 교체)
+		dur = dur * _BreakLogic:DurMul(mgr, "B12")
 		self:SetTill("B12", self:Now() + dur)
 		-- 돌파 3 '성스러운 막': 파티 전원 보호막 15% (×HealMul)
 		for _, e in ipairs(mgr:Actors()) do
@@ -2031,7 +2047,7 @@ script BishopCombat extends Component
 				_TimerService:SetTimerOnce(function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.4) end end, 0.2)
 				_TimerService:SetTimerOnce(function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.6) end end, 0.35)
 			end
-			_EffectService:PlayEffectAttached(self.BahamutAttackRUID, self.Entity, Vector3(self.BahamutOffset.x * self.Entity.TransformComponent.Scale.x, self.BahamutOffset.y, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+			_EffectService:PlayEffectAttached(self.BahamutAttackRUID, self.Entity, Vector3(self.BahamutOffset.x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), self.BahamutOffset.y, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
 			self:Sfx(sk.a.hitSound)
 			self:DealTo(mon, hit.dmg, hit.crit, sk.a.fx, sk.a.targets, 0)
 		end
@@ -2048,6 +2064,8 @@ script BishopCombat extends Component
 		local cdDelta = delta * mgr:FloorGearCdMul()
 		for id, t in pairs(self._T.cd) do self._T.cd[id] = math.max(0, t - cdDelta) end
 		self:AddMana(self:RegenRate() * delta)
+		-- 특수 카드 '피버 타임': 마나가 줄지 않는다
+		if mgr:FeverOn() then self.Mana = self.ManaMax end
 		-- 2026-12-09: 블레스 돌파 4는 '넘치는 은혜'(BishopHeal)로 바뀌어 예전 '마나 축복'은 삭제
 		self:TickShell(mgr)
 		self:TickHolyPassive(mgr, delta)
@@ -2222,8 +2240,9 @@ script BishopCombat extends Component
 			tile = self.WaterTileRUID
 			ally = self.WaterAllyRUID
 		end
-		local dur = math.max(1, sk.buffTime or 5)
+		local dur = math.max(1, sk.buffTime or 5) * _BreakLogic:DurMul(mgr, id)
 		if id == "B30" and self:Has(id, 1) then dur = dur + 3 end
+		if id == "B31" then _BreakNewLogic:BishopWater(self, dur) end
 		-- 홀리 워터 돌파 6 '성배의 용기' (스킬 Lv.7): 발동 시 파티 공격력 +10% (5초)
 		if id == "B31" and self:Has(id, 6) then mgr:AddBuff("bishopB31atk", "AtkPct", 10, 5, 0) end
 		-- 전투 개편 B3: 원본 tile/0(등장, 1회) → tile/1·2(유지 반복) 순서, 시전 그림 effect(·effect0 뒤)
@@ -2346,6 +2365,7 @@ script BishopCombat extends Component
 		self:PlayBack(self.ResurrectAff0RUID, e, false, 0)
 		local guard = 2
 		mgr:AddGuard(e, guard)
+		_BreakNewLogic:OnRevive(self, e)
 		local pct = sk.pct
 		if self:Has("B32", 1) then pct = 70 end
 		if angel then

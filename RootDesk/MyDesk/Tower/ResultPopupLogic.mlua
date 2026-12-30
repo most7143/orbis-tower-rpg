@@ -43,6 +43,9 @@ script ResultPopupLogic extends Logic
 	property integer FxMax = 6
 	-- 보상 칸 간격(가운데 정렬 계산)
 	property number LootStep = 84
+	-- 보상 칸 아래 글자 폭: 숫자 / 특수 카드 이름
+	property number LootCountW = 78
+	property number LootCardW = 112
 	property string StarFilled = "e4fed6e05cf046f799aad5f418d47d63"
 	property string StarEmpty = "383c5bbb787e493693ff31369a0b3f7d"
 	property string StarNew = "4364148e82e44e30898d728af57a7bb6"
@@ -370,6 +373,17 @@ script ResultPopupLogic extends Logic
 		-- 2026-12-01: 항목 만들기는 전투 HUD 보상 상자 창과 같이 쓰도록 RunRewardItems 로 뺐다(내용·순서 그대로)
 		local items = self:RunRewardItems(mgr, bossRun)
 		if abyssRun then items = self:AbyssItems(mgr) end
+		-- 이 층을 처음 ★3 으로 깨서 새로 열린 특수 카드: 보상 줄 맨 끝(칸이 모자라면 마지막 칸)에 그림 + 등급 색 이름, 효과는 툴팁
+		if mgr.RunMode == "normal" and (mgr.ResultNewCards or "") ~= "" then
+			local add = {}
+			for id in string.gmatch(mgr.ResultNewCards, "[^|]+") do
+				local row = _SpecialCardLogic:Rows().by[id]
+				if row ~= nil then table.insert(add, { icon = row.icon, name = _SpecialCardLogic:TipTitle(row), n = 1, tag = row.name, tip = _SpecialCardLogic:TipBody(row), card = row.grade }) end
+			end
+			while #items > 0 and #items + #add > self.LootSlots do table.remove(items) end
+			for _, it in ipairs(add) do table.insert(items, it) end
+			log("[VRF] result new special cards " .. mgr.ResultNewCards)
+		end
 		self._T.items = items
 		-- 보상 칸은 최대 7개(Loot0~6). Loot7은 쓰지 않는다. 받은 칸 수에 맞춰 보상 판 가운데로 모은다(CenterLoot).
 		for k = 0, 7 do
@@ -395,6 +409,22 @@ script ResultPopupLogic extends Logic
 				if it.tag ~= nil then label = it.tag end
 				local color = Color(0.141, 0.169, 0.212, 1)
 				if it.tag == "NEW" or it.plus then color = Color(0.204, 0.498, 0.141, 1) end
+				-- 특수 카드: 칸과 글자를 등급 색으로. 이름은 숫자보다 길어 글자 칸을 넓힌다
+				local tile = Color(1, 1, 1, 1)
+				if it.card ~= nil then
+					local gc = Color.FromHexCode(_SpecialCardLogic:Pick(_SpecialCardLogic.GradeHex, it.card))
+					tile = Color(0.35 + gc.r * 0.65, 0.35 + gc.g * 0.65, 0.35 + gc.b * 0.65, 1)
+					color = Color(gc.r * 0.68, gc.g * 0.68, gc.b * 0.68, 1)
+				end
+				local slotE = self:E(p)
+				if isvalid(slotE) and isvalid(slotE.SpriteGUIRendererComponent) then slotE.SpriteGUIRendererComponent.Color = tile end
+				local cntE = self:E(p .. "/Loot" .. tostring(k) .. "Count")
+				if isvalid(cntE) then
+					local w = it.card ~= nil and self.LootCardW or self.LootCountW
+					local cr = cntE.UITransformComponent
+					if cr.RectSize.x ~= w then cr.RectSize = Vector2(w, cr.RectSize.y) end
+					cntE.TextGUIRendererComponent.FontSize = it.card ~= nil and 20 or 22
+				end
 				self:SetText(p .. "/Loot" .. tostring(k) .. "Count", label, color)
 			end
 		end
@@ -410,7 +440,7 @@ script ResultPopupLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method string FillKey(Component mgr)
 		-- 결과 값이 채운 뒤 바뀌었는지(늦은 Sync) 보는 키.
-		return tostring(mgr.ResultFloor) .. ":" .. tostring(mgr.ResultStarsPrev) .. ":" .. tostring(mgr.ResultStarsNow) .. ":" .. tostring(mgr.IsStageClear) .. ":" .. tostring(mgr.ResultStarRun) .. ":" .. tostring(mgr.ResultPartyStats) .. ":" .. tostring(mgr.ResultExtras)
+		return tostring(mgr.ResultFloor) .. ":" .. tostring(mgr.ResultStarsPrev) .. ":" .. tostring(mgr.ResultStarsNow) .. ":" .. tostring(mgr.IsStageClear) .. ":" .. tostring(mgr.ResultStarRun) .. ":" .. tostring(mgr.ResultPartyStats) .. ":" .. tostring(mgr.ResultExtras) .. ":" .. tostring(mgr.ResultNewCards)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -473,9 +503,9 @@ script ResultPopupLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method table ParseExtras(string raw)
-		-- 서버 ResultExtras "S=칸:스킬Id:레벨,…;T=칸:효과 키:횟수:수치,…;G=Id:등급:강화/…/…;F=효과 키:수치,…;Y=탐욕 장 수:공격력 %" 풀기.
-		-- → { skills[칸] = { {id, lv} }, stats[칸] = { {key, n, v} }, gear[1~3] = {id, tier, enh}(빈 칸 nil), fx = { {key, v} }, greedN, greedPct }
-		local ex = { skills = { {}, {}, {} }, stats = { {}, {}, {} }, gear = {}, fx = {}, greedN = 0, greedPct = "0" }
+		-- 서버 ResultExtras "S=칸:스킬Id:레벨,…;T=칸:효과 키:횟수:수치,…;G=Id:등급:강화/…/…;F=효과 키:수치,…" 풀기.
+		-- → { skills[칸] = { {id, lv} }, stats[칸] = { {key, n, v} }, gear[1~3] = {id, tier, enh}(빈 칸 nil), fx = { {key, v} } }
+		local ex = { skills = { {}, {}, {} }, stats = { {}, {}, {} }, gear = {}, fx = {} }
 		for sec, body in string.gmatch(raw .. ";", "(%a)=([^;]*);") do
 			if sec == "S" then
 				for slot, id, lv in string.gmatch(body, "(%d):([%w_]+):(%d+)") do
@@ -496,12 +526,6 @@ script ResultPopupLogic extends Logic
 				end
 			elseif sec == "F" then
 				for key, v in string.gmatch(body, "(%w+):([%-%d%.]+)") do table.insert(ex.fx, { key = key, v = v }) end
-			elseif sec == "Y" then
-				local n, pct = string.match(body, "^(%d+):([%d%.]+)$")
-				if n ~= nil then
-					ex.greedN = math.floor(tonumber(n) or 0)
-					ex.greedPct = pct
-				end
 			end
 		end
 		return ex
@@ -572,8 +596,8 @@ script ResultPopupLogic extends Logic
 			local on = value > 0
 			if fill.Enable ~= on then fill:SetEnable(on) end
 			if on then
-				local w = math.max(self.GaugeMin, math.min(self.GaugeW, self.GaugeW * ratio))
-				fill.UITransformComponent.RectSize = Vector2(w, self.GaugeH)
+				_GaugeLogic:Height(fill, self.GaugeH)
+				_GaugeLogic:Width(fill, self.GaugeW, ratio, self.GaugeMin)
 			end
 		end
 		self:SetText(p .. "/G" .. tostring(g) .. "/Val", value > 0 and self:BigNum(value) or "-", nil)
@@ -667,8 +691,8 @@ script ResultPopupLogic extends Logic
 	@ExecSpace("ClientOnly")
 	method boolean FillGear(Component mgr)
 		-- 판 안 장비 줄: 칸 3개(빈 칸 = 빈 칸 판 + 글자 그림, 찬 칸 = 등급 바탕·아이콘·등급 테두리·강화 글자) + 장비로 오른 능력치(기호 + 수치).
-		-- 탐욕(파티 전체 능력치 카드)도 여기에 한 번만 보인다(어두운 칸 + 찍은 횟수). 줄을 보일지 돌려준다(상점·장비가 켜진 판이거나 내용이 있을 때).
-		local ex = self._T.ex or { gear = {}, fx = {}, greedN = 0, greedPct = "0" }
+		-- 줄을 보일지 돌려준다(상점·장비가 켜진 판이거나 내용이 있을 때).
+		local ex = self._T.ex or { gear = {}, fx = {} }
 		local frames = _FloorGearHUDLogic:Split(_FloorGearHUDLogic.GradeFrameRUIDs)
 		local bgs = _FloorGearHUDLogic:Split(_FloorGearHUDLogic.GradeBgRUIDs)
 		local filled = 0
@@ -694,10 +718,8 @@ script ResultPopupLogic extends Logic
 				if g.enh > 0 then self:SetText(p .. "/Enh", "+" .. tostring(g.enh), nil) end
 			end
 		end
-		-- 능력치 칸 목록: 탐욕(있으면 맨 앞) + 장비 효과 합
-		local chips = {}
-		if ex.greedN > 0 then table.insert(chips, { key = "Greed", v = ex.greedPct, n = ex.greedN }) end
-		for _, f in ipairs(ex.fx) do table.insert(chips, { key = f.key, v = f.v, n = 0 }) end
+		-- 능력치 칸 목록: 장비 효과 합
+		local chips = ex.fx
 		self._T.fxChips = chips
 		local shown = math.min(#chips, self.FxMax)
 		for i = 1, self.FxMax do
@@ -712,8 +734,7 @@ script ResultPopupLogic extends Logic
 					if badge ~= nil then _IconLogic:Set(ic, badge.icon) end
 				end
 				self:SetText(p .. "/V", "+" .. ch.v .. "%", nil)
-				self:Show(p .. "/N", ch.n > 0)
-				if ch.n > 0 then self:SetText(p .. "/N", tostring(ch.n), nil) end
+				self:Show(p .. "/N", false)
 			end
 		end
 		self:Show("GearRow/GDiv", shown > 0)
@@ -775,16 +796,12 @@ script ResultPopupLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowFxTip(integer i)
-		-- 장비로 오른 능력치 칸 툴팁: 능력치 이름 + 수치. 탐욕은 찍은 장 수와 파티 공격력.
+		-- 장비로 오른 능력치 칸 툴팁: 능력치 이름 + 수치.
 		local e = self:E("GearRow/Fx" .. tostring(i))
 		local ch = (self._T.fxChips or {})[i]
 		if not isvalid(e) or ch == nil then return end
 		local badge = _RunShopUILogic:StatBadge(ch.key)
-		if ch.key == "Greed" then
-			_TooltipLogic:ShowText(e, "탐욕", tostring(ch.n) .. "장 · 파티 공격력 <color=#9BF07A>+" .. ch.v .. "%</color>")
-		else
-			_TooltipLogic:ShowText(e, badge ~= nil and badge.name or ch.key, "판 안 장비 <color=#9BF07A>+" .. ch.v .. "%</color>")
-		end
+		_TooltipLogic:ShowText(e, badge ~= nil and badge.name or ch.key, "판 안 장비 <color=#9BF07A>+" .. ch.v .. "%</color>")
 		log("[VRF] result fx tip i=" .. tostring(i) .. " key=" .. ch.key)
 	end
 
@@ -872,10 +889,10 @@ script ResultPopupLogic extends Logic
 	method table RunRewardItems(Component mgr, boolean bossRun)
 		-- 이번 판 실제 획득 보상 목록 { icon, name, n, center?, cube? } (결과 창·전투 HUD 보상 상자 공용, 서버 Sync 누적값 그대로).
 		local items = {}
-		-- 금색 메소(아웃게임 재화)를 맨 앞에. 스킬북은 보상에서 제거되어 표시하지 않는다.
+		-- 메소(아웃게임 재화)를 맨 앞에. 스킬북은 보상에서 제거되어 표시하지 않는다.
 		-- 2026-12-06: 계정 경험치를 보상 칸 맨 앞에 (아이콘 = 예전 경험의 서 그림). 저장 확인 전에도 받을 양을 보여 준다.
 		if mgr.ResultAccountExp ~= nil and mgr.ResultAccountExp > 0 then table.insert(items, { icon = self.IconAccountExp, name = "계정 경험치", n = mgr.ResultAccountExp, center = true, plus = true, tip = "계정 레벨을 올립니다" }) end
-		if mgr.RunGoldMeso > 0 then table.insert(items, { icon = self.IconGoldMeso, name = "금색 메소", n = mgr.RunGoldMeso, center = true }) end
+		if mgr.RunGoldMeso > 0 then table.insert(items, { icon = self.IconGoldMeso, name = "메소", n = mgr.RunGoldMeso, center = true }) end
 		if mgr.RunDiamonds > 0 then table.insert(items, { icon = self.IconDiamond, name = "다이아", n = mgr.RunDiamonds }) end
 		if mgr.RunFeathers > 0 then table.insert(items, { icon = self.IconFeather, name = "깃털", n = mgr.RunFeathers }) end
 		-- 탑의 열쇠(층 클리어 때 확률로 받은 것만. 별 보상은 다이아만)

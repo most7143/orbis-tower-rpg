@@ -251,6 +251,10 @@
 | `gold_star1`~`gold_star5` | 황금 진열 금테 카드 차례 등장(1~5장째, 단계별) | `UI.img/EnchantStar1~5` 원본 직접 올림(2026-12-10). 원본 1·2는 같은 파일 | 1·2 `144c6e494ee94178a3e4eaa2ff69bfa0` / 3 `6811f09449c7425aa48adece57ea9f76` / 4 `4af01c25c2da4d9d911225fbc98dd12a` / 5 `f7af66569ff847d8a05bab83f742a93f` (etc) | 0.55 | — |
 | `gold_buy` | 금테 카드 구매·무료 리롤 당첨 | `UI.img/EnchantStarSuccess` 원본 직접 올림(2026-12-10) | `5d35246406a646eaa9a5ce0ed0a1691f` (etc) | 0.55 | — |
 | `gold_triple` | 황금 삼연 마지막 | `UI.img/EnchantStarSuccess` | `5d35246406a646eaa9a5ce0ed0a1691f` (gold_buy 와 같음) | 0.6 | — |
+| `meteor` | 특수 카드 운석 착지 | `Mob.img/9300166/Attack1` | `21447d43e2ab4c4b99539c4f83d54e74` (bomb 와 같음) | 0.5 | — |
+| `execute` | 특수 카드 처형 | 펫 스킬 '사신의 낫' 타격음 | `d8cdda1f13b1440c88b32af0126e0326` | 0.5 | — |
+| `pinkbean` | 특수 카드 핑크빈 공격 | `Skill.img/2321007/Hit` | `8b83542fac064814ad12e45287fdf222` | 0.5 | — |
+| `time_stop` | 특수 카드 시간 정지 | `Skill.img/2311009/Use` | `fe9cae1a0dc7417092b46f189b80110b` | 0.55 | — |
 | `gold_jackpot` | 황금 진열 대박(금테·메소 비 마지막) | `UI.img/ArtifactGradeUp` (원본 `ExceptionalSuccess` 는 `EnchantSuccess` 와 같은 파일이라 이 소리 유지) | `e5af6c31d3684a1bab393d850da64b38` | 0.65 | — |
 
 - 팝업 닫힘(`UI.img/MenuDown` 0.182)은 별도 소리 없음 — 닫기 클릭음이 이미 난다.

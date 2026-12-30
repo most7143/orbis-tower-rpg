@@ -4,6 +4,34 @@ script MysteryUILogic extends Logic
 	-- 물음표 사건 화면 (MysteryUI.ui): 판 상태가 MYSTERY일 때 열린다. 받는다 / 지나친다.
 	property string RootPath = "/ui/MysteryUI"
 
+	-- 도박꾼 슬롯머신(2026-12-28): 릴 3칸이 함께 돌다가 왼쪽부터 ReelStops 초에 하나씩 멈춘다. 결과는 서버가 정하고(GambleResult) 릴은 그에 맞춰 멈춘다.
+	-- 그림·RUID: output/ui/gamble_slot/manifest.json, 화면 묶음 /ui/MysteryUI/Slot (빌드 .builder-work/gamble_slot/build.cjs)
+	property string ReelStops = "0.6|1.2|1.8"
+	-- 앞 두 칸이 같은 그림이면 마지막 칸이 더 도는 초(서버 RunConfig GambleTeaseSec 와 같은 값)
+	property number ReelTease = 0.8
+	-- 도는 칸은 흐리게, 멈춘 칸은 또렷하게(왼쪽부터 결과가 하나씩 정해지는 것이 보이게)
+	property number ReelSpinAlpha = 0.45
+	-- 도는 동안 그림 하나가 칸을 지나가는 시간(초) · 위→아래로 움직이는 거리(px) · 멈출 때 위에서 내려앉는 거리(px)와 시간(초)
+	property number ReelStep = 0.07
+	property number ReelTravel = 150
+	property number ReelSettleDist = 22
+	property number ReelSettleTime = 0.09
+	-- 전구 틀: 평소 / 도는 중 두 장 번갈아 / 당첨 두 장 번갈아, 번갈아 바뀌는 간격(초)
+	property string FrameIdleRUID = "2c9bf997421642218c5b2db54410c4d3"
+	property string FrameSpinA = "b22ecf0b81a44b74ae4973bb0e30301e"
+	property string FrameSpinB = "30cd886b90034e728601cb0946bf0c11"
+	property string FrameWinA = "2efca1610d254ae7b8d3a9f05912ebb9"
+	property string FrameWinB = "30cd886b90034e728601cb0946bf0c11"
+	property number FrameBlink = 0.1
+	-- 릴 그림 4종: 7(잭팟) · 별(대박) · 은메소(성공) · 꽝
+	property string ReelSevenRUID = "9a05cfc4a5b44266a249d4be96750701"
+	property string ReelStarRUID = "e3ee1e458fa84c54b1d8efb534e3fb9e"
+	property string ReelMesoRUID = "5964ed26484b43568b651fdf92865ab7"
+	property string ReelMissRUID = "bb251f08e6fd4de88caaafb35867c276"
+
+	-- 특수 카드 '폭탄 뒤집기'(2026-12-30): 카드 6장, 서버 BombInfo 를 그대로 그린다. 화면 묶음 /ui/MysteryUI/Bomb (빌드 .builder-work/special_card_v2/build_ui.cjs)
+	property string BombIconRUID = "6801da5c1734464c9de82cfd2a6d9244"
+
 	@HideFromInspector
 	property table handlers = {}
 
@@ -13,13 +41,15 @@ script MysteryUILogic extends Logic
 		self.handlers = {}
 		self:Bind("Win/Accept", true)
 		self:Bind("Win/Skip", false)
-		-- 3단계 B: 도박꾼 대박 내기 (파랑)
-		self:Bind("Win/Bet2", true)
+		-- Win/Bet2(옛 도박꾼 대박 버튼)는 화면 파일에 남아 있지만 늘 꺼 둔다(LayoutButtons). 도박꾼은 슬롯 창
+		self:BindSlot()
+		self:BindBomb()
+		self._T.spin = nil
 		self._T.shown = nil
 		self._T.gambleSeq = nil
 		self._T.seq = -1
 		-- 시작할 때는 연출 없이 바로 숨긴다
-		for _, n in ipairs({ "Dim", "Win" }) do
+		for _, n in ipairs({ "Dim", "Win", "Slot", "Bomb" }) do
 			local e = _EntityService:GetEntityByPath(self.RootPath .. "/" .. n)
 			if isvalid(e) then e:SetEnable(false) end
 		end
@@ -37,15 +67,8 @@ script MysteryUILogic extends Logic
 			if accept then _UISoundLogic:Play("reward_get") else _UISoundLogic:PlayClick() end
 			local mgr = self:GetManager()
 			if mgr ~= nil and mgr.RunState == "MYSTERY" then
-				-- 3단계 B 도박꾼: 받는다 자리 = 안전(1), Bet2 = 대박(2)
-				if accept and mgr.MysteryId == "gamble" then
-					local kind = 1
-					if e.Name == "Bet2" then kind = 2 end
-					mgr:RequestGamble(kind)
-					log("[VRF] gamble click kind=" .. tostring(kind))
-				else
-					mgr:RequestMystery(accept)
-				end
+				-- 도박꾼은 슬롯 창(BindSlot)에서 따로 처리한다
+				mgr:RequestMystery(accept)
 				-- 받는다: 획득 연출(창이 닫혀도 보이게 루트 노드)
 				if accept then
 					_MainPanelLogic:UiFx(_EntityService:GetEntityByPath(self.RootPath .. "/FxGet"), "fx_get")
@@ -79,29 +102,50 @@ script MysteryUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Show(boolean on)
-		-- 화면 켜기/끄기.
-		if self._T.shown == on then return end
+		-- 화면 켜기/끄기. 슬롯머신이면 Slot, 폭탄 뒤집기면 Bomb, 다른 사건은 원래 창(Win).
+		local mgr = self:GetManager()
+		local want = ""
+		if on then
+			want = "Win"
+			if mgr ~= nil and mgr.MysteryId == "gamble" then want = "Slot" end
+			if mgr ~= nil and mgr.MysteryId == "bomb" then want = "Bomb" end
+			-- 사건 Id 가 비어 있는 순간(끝 처리 중이거나 동기화가 아직): 떠 있던 창을 그대로 두고, 아직 안 떴으면 Id 가 올 때까지 기다린다
+			if mgr == nil or mgr.MysteryId == "" then
+				if self._T.shown then return end
+				on = false
+			end
+		end
+		if self._T.shown == on and (not on or self._T.box == want) then return end
 		self._T.shown = on
 		local dim = _EntityService:GetEntityByPath(self.RootPath .. "/Dim")
-		local win = _EntityService:GetEntityByPath(self.RootPath .. "/Win")
+		local old = nil
+		if self._T.box ~= nil and self._T.box ~= "" then old = _EntityService:GetEntityByPath(self.RootPath .. "/" .. self._T.box) end
 		if on then
+			local win = _EntityService:GetEntityByPath(self.RootPath .. "/" .. want)
+			-- 다른 창이 떠 있었으면(사건이 바로 바뀜) 그 창은 바로 끈다
+			if isvalid(old) and self._T.box ~= want then old:SetEnable(false) end
+			self._T.box = want
 			if isvalid(dim) then dim:SetEnable(true) end
+			if want == "Slot" then self:SlotReset() end
+			if want == "Bomb" then self:BombReset() end
 			if isvalid(win) then win:SetEnable(true) end
 			-- 키트 공통 팝업 열림 연출 + 열림 소리
 			_MainPanelLogic:PopupOpen(win)
 			_UISoundLogic:Play("popup_open")
+			log("[VRF] mystery show box=" .. want)
 		else
 			-- 닫힘 연출: 창은 위로 사라지고, 끝나면(다시 열리지 않았을 때) 어둡게 판도 끈다
-			_MainPanelLogic:PopupClose(win, function()
+			self._T.spin = nil
+			_MainPanelLogic:PopupClose(old, function()
 				if not self._T.shown and isvalid(dim) then dim:SetEnable(false) end
 			end)
-			if not isvalid(win) and isvalid(dim) then dim:SetEnable(false) end
+			if not isvalid(old) and isvalid(dim) then dim:SetEnable(false) end
 		end
 	end
 
 	@ExecSpace("ClientOnly")
 	method void OnUpdate(number delta)
-		-- 물음표 상태에서만 보이고, 사건이 바뀌면 그림·설명·효과 칸을 채운다.
+		-- 물음표 상태에서만 보이고, 사건이 바뀌면 그림·설명·효과 칸을 채운다. 도박꾼이면 슬롯 창을 갱신한다.
 		if (self._T.healT or 0) > 0 then
 			self._T.healT = self._T.healT - delta
 			if self._T.healT <= 0 then
@@ -110,35 +154,507 @@ script MysteryUILogic extends Logic
 			end
 		end
 		local mgr = self:GetManager()
-		-- 3단계 B: 도박 결과 신호(처음 본 값은 기준만) → 결과별 소리
+		local on = mgr ~= nil and mgr.RunState == "MYSTERY"
+		self:Show(on)
+		-- 도박 결과 신호(처음 본 값은 기준만) → 릴 돌리기 시작
 		if mgr ~= nil then
 			if self._T.gambleSeq == nil then
 				self._T.gambleSeq = mgr.GambleSeq
 			elseif mgr.GambleSeq ~= self._T.gambleSeq then
 				self._T.gambleSeq = mgr.GambleSeq
-				local res = mgr.GambleResult
-				local sfx = "fail"
-				if res == 2 then sfx = "gold_jackpot" elseif res == 1 then sfx = "meso_get" end
-				_UISoundLogic:Play(sfx)
-				-- 단순함 점검 F3: 가장 큰 대박(도박꾼 대박)은 창이 닫혀도 보이게 화면 위 배너
-				if res == 2 then _BattleHUDLogic:ShowRuleBanner(mgr.GreedIconRUID, "대박 +" .. tostring(mgr.GambleGain), "") end
-				log("[VRF] gamble fx result=" .. tostring(res) .. " sfx=" .. sfx)
+				if on and self._T.box == "Slot" then self:SlotStart() end
 			end
 		end
-		local on = mgr ~= nil and mgr.RunState == "MYSTERY"
-		self:Show(on)
-		-- 3단계 B: 건 메소 동기화가 늦게 와도 버튼 활성 상태를 맞춘다
-		if on and mgr.MysteryId == "gamble" and self._T.seq == mgr.MysterySeq then
-			local acc = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Accept")
-			local bet = _EntityService:GetEntityByPath(self.RootPath .. "/Win/Bet2")
-			local can = mgr.MysteryBet > 0
-			if isvalid(acc) and acc.ButtonComponent.Enable ~= can then acc.ButtonComponent.Enable = can end
-			if isvalid(bet) and bet.ButtonComponent.Enable ~= can then bet.ButtonComponent.Enable = can end
+		if not on then return end
+		if self._T.box == "Slot" then
+			self:SlotUpdate(delta, mgr)
+			if self._T.seq ~= mgr.MysterySeq then
+				self._T.seq = mgr.MysterySeq
+				log("[VRF] mystery fill gamble slot")
+			end
+			return
 		end
-		if not on or self._T.seq == mgr.MysterySeq then return end
+		if self._T.box == "Bomb" then
+			self._T.seq = mgr.MysterySeq
+			self:BombDraw(mgr)
+			return
+		end
+		if self._T.seq == mgr.MysterySeq then return end
 		self._T.seq = mgr.MysterySeq
 		local raw = string.gsub(mgr.MysteryText, "\\n", "\n")
 		self:Fill(mgr.MysteryId, raw)
+	end
+
+	-- ───────────────────────── 도박꾼 슬롯머신 ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Entity SlotE(string sub)
+		-- 슬롯 창 안 엔티티.
+		return _EntityService:GetEntityByPath(self.RootPath .. "/Slot/" .. sub)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BindSlot()
+		-- 슬롯 창 버튼 연결: [동전 넣기] = 한 번 돌리기, [닫기] = 그냥 지나침, 보상표 줄 = 툴팁.
+		local ins = self:SlotE("Insert")
+		if isvalid(ins) then
+			local h = ins:ConnectEvent(ButtonClickEvent, function()
+				local mgr = self:GetManager()
+				if mgr == nil or mgr.RunState ~= "MYSTERY" or mgr.MysteryId ~= "gamble" then return end
+				if self._T.spin ~= nil or self._T.sent or mgr.MysteryBet <= 0 then return end
+				-- 누른 순간 두 버튼을 잠근다(서버 결과 신호가 오면 릴이 돈다)
+				self._T.sent = true
+				self:SlotButtons(false, false)
+				_UISoundLogic:Play("buy")
+				mgr:RequestGamble(1)
+				log("[VRF] gamble slot click insert bet=" .. tostring(mgr.MysteryBet))
+			end)
+			table.insert(self.handlers, { e = ins, h = h })
+		end
+		local leave = self:SlotE("Leave")
+		if isvalid(leave) then
+			local h = leave:ConnectEvent(ButtonClickEvent, function()
+				local mgr = self:GetManager()
+				if mgr == nil or mgr.RunState ~= "MYSTERY" or mgr.MysteryId ~= "gamble" then return end
+				if self._T.spin ~= nil or self._T.sent then return end
+				self._T.sent = true
+				self:SlotButtons(false, false)
+				_UISoundLogic:PlayClick()
+				mgr:RequestMystery(false)
+				log("[VRF] gamble slot click leave")
+			end)
+			table.insert(self.handlers, { e = leave, h = h })
+		end
+		local pay = self:SlotE("Pay")
+		if isvalid(pay) then
+			local h = pay:ConnectEvent(ButtonClickEvent, function()
+				_UISoundLogic:PlayClick()
+				self:SlotPayTip()
+			end)
+			table.insert(self.handlers, { e = pay, h = h })
+			_TooltipLogic:Register(pay, function() self:SlotPayTip() end)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table SlotInfo()
+		-- 서버가 보낸 보상표("확률들;배수들", 잭팟|대박|성공|본전|꽝) → { chance = {..}, mul = {..} } 글자 표. 없으면 기본값.
+		local mgr = self:GetManager()
+		local raw = "5|12|33|15|35;5|3|2|1|0"
+		if mgr ~= nil and mgr.GambleSlotInfo ~= nil and mgr.GambleSlotInfo ~= "" then raw = mgr.GambleSlotInfo end
+		local out = { chance = {}, mul = {} }
+		local part = 0
+		for seg in string.gmatch(raw, "[^;]+") do
+			part = part + 1
+			for v in string.gmatch(seg, "[^|]+") do
+				if part == 1 then table.insert(out.chance, v) elseif part == 2 then table.insert(out.mul, v) end
+			end
+		end
+		for k = 1, 5 do
+			out.chance[k] = out.chance[k] or "0"
+			out.mul[k] = out.mul[k] or "0"
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotPayTip()
+		-- 보상표 툴팁: 조합별 배수와 확률.
+		local pay = self:SlotE("Pay")
+		if not isvalid(pay) then return end
+		local t = self:SlotInfo()
+		local body = "7 셋: 건 은메소 ×" .. t.mul[1] .. " (" .. t.chance[1] .. "%)\n"
+			.. "별 셋: ×" .. t.mul[2] .. " (" .. t.chance[2] .. "%)\n"
+			.. "은메소 셋: ×" .. t.mul[3] .. " (" .. t.chance[3] .. "%)\n"
+			.. "같은 그림 둘: 본전 (" .. t.chance[4] .. "%)\n"
+			.. "꽝: 건 은메소를 잃음 (" .. t.chance[5] .. "%)"
+		_TooltipLogic:ShowText(pay, "보상표", body)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table SlotSymbols()
+		-- 릴 그림 표: 키 → { RUID, 표시 폭, 표시 높이 } (올린 그림 비율 그대로).
+		return {
+			seven = { self.ReelSevenRUID, 120, 120 },
+			star = { self.ReelStarRUID, 110, 100 },
+			meso = { self.ReelMesoRUID, 112, 96 },
+			miss = { self.ReelMissRUID, 120, 120 }
+		}
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotSetSymbol(integer reel, string key, number y)
+		-- 릴 칸 그림 바꾸기 + 세로 위치(칸 가운데 기준).
+		local ic = self:SlotE("Reels/R" .. tostring(reel) .. "/Icon")
+		if not isvalid(ic) then return end
+		local sym = self:SlotSymbols()[key]
+		if sym == nil then return end
+		_IconLogic:Set(ic, sym[1])
+		local ut = ic.UITransformComponent
+		if ut.RectSize.x ~= sym[2] or ut.RectSize.y ~= sym[3] then ut.RectSize = Vector2(sym[2], sym[3]) end
+		ut.anchoredPosition = Vector2(0, y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotReelAlpha(integer reel, number a)
+		-- 릴 그림 진하기: 도는 중 흐림 / 멈춤 또렷.
+		local ic = self:SlotE("Reels/R" .. tostring(reel) .. "/Icon")
+		if isvalid(ic) and math.abs(ic.SpriteGUIRendererComponent.Color.a - a) > 0.01 then ic.SpriteGUIRendererComponent.Color = Color(1, 1, 1, a) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotFrame(string ruid)
+		-- 전구 틀 그림 바꾸기(같은 캔버스라 위치·크기는 그대로).
+		local f = self:SlotE("Frame")
+		if isvalid(f) and f.SpriteGUIRendererComponent.ImageRUID.DataId ~= ruid then f.SpriteGUIRendererComponent.ImageRUID = DataRef(ruid) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotButtons(boolean canInsert, boolean canLeave)
+		-- 두 버튼 활성/비활성(비활성은 입력도 막힌다 — 공용 버튼 로직이 글자를 흐리게 한다).
+		local ins = self:SlotE("Insert")
+		local leave = self:SlotE("Leave")
+		if isvalid(ins) and ins.ButtonComponent.Enable ~= canInsert then ins.ButtonComponent.Enable = canInsert end
+		if isvalid(leave) and leave.ButtonComponent.Enable ~= canLeave then leave.ButtonComponent.Enable = canLeave end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotReset()
+		-- 슬롯 창을 처음 모습으로: 릴은 서로 다른 그림(은메소·7·별), 전구 꺼짐, 보상표 줄 보임, 결과 줄 숨김.
+		self._T.spin = nil
+		self._T.sent = false
+		self._T.betShown = nil
+		local first = { "meso", "seven", "star" }
+		for i = 1, 3 do
+			self:SlotSetSymbol(i, first[i], 0)
+			self:SlotReelAlpha(i, 1)
+		end
+		self:SlotFrame(self.FrameIdleRUID)
+		local pay = self:SlotE("Pay")
+		local res = self:SlotE("Result")
+		if isvalid(pay) then pay:SetEnable(true) end
+		if isvalid(res) then res:SetEnable(false) end
+		local t = self:SlotInfo()
+		for k = 1, 3 do
+			local te = self:SlotE("Pay/E" .. tostring(k) .. "/Text")
+			if isvalid(te) then te.TextGUIRendererComponent.Text = "×" .. t.mul[k] end
+		end
+		log("[VRF] gamble slot reset pay=" .. t.mul[1] .. "/" .. t.mul[2] .. "/" .. t.mul[3])
+	end
+
+	@ExecSpace("ClientOnly")
+	method table SlotFinal(integer res)
+		-- 결과 값 → 멈출 그림 3개. 3 잭팟 = 7 셋, 2 대박 = 별 셋, 1 성공 = 은메소 셋, 4 본전 = 앞 두 칸 같고 마지막만 다름, 0 꽝 = 셋 다 다름(우연히 맞아 보이지 않게).
+		if res == 3 then return { "seven", "seven", "seven" } end
+		if res == 2 then return { "star", "star", "star" } end
+		if res == 1 then return { "meso", "meso", "meso" } end
+		local all = { "seven", "star", "meso", "miss" }
+		if res == 4 then
+			local a = all[_UtilLogic:RandomIntegerRange(1, 3)]
+			local rest = {}
+			for _, k in ipairs(all) do
+				if k ~= a then table.insert(rest, k) end
+			end
+			return { a, a, rest[_UtilLogic:RandomIntegerRange(1, #rest)] }
+		end
+		-- 꽝: 네 그림 중 하나를 빼고 섞는다(셋 다 다름). 꽝 그림이 빠졌으면 마지막 칸을 꽝 그림으로 바꿔 꽝임이 보이게 한다
+		local pool = { "seven", "star", "meso", "miss" }
+		table.remove(pool, _UtilLogic:RandomIntegerRange(1, 4))
+		for i = 3, 2, -1 do
+			local j = _UtilLogic:RandomIntegerRange(1, i)
+			local tmp = pool[i]
+			pool[i] = pool[j]
+			pool[j] = tmp
+		end
+		local hasMiss = false
+		for _, k in ipairs(pool) do
+			if k == "miss" then hasMiss = true end
+		end
+		if not hasMiss then pool[3] = "miss" end
+		return pool
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotStart()
+		-- 서버 결과 신호를 받음: 릴 3칸을 돌리기 시작한다. 결과 값은 멈출 때 읽는다(동기화 순서와 무관하게).
+		local stops = {}
+		for v in string.gmatch(self.ReelStops, "[^|]+") do table.insert(stops, tonumber(v) or 0) end
+		for k = #stops + 1, 3 do stops[k] = (stops[k - 1] or 0.2) + 0.3 end
+		self._T.spin = { t = 0, stops = stops, stopped = { false, false, false }, settle = { 0, 0, 0 }, final = nil, done = false, blinkT = 0, blinkOn = false, win = false }
+		self._T.sent = true
+		self:SlotButtons(false, false)
+		_UISoundLogic:Play("reroll")
+		log("[VRF] gamble slot spin start stops=" .. self.ReelStops)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotUpdate(number delta, Component mgr)
+		-- 슬롯 창 매 프레임: 건 은메소·버튼 상태, 릴 돌리기·멈춤, 전구 깜빡임, 결과 줄.
+		local sp = self._T.spin
+		if sp == nil then
+			-- 대기: 건 은메소 숫자와 버튼 활성(은메소 0 이면 [동전 넣기] 비활성)
+			if self._T.betShown ~= mgr.MysteryBet then
+				self._T.betShown = mgr.MysteryBet
+				local be = self:SlotE("Insert/Bet")
+				if isvalid(be) then be.TextGUIRendererComponent.Text = tostring(mgr.MysteryBet) end
+				log("[VRF] gamble slot bet=" .. tostring(mgr.MysteryBet) .. " can=" .. tostring(mgr.MysteryBet > 0))
+			end
+			if not self._T.sent then self:SlotButtons(mgr.MysteryBet > 0, true) end
+			return
+		end
+		sp.t = sp.t + delta
+		local order = { "meso", "seven", "star", "miss" }
+		for i = 1, 3 do
+			if not sp.stopped[i] then
+				if sp.t >= sp.stops[i] then
+					-- 멈춤: 서버 결과에 맞는 그림으로 바꾸고 위에서 살짝 내려앉는다
+					if sp.final == nil then
+						sp.res = mgr.GambleResult
+						sp.gain = mgr.GambleGain
+						sp.final = self:SlotFinal(sp.res)
+						log("[VRF] gamble slot final res=" .. tostring(sp.res) .. " gain=" .. tostring(sp.gain) .. " reels=" .. table.concat(sp.final, ","))
+					end
+					sp.stopped[i] = true
+					sp.settle[i] = self.ReelSettleTime
+					self:SlotSetSymbol(i, sp.final[i], self.ReelSettleDist)
+					self:SlotReelAlpha(i, 1)
+					if i == 2 and sp.final[1] == sp.final[2] then sp.stops[3] = sp.stops[3] + self.ReelTease end
+					_UISoundLogic:Play("lock")
+					log("[VRF] gamble slot stop reel=" .. tostring(i) .. " t=" .. string.format("%.2f", sp.t) .. " sym=" .. sp.final[i])
+				else
+					-- 도는 중: 그림이 위→아래로 지나가고 한 칸 지날 때마다 다음 그림으로 바뀐다(칸마다 엇갈리게)
+					local ph = sp.t / math.max(0.02, self.ReelStep) + (i - 1) * 0.37
+					local n = math.floor(ph)
+					local frac = ph - n
+					local key = order[(n + i) % 4 + 1]
+					self:SlotSetSymbol(i, key, (0.5 - frac) * self.ReelTravel)
+					self:SlotReelAlpha(i, self.ReelSpinAlpha)
+				end
+			elseif sp.settle[i] > 0 then
+				sp.settle[i] = math.max(0, sp.settle[i] - delta)
+				local k = sp.settle[i] / math.max(0.01, self.ReelSettleTime)
+				self:SlotSetSymbol(i, sp.final[i], self.ReelSettleDist * k * k)
+			end
+		end
+		-- 전구 틀: 도는 중·당첨이면 두 장을 번갈아
+		sp.blinkT = sp.blinkT + delta
+		if sp.blinkT >= self.FrameBlink then
+			sp.blinkT = 0
+			sp.blinkOn = not sp.blinkOn
+		end
+		if not sp.done then
+			self:SlotFrame(sp.blinkOn and self.FrameSpinB or self.FrameSpinA)
+		elseif sp.win then
+			self:SlotFrame(sp.blinkOn and self.FrameWinB or self.FrameWinA)
+		end
+		if not sp.done and sp.stopped[3] then
+			sp.done = true
+			self:SlotResult(sp, mgr)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SlotResult(table sp, Component mgr)
+		-- 릴이 다 멈춤: 결과 줄(+N / -N), 결과 소리, 3개 일치면 전구 반짝임, 대박·잭팟은 화면 위 배너.
+		local res = sp.res or 0
+		local gain = sp.gain or 0
+		sp.win = res == 1 or res == 2 or res == 3
+		if not sp.win then self:SlotFrame(self.FrameIdleRUID) end
+		local pay = self:SlotE("Pay")
+		local row = self:SlotE("Result")
+		if _TooltipLogic:IsShowing(pay) then _TooltipLogic:Hide() end
+		if isvalid(pay) then pay:SetEnable(false) end
+		if isvalid(row) then
+			local te = self:SlotE("Result/Text")
+			if isvalid(te) then
+				local txt = "+" .. tostring(gain)
+				local col = Color(1, 0.88, 0.4, 1)
+				if gain < 0 then
+					txt = tostring(gain)
+					col = Color(1, 0.45, 0.42, 1)
+				elseif gain == 0 then
+					txt = "±0"
+					col = Color(0.86, 0.89, 0.94, 1)
+				end
+				te.TextGUIRendererComponent.Text = txt
+				te.TextGUIRendererComponent.FontColor = col
+			end
+			_IconLogic:Set(self:SlotE("Result/Icon"), self.ReelMesoRUID)
+			row:SetEnable(true)
+			-- 등장: 아래에서 올라오며 나타남(크기 변화 없음). 사라짐은 창 닫힘 연출과 함께
+			_MainPanelLogic:UiRiseIn(row, 0, 20, 0.2)
+		end
+		local sfx = "fail"
+		if res == 3 then sfx = "gold_jackpot" elseif res == 2 then sfx = "success" elseif res == 1 then sfx = "meso_get" elseif res == 4 then sfx = "toast" end
+		_UISoundLogic:Play(sfx)
+		-- 가장 큰 결과(대박·잭팟)는 창이 닫혀도 보이게 화면 위 배너
+		if res == 3 then
+			_BattleHUDLogic:ShowRuleBanner(mgr.MesoPouchIconRUID, "잭팟 +" .. tostring(gain), "")
+		elseif res == 2 then
+			_BattleHUDLogic:ShowRuleBanner(mgr.MesoPouchIconRUID, "대박 +" .. tostring(gain), "")
+		end
+		log("[VRF] gamble slot result res=" .. tostring(res) .. " gain=" .. tostring(gain) .. " sfx=" .. sfx .. " win=" .. tostring(sp.win))
+	end
+
+	-- ───────────────────────── 특수 카드 '폭탄 뒤집기' ─────────────────────────
+
+	@ExecSpace("ClientOnly")
+	method Entity BombE(string sub)
+		-- 폭탄 창 안 엔티티.
+		return _EntityService:GetEntityByPath(self.RootPath .. "/Bomb/" .. sub)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BindBomb()
+		-- 폭탄 창 입력: 카드 = 뒤집기, [받기] = 쌓인 은메소 받기, 단계 줄 = 규칙 툴팁.
+		for k = 1, 6 do
+			local idx = k
+			local e = self:BombE("C" .. tostring(k))
+			if isvalid(e) then
+				local h = e:ConnectEvent(ButtonClickEvent, function()
+					local mgr = self:GetManager()
+					if mgr == nil or mgr.RunState ~= "MYSTERY" or mgr.MysteryId ~= "bomb" then return end
+					local b = self._T.bomb
+					if b == nil or b.state ~= "play" or b.wait or string.sub(b.cells, idx, idx) ~= "-" then return end
+					-- 서버 답이 올 때까지 다른 카드를 막는다
+					b.wait = true
+					self:BombButtons(false)
+					_UISoundLogic:PlayClick()
+					mgr:RequestBombFlip(idx)
+					log("[VRF] bomb flip click k=" .. tostring(idx))
+				end)
+				table.insert(self.handlers, { e = e, h = h })
+			end
+		end
+		local take = self:BombE("Take")
+		if isvalid(take) then
+			local h = take:ConnectEvent(ButtonClickEvent, function()
+				local mgr = self:GetManager()
+				if mgr == nil or mgr.RunState ~= "MYSTERY" or mgr.MysteryId ~= "bomb" then return end
+				local b = self._T.bomb
+				if b == nil or b.state ~= "play" or b.wait or b.pot <= 0 then return end
+				b.wait = true
+				self:BombButtons(false)
+				mgr:RequestBombTake()
+				log("[VRF] bomb take click pot=" .. tostring(b.pot))
+			end)
+			table.insert(self.handlers, { e = take, h = h })
+		end
+		local steps = self:BombE("Steps")
+		if isvalid(steps) then
+			local show = function() _TooltipLogic:ShowText(steps, "폭탄 뒤집기", "카드 6장 중 폭탄은 2장\n안전한 카드를 찾을 때마다 받을 은메소가 커진다\n폭탄이 나오면 쌓인 은메소를 모두 잃는다") end
+			local h = steps:ConnectEvent(ButtonClickEvent, function()
+				_UISoundLogic:PlayClick()
+				show()
+			end)
+			table.insert(self.handlers, { e = steps, h = h })
+			_TooltipLogic:Register(steps, show)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BombReset()
+		-- 창을 처음 모습으로: 카드 모두 뒷면, 결과 줄 숨김.
+		self._T.bomb = nil
+		self._T.bombRaw = nil
+		for k = 1, 6 do
+			local back = self:BombE("C" .. tostring(k) .. "/Back")
+			local front = self:BombE("C" .. tostring(k) .. "/Front")
+			if isvalid(back) then
+				_MainPanelLogic:UiTakeBase(back)
+				back:SetEnable(true)
+			end
+			if isvalid(front) then front:SetEnable(false) end
+		end
+		local res = self:BombE("Result")
+		if isvalid(res) then res:SetEnable(false) end
+		self:BombButtons(false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BombButtons(boolean on)
+		-- 카드(뒷면만)와 [받기] 입력 켜기·끄기. [받기]는 한 장이라도 찾은 뒤에만.
+		local b = self._T.bomb
+		for k = 1, 6 do
+			local e = self:BombE("C" .. tostring(k))
+			local can = on and b ~= nil and string.sub(b.cells, k, k) == "-"
+			if isvalid(e) and e.ButtonComponent.Enable ~= can then e.ButtonComponent.Enable = can end
+		end
+		local take = self:BombE("Take")
+		local canTake = on and b ~= nil and b.pot > 0
+		if isvalid(take) and take.ButtonComponent.Enable ~= canTake then take.ButtonComponent.Enable = canTake end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BombDraw(Component mgr)
+		-- 서버 BombInfo 가 바뀔 때만: 새로 뒤집힌 카드 공개, 단계 줄 강조, 받을 은메소, 끝났으면 결과 줄.
+		if self._T.bombRaw == mgr.BombInfo or mgr.BombInfo == "" then return end
+		self._T.bombRaw = mgr.BombInfo
+		local cells, pot, pots, state = string.match(mgr.BombInfo, "^%d+;([^;]*);(%d+);([^;]*);(%a+)$")
+		if cells == nil then return end
+		local old = self._T.bomb
+		local b = { cells = cells, pot = math.floor(tonumber(pot) or 0), state = state, wait = false }
+		self._T.bomb = b
+		local safe = 0
+		for k = 1, 6 do
+			local ch = string.sub(cells, k, k)
+			if ch == "s" then safe = safe + 1 end
+			local was = old ~= nil and string.sub(old.cells, k, k) or "-"
+			if ch ~= "-" and was == "-" then self:BombOpenCard(k, ch) end
+		end
+		local n = 0
+		for x in string.gmatch(pots, "[^|]+") do
+			n = n + 1
+			local st = self:BombE("Steps/S" .. tostring(n))
+			if isvalid(st) then
+				local t = st:GetChildByName("Text")
+				local hit = safe >= n and state ~= "lost"
+				if isvalid(t) then
+					t.TextGUIRendererComponent.Text = x
+					t.TextGUIRendererComponent.FontColor = hit and Color(1, 0.88, 0.4, 1) or Color(0.62, 0.66, 0.72, 1)
+				end
+				st.SpriteGUIRendererComponent.Color = (hit and safe == n) and Color(0.42, 0.33, 0.1, 1) or Color(0.09, 0.1, 0.13, 1)
+			end
+		end
+		local amt = self:BombE("Take/Bet")
+		if isvalid(amt) then amt.TextGUIRendererComponent.Text = tostring(b.pot) end
+		self:BombButtons(state == "play")
+		if state ~= "play" then
+			local lost = state == "lost"
+			local row = self:BombE("Result")
+			local te = self:BombE("Result/Text")
+			if isvalid(row) and isvalid(te) then
+				local had = old ~= nil and old.pot or 0
+				te.TextGUIRendererComponent.Text = lost and ("-" .. tostring(had)) or ("+" .. tostring(b.pot))
+				te.TextGUIRendererComponent.FontColor = lost and Color(1, 0.45, 0.42, 1) or Color(1, 0.88, 0.4, 1)
+				row:SetEnable(true)
+				_MainPanelLogic:UiRiseIn(row, 0.1, 20, 0.2)
+			end
+			if state == "won" then _UISoundLogic:Play("gold_jackpot") elseif not lost then _UISoundLogic:Play("reward_get") end
+		end
+		log("[VRF] bomb draw cells=" .. cells .. " pot=" .. tostring(b.pot) .. " state=" .. state)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BombOpenCard(integer k, string ch)
+		-- 카드 한 장 공개: 뒷면이 위로 사라지고 앞면이 아래에서 올라온다. 끝난 뒤 공개되는 카드(x·y)는 흐리게, 소리 없음.
+		local base = "C" .. tostring(k)
+		local back = self:BombE(base .. "/Back")
+		local front = self:BombE(base .. "/Front")
+		local icon = self:BombE(base .. "/Front/Icon")
+		if not isvalid(back) or not isvalid(front) or not isvalid(icon) then return end
+		local bomb = ch == "b" or ch == "y"
+		local late = ch == "x" or ch == "y"
+		_IconLogic:Set(icon, bomb and self.BombIconRUID or self.ReelMesoRUID)
+		icon.UITransformComponent.RectSize = bomb and Vector2(104, 104) or Vector2(84, 72)
+		local c = late and Color(0.55, 0.55, 0.58, 1) or Color(1, 1, 1, 1)
+		front.SpriteGUIRendererComponent.Color = c
+		icon.SpriteGUIRendererComponent.Color = c
+		local d = late and 0.35 or 0
+		_MainPanelLogic:UiRiseOut(back, d, 14, 0.12, true, nil)
+		front:SetEnable(true)
+		_MainPanelLogic:UiRiseIn(front, d + 0.08, 14, 0.15)
+		if ch == "b" then _UISoundLogic:Play("bomb") elseif ch == "s" then _UISoundLogic:Play("meso_get") end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -178,10 +694,10 @@ script MysteryUILogic extends Logic
 		end
 		local icons = {
 			hp = "15a6ae1a5add4d47b9c4e24c97d4bc53", maxhp = "0387365f25f840f7a11f3830a2ea5fb5",
-			meso = "87fe31a09da8405c9d494c126bf29e28", feather = "804a3c5f7abe4ad48f6e428e112da0a5",
+			meso = "5964ed26484b43568b651fdf92865ab7", feather = "804a3c5f7abe4ad48f6e428e112da0a5",
 			atk = "d0dd9cea3ea544a8af7ed0027b94b33a", card = "a3babee80911494f92b7e69b6ba4c821",
 			dice = "455f02e0d1804cc09c5271e1a7d8a663",
-			-- 3단계 B: 대박 내기 = 탐욕 카드 그림(메소팡팡 주머니)
+			-- 3단계 B: 대박 내기 = 메소팡팡 주머니 그림
 			pouch = "38790c543921457e9486ee16c0f54c20"
 		}
 		-- 이득 = 초록, 대가 = 빨강, 운 = 파랑
@@ -211,67 +727,18 @@ script MysteryUILogic extends Logic
 				end
 			end
 		end
-		self:LayoutButtons(id == "gamble")
+		self:LayoutButtons()
 		log("[VRF] mystery fill " .. id .. " lines=" .. tostring(#lines))
 	end
 
 	@ExecSpace("ClientOnly")
-	method void SetRect(Entity e, number x, number w)
-		-- 버튼(+글자 레이어 Labels/Front/Glow) 가로 위치·폭 바꾸기. 세로는 그대로.
-		if not isvalid(e) then return end
-		local ut = e.UITransformComponent
-		ut.RectSize = Vector2(w, ut.RectSize.y)
-		ut.anchoredPosition = Vector2(x, ut.anchoredPosition.y)
-		local labels = e:GetChildByName("Labels")
-		if isvalid(labels) then
-			labels.UITransformComponent.RectSize = Vector2(w, labels.UITransformComponent.RectSize.y)
-			for _, n in ipairs({ "Front", "Glow" }) do
-				local c = labels:GetChildByName(n)
-				if isvalid(c) then c.UITransformComponent.RectSize = Vector2(w, c.UITransformComponent.RectSize.y) end
-			end
-		end
-	end
-
-	@ExecSpace("ClientOnly")
-	method void LayoutButtons(boolean gamble)
-		-- 3단계 B: 도박꾼이면 안전(초록)·대박(파랑)·지나친다(회색) 세 버튼(x 22·172·322, 폭 142 — 창 흰 안쪽 오른쪽 여백 16 이상), 아니면 원래 두 버튼.
+	method void LayoutButtons()
+		-- 원래 두 버튼(받는다·지나친다) 배치 그대로. 옛 도박꾼 세 번째 버튼(Bet2)은 늘 끈다(도박꾼은 슬롯 창을 쓴다).
 		local root = self.RootPath .. "/Win"
 		local acc = _EntityService:GetEntityByPath(root .. "/Accept")
 		local bet = _EntityService:GetEntityByPath(root .. "/Bet2")
-		local skip = _EntityService:GetEntityByPath(root .. "/Skip")
-		if not isvalid(acc) or not isvalid(skip) then return end
-		-- 원래 배치·글자는 처음 한 번 기억
-		if self._T.orig == nil then
-			self._T.orig = {
-				accX = acc.UITransformComponent.anchoredPosition.x, accW = acc.UITransformComponent.RectSize.x,
-				skipX = skip.UITransformComponent.anchoredPosition.x, skipW = skip.UITransformComponent.RectSize.x,
-				accText = acc.TextGUIRendererComponent.Text
-			}
-		end
-		local o = self._T.orig
-		local mgr = self:GetManager()
-		if gamble then
-			self:SetRect(acc, 22, 142)
-			self:SetRect(skip, 322, 142)
-			acc.TextGUIRendererComponent.Text = "안전"
-			if isvalid(bet) then
-				bet:SetEnable(true)
-				bet.TextGUIRendererComponent.Text = "대박"
-			end
-			-- 건 메소가 0이면 안전·대박 비활성(입력 차단), 지나친다만
-			local can = mgr ~= nil and mgr.MysteryBet > 0
-			acc.ButtonComponent.Enable = can
-			if isvalid(bet) then bet.ButtonComponent.Enable = can end
-			local betN = -1
-			if mgr ~= nil then betN = mgr.MysteryBet end
-			log("[VRF] mystery buttons gamble bet=" .. tostring(betN) .. " can=" .. tostring(can))
-		else
-			self:SetRect(acc, o.accX, o.accW)
-			self:SetRect(skip, o.skipX, o.skipW)
-			acc.TextGUIRendererComponent.Text = o.accText
-			acc.ButtonComponent.Enable = true
-			if isvalid(bet) then bet:SetEnable(false) end
-		end
+		if isvalid(acc) and not acc.ButtonComponent.Enable then acc.ButtonComponent.Enable = true end
+		if isvalid(bet) and bet.Enable then bet:SetEnable(false) end
 	end
 
 end

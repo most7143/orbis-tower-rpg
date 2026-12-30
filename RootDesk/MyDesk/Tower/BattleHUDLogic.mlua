@@ -32,7 +32,7 @@ script BattleHUDLogic extends Logic
 	property UITransformComponent monsterTagRoot = "75bbd1c5-758b-478f-8b36-5a117425e0d2"
 	property number NameTagHeight = -0.42
 	property Color EliteNameColor = Color(1, 0.3, 0.3, 1)
-	-- 메소 드롭 연출: MesoDrop 아래 동전 스프라이트 풀을 월드 좌표로 시뮬레이션해 UI에 그린다
+	-- 은메소 드롭 연출: MesoDrop 아래 동전 스프라이트 풀을 월드 좌표로 시뮬레이션해 UI에 그린다
 	-- 패시브 발동 문구 (처형! / 불사!) — 캐릭터 머리 위로 떠오르며 사라짐
 	property TextGUIRendererComponent procText = "469320fb-1d36-4519-ae26-735aa299e477"
 	property number ProcTextTime = 1.0
@@ -48,6 +48,10 @@ script BattleHUDLogic extends Logic
 	property SpriteGUIRendererComponent symbolIcon = "02b1d05d-1cfa-458c-a9b4-4aa22250a84e"
 	property TextGUIRendererComponent symbolTitle = "c2d56c73-1116-48f0-b103-132d67dcb556"
 	property TextGUIRendererComponent symbolSub = "924204c8-86cd-44de-a85d-301d634a9d30"
+	-- 판 안 미션 줄(RunMisC·RunMisJ): 게이지 전체 폭, 결과(보상·실패)를 보이는 초
+	property number RunMisBarW = 116
+	property number RunMisHold = 2.2
+	property number MissionBarSnap = 1.0
 	property number SymbolBannerTime = 3.0
 	property boolean ShowBlessBanner = false
 	-- 설명 띠 나타남·사라짐 초, 미끄러지는 거리(px)
@@ -682,7 +686,18 @@ script BattleHUDLogic extends Logic
 				local showPas = function()
 					local d = self:PassiveDef((self._T.memberJobs or {})[ck] or "")
 					if d.icon == "" then _TooltipLogic:Hide() return end
-					_TooltipLogic:ShowText(pas, d.name, d.desc)
+					-- 이번 판에 고른 전용 패시브 돌파
+					local body = d.desc
+					local lp = _UserService.LocalPlayer
+					local pm = (isvalid(lp) and isvalid(lp.CurrentMap)) and lp.CurrentMap:GetComponent("script.TowerRunManager") or nil
+					if pm ~= nil and pm.SkillBreaks ~= nil then
+						self:LoadSkillTipData()
+						for oid in string.gmatch(pm.SkillBreaks["PS_" .. tostring((self._T.memberJobs or {})[ck] or "")] or "", "[^,]+") do
+							local b = self._T.tipBreaks[oid]
+							if b ~= nil then body = body .. "\n<b>" .. b.name .. "</b> — " .. b.desc end
+						end
+					end
+					_TooltipLogic:ShowText(pas, d.name, body)
 				end
 				local hp2 = pas:ConnectEvent(UITouchDownEvent, showPas)
 				table.insert(self._T.bossHandlers, { entity = pas, evt = UITouchDownEvent, fn = hp2 })
@@ -1042,7 +1057,7 @@ script BattleHUDLogic extends Logic
 			local show = mech.ShieldRatio >= 0
 			if shield.Enable ~= show then shield:SetEnable(show) end
 			-- 원본 보호막 덮개(layer_barrier)를 HP 채움과 같은 기준점·높이로 덮는다
-			if show then shield.UITransformComponent.RectSize = Vector2(math.max(1, self.BossBarWidth * math.min(1, mech.ShieldRatio)), 13) end
+			if show then _GaugeLogic:Height(shield, 13) _GaugeLogic:Width(shield, self.BossBarWidth, mech.ShieldRatio, 1) end
 		end
 		self:SetOn(base .. "BossBar/Groggy", mech.Groggy)
 		self:SetOn(base .. "BossBar/Aura", mech.SummonAura)
@@ -1081,13 +1096,13 @@ script BattleHUDLogic extends Logic
 		if warnOn then
 			local fill = _EntityService:GetEntityByPath(base .. "BossWarn/Fill")
 			-- 원본 layer_noticeMsg(좌우 Sliced) 폭을 줄인다. 16px 미만은 양끝 조각이 겹치므로 최소 16
-			if isvalid(fill) then fill.UITransformComponent.RectSize = Vector2(math.max(16, self.WarnBarWidth * mech.WarnRatio), 16) end
+			if isvalid(fill) then _GaugeLogic:Height(fill, 16) _GaugeLogic:WidthFlow(fill, self.WarnBarWidth, mech.WarnRatio, 16) end
 			local gauge = _EntityService:GetEntityByPath(base .. "BossWarn/Gauge")
 			if isvalid(gauge) then
 				local gs = mech.GaugeRatio >= 0
 				if gauge.Enable ~= gs then gauge:SetEnable(gs) end
 				-- 원본 fatalGauge(노랑→빨강)를 가로 Filled로 채운다
-				if gs then gauge.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, mech.GaugeRatio)) end
+				if gs then _GaugeLogic:Fill(gauge, mech.GaugeRatio) end
 			end
 		end
 		-- 방어 버튼: 쿨타임 원형 채움, 예고 중(아직 안 씀) 테두리 빛남, 쿨타임 중 비활성(입력 차단)
@@ -1098,7 +1113,7 @@ script BattleHUDLogic extends Logic
 			if btn.ButtonComponent.Enable ~= ready then _UIButtonLogic:SetDisabled(btn, not ready) end
 			if btn.ButtonComponent.Enable ~= ready then btn.ButtonComponent.Enable = ready end
 			local cd = _EntityService:GetEntityByPath(base .. "GuardBtn/Cd")
-			if isvalid(cd) then cd.SpriteGUIRendererComponent.FillAmount = ready and 0 or math.min(1, mech.GuardCd / math.max(1, mech.GuardCdMax)) end
+			if isvalid(cd) then _GaugeLogic:FillFlow(cd, ready and 0 or math.min(1, mech.GuardCd / math.max(1, mech.GuardCdMax))) end
 			self:SetOn(base .. "GuardBtn/Glow", warnOn and ready and not mech.GuardArmed)
 			local icon = _EntityService:GetEntityByPath(base .. "GuardBtn/Icon")
 			if isvalid(icon) then icon.SpriteGUIRendererComponent.Color = ready and Color(1, 1, 1, 1) or Color(0.6, 0.6, 0.6, 1) end
@@ -1527,7 +1542,9 @@ script BattleHUDLogic extends Logic
 		if isvalid(fill) then
 			-- 2026-12-05 사용자 요청: 위 스테이지 띠와 같은 폭·더 두껍게, 50% 아래 주황·25% 아래 빨강
 			local r = math.max(0, math.min(1, mgr.RestLeft / mgr.RestMax))
-			fill.UITransformComponent.RectSize = Vector2(math.max(1, 904 * r), 14)
+			-- 남은 시간 게이지: 서버 값이 계단식으로 와도 화면에서 매 프레임 흐르게 한다 (_GaugeLogic 흐름 방식)
+			_GaugeLogic:Height(fill, 14)
+			_GaugeLogic:WidthFlow(fill, 904, r, 1)
 			local col = Color(0.42, 0.78, 1, 1)
 			if r < 0.25 then col = Color(1, 0.3, 0.25, 1) elseif r < 0.5 then col = Color(1, 0.62, 0.2, 1) end
 			fill.SpriteGUIRendererComponent.Color = col
@@ -1588,11 +1605,154 @@ script BattleHUDLogic extends Logic
 		local trial = mgr.TrialStage == true and mgr.RunState == "FIGHT"
 		if trial and not self._T.trialShown then
 			self._T.trialShown = true
-			self:ShowRuleBanner(self.TrialIconRUID, "붉은 길", "몬스터 강화 · 메소 2배 · 장비 드롭 2배")
+			self:ShowRuleBanner(self.TrialIconRUID, "붉은 길", "몬스터 강화 · 은메소 2배 · 장비 드롭 2배")
 		elseif not mgr.TrialStage then
 			self._T.trialShown = false
 		end
 		self:DrainBanners(mgr)
+	end
+
+	@ExecSpace("ClientOnly")
+	method table RunMisReward(table p)
+		-- 판 안 미션 보상 표시: { icon, short = 결과 줄 짧은 글자, text = 툴팁 글자 }.
+		local v = tostring(p.val)
+		if p.reward == "Meso" then return { icon = "5964ed26484b43568b651fdf92865ab7", short = "+" .. v, text = "은메소 " .. v } end
+		if p.reward == "Reroll" then return { icon = "c98e4f139e9349848b78233577669723", short = "×" .. v, text = "무료 리롤 " .. v .. "번" } end
+		if p.reward == "Gear" then return { icon = "d087968b5b9f432492922601cc812e9a", short = "+1", text = "판 안 장비 1개" } end
+		if p.reward == "ShopXp" then return { icon = "9a796d66ffbf46f1a38a1f2d20e914b1", short = "+" .. v, text = "상점 경험치 " .. v } end
+		if p.reward == "Break" then return { icon = "ef5f462993df4bb4869dfcc36cbaab5e", short = "+" .. v, text = "돌파 선택 " .. v .. "번" } end
+		if p.reward == "Bless" then return { icon = "d4242e419f854cc6bd73df7d6af9ad9c", short = "+" .. v, text = "축복 선택 " .. v .. "번" } end
+		if p.reward == "Passive" then
+			local pd = self:PassiveDef(p.job)
+			return { icon = pd ~= nil and pd.icon or "", short = "Lv +" .. v, text = (pd ~= nil and pd.name or "전용 패시브") .. " 레벨 +" .. v }
+		end
+		return { icon = "5a131f8be3f44579aa80f06ce2c11cbd", short = "+" .. v, text = "스킬 카드 " .. v .. "장" }
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdateRunMis(Component mgr, number delta)
+		-- 판 안 미션 두 줄(2026-12-28): 윗줄 = 공통(RunMisC), 아랫줄 = 직업(RunMisJ, 아이콘 = 그 캐릭터 얼굴). 옛 돌발 미션 칸(Surprise) 자리.
+		if mgr ~= nil and self:RunHud(mgr) then
+			self:RunMisLine("RunMisC", mgr.RunMisCInfo, mgr.RunMisCProg, mgr.RunMisCLeft, mgr.RunMisCRes, delta)
+			self:RunMisLine("RunMisJ", mgr.RunMisJInfo, mgr.RunMisJProg, mgr.RunMisJLeft, mgr.RunMisJRes, delta)
+		else
+			self:RunMisLine("RunMisC", "", 0, 0, "", delta)
+			self:RunMisLine("RunMisJ", "", 0, 0, "", delta)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RunMisLine(string name, string info, integer prog, integer left, string res, number delta)
+		-- 미션 한 줄: 아이콘 + 이름 + 남은 스테이지(깃발) + 게이지 + 진행도. 시작 = 아래에서 올라오며 등장, 끝 = 보상(또는 실패)을 RunMisHold 초 보이고 위로 사라짐.
+		if self._T.rmUi == nil then self._T.rmUi = {} end
+		local st = self._T.rmUi[name]
+		if st == nil then
+			local e = _EntityService:GetEntityByPath("/ui/BattleHUD/" .. name)
+			if not isvalid(e) then return end
+			st = { e = e, info = "", res = "", hold = 0 }
+			self._T.rmUi[name] = st
+			local show = function()
+				local p = st.p
+				if p == nil then _TooltipLogic:Hide() return end
+				local body = p.desc .. "\n보상 <color=#9BF07A>" .. self:RunMisReward(p).text .. "</color>"
+				if st.res == "run" then body = body .. "\n<color=#9AA0A8>남은 스테이지 " .. tostring(st.left or 0) .. "</color>" end
+				_TooltipLogic:ShowText(e, p.name, body)
+			end
+			local h = e:ConnectEvent(UITouchDownEvent, show)
+			if self._T.bossHandlers ~= nil then table.insert(self._T.bossHandlers, { entity = e, evt = UITouchDownEvent, fn = h }) end
+			_TooltipLogic:Register(e, show)
+			e:SetEnable(false)
+		end
+		local e = st.e
+		if not isvalid(e) then
+			self._T.rmUi[name] = nil
+			return
+		end
+		if info == "" then
+			if st.info ~= "" then
+				st.info = ""
+				st.hold = 0
+				st.p = nil
+				if _TooltipLogic:IsShowing(e) then _TooltipLogic:Hide() end
+			end
+			if e.Enable then e:SetEnable(false) end
+			return
+		end
+		local function child(n) return e:GetChildByName(n) end
+		local function on(n, v)
+			local c = child(n)
+			if isvalid(c) and c.Enable ~= v then c:SetEnable(v) end
+		end
+		local function txt(n, s)
+			local c = child(n)
+			if isvalid(c) and c.TextGUIRendererComponent.Text ~= s then c.TextGUIRendererComponent.Text = s end
+		end
+		if st.info ~= info then
+			-- 이미 끝난 미션(다시 접속·화면 복귀)은 보여 주지 않는다. 결과 값이 늦게 와도 run 이 되는 순간 시작한다
+			if res ~= "run" then
+				if e.Enable then e:SetEnable(false) end
+				return
+			end
+			st.info = info
+			st.hold = 0
+			local f = {}
+			for part in string.gmatch(info .. "|", "([^|]*)|") do table.insert(f, part) end
+			st.p = { id = f[1] or "", icon = f[2] or "", name = f[3] or "", desc = f[4] or "", goal = math.max(1, tonumber(f[5]) or 1), reward = f[6] or "", val = math.floor(tonumber(f[7]) or 0), job = f[8] or "", kind = f[9] or "" }
+			-- 이미 끝난 미션(다시 접속·화면 복귀)은 보여 주지 않는다
+			if res ~= "run" then
+				st.res = res
+				if e.Enable then e:SetEnable(false) end
+				return
+			end
+			st.res = "run"
+			local icon = st.p.icon
+			if st.p.job ~= "" then icon = _RunShopUILogic:JobInfo(st.p.job).icon end
+			if icon ~= "" then _IconLogic:Set(child("Icon"), icon) end
+			child("Icon").SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			txt("Name", st.p.name)
+			for _, n in ipairs({ "Flag", "Left", "Bar", "Count" }) do on(n, true) end
+			on("RwIc", false)
+			on("RwT", false)
+			_GaugeLogic:Snap(child("Bar"):GetChildByName("Fill"))
+			e:SetEnable(true)
+			_MainPanelLogic:UiRiseIn(e, 0, 16, 0.25)
+			_UISoundLogic:Play("card_appear")
+			log("[VRF] hud run mission " .. name .. " " .. st.p.id)
+		end
+		local p = st.p
+		if p == nil then return end
+		if res == "run" then
+			st.left = left
+			txt("Left", tostring(left))
+			txt("Count", tostring(prog) .. "/" .. tostring(p.goal) .. (p.kind == "hurt" and "%" or ""))
+			_GaugeLogic:Width(child("Bar"):GetChildByName("Fill"), self.RunMisBarW, math.max(0, math.min(1, prog / p.goal)), 0)
+		elseif st.res == "run" and (res == "ok" or res == "fail") then
+			st.res = res
+			st.hold = self.RunMisHold
+			for _, n in ipairs({ "Flag", "Left", "Bar", "Count" }) do on(n, false) end
+			on("RwIc", res == "ok")
+			on("RwT", true)
+			local t = child("RwT").TextGUIRendererComponent
+			if res == "ok" then
+				local rw = self:RunMisReward(p)
+				if rw.icon ~= "" then _IconLogic:Set(child("RwIc"), rw.icon) end
+				t.Text = rw.short
+				t.FontColor = Color(0.61, 0.94, 0.48, 1)
+				_UISoundLogic:Play("success")
+			else
+				t.Text = "실패"
+				t.FontColor = Color(0.62, 0.64, 0.68, 1)
+				child("Icon").SpriteGUIRendererComponent.Color = Color(0.45, 0.45, 0.45, 1)
+			end
+			log("[VRF] hud run mission " .. name .. " " .. res .. " " .. p.id)
+		end
+		if st.hold > 0 then
+			st.hold = st.hold - delta
+			if st.hold <= 0 then
+				if _TooltipLogic:IsShowing(e) then _TooltipLogic:Hide() end
+				_MainPanelLogic:UiRiseOut(e, 0, 16, 0.22, true, nil)
+			end
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1658,9 +1818,24 @@ script BattleHUDLogic extends Logic
 				local timed = p.time > 0
 				if bar.Enable ~= timed then bar:SetEnable(timed) end
 				if timed and isvalid(fill) then
-					local r = math.max(0, math.min(1, mgr.MissionLeft / p.time))
+					-- 2026-12-28 사용자 요청: 게이지가 뚝뚝 끊겨 눈이 아프다 → 서버 값(0.2초 단위)을 그대로 쓰지 않고 화면에서 매 프레임 줄인다.
+					-- 서버 값과 MissionBarSnap 초 넘게 벌어졌을 때만 서버 값에 맞춘다(그 밖에는 조금씩 다가간다). 색도 한 번에 바뀌지 않고 서서히 섞인다.
+					local sv = mgr.MissionLeft
+					local cur = T.misLeft
+					if cur == nil or T.misLeftId ~= p.id or math.abs(cur - sv) > self.MissionBarSnap then
+						cur = sv
+						T.misLeftId = p.id
+					else
+						cur = cur - delta
+						cur = cur + (sv - cur) * math.min(1, delta * 2)
+					end
+					if cur < 0 then cur = 0 end
+					T.misLeft = cur
+					local r = math.max(0, math.min(1, cur / p.time))
+					-- 예외: 위에서 이미 매 프레임 보간한 값이라 _GaugeLogic 을 거치지 않는다(이중 보간 방지)
 					fill.SpriteGUIRendererComponent.FillAmount = r
-					if r < 0.3 then fill.SpriteGUIRendererComponent.Color = Color(1, 0.35, 0.3, 1) else fill.SpriteGUIRendererComponent.Color = Color(1, 0.82, 0.25, 1) end
+					local k = math.max(0, math.min(1, (0.4 - r) / 0.2))
+					fill.SpriteGUIRendererComponent.Color = Color(1, 0.82 + (0.35 - 0.82) * k, 0.25 + (0.3 - 0.25) * k, 1)
 				end
 			end
 		elseif (res == "ok" or res == "fail") and T.misResult ~= res then
@@ -1740,7 +1915,7 @@ script BattleHUDLogic extends Logic
 				self.symbolTitle.Text = prefix .. " " .. mon .. "의 심볼 획득!"
 			end
 			if isvalid(self.symbolSub) and t ~= nil then
-				local sub = tostring(mgr.SymbolGetFloor) .. "층 · " .. tostring(tier) .. "단계 · 이 층: 주는 피해 +" .. t.dmg .. "% · 받는 피해 -" .. t.cut .. "% · 메소·경험치 +" .. t.gain .. "%"
+				local sub = tostring(mgr.SymbolGetFloor) .. "층 · " .. tostring(tier) .. "단계 · 이 층: 주는 피해 +" .. t.dmg .. "% · 받는 피해 -" .. t.cut .. "% · 은메소·경험치 +" .. t.gain .. "%"
 				if tier >= 3 then sub = "모든 층 영구 능력치 획득! · " .. sub end
 				self.symbolSub.Text = sub
 			end
@@ -1831,7 +2006,8 @@ script BattleHUDLogic extends Logic
 		local screenPos = _UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + height))
 		root.anchoredPosition = self:ToUI(screenPos)
 		local ratio = math.max(0, math.min(1, hp / maxHp))
-		fill.RectSize = Vector2(self.BarWidth * ratio, fill.RectSize.y)
+		_GaugeLogic:Owner(fill.Entity, target.Id)
+		_GaugeLogic:Width(fill.Entity, self.BarWidth, ratio, 0)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1911,7 +2087,9 @@ script BattleHUDLogic extends Logic
 			if ut.UIScale.x ~= sc then ut.UIScale = Vector3(sc, sc, 1) end
 			local fill = b:GetChildByName(fillName, true)
 			if isvalid(fill) and isvalid(fill.SpriteGUIRendererComponent) then
-				fill.SpriteGUIRendererComponent.FillAmount = math.max(0, math.min(1, tm.Hp / tm.MaxHp))
+				-- 풀에서 재사용하는 바: 다른 몬스터를 가리키게 되면 즉시 맞춘다
+				_GaugeLogic:Owner(fill, e.Id)
+				_GaugeLogic:Fill(fill, tm.Hp / tm.MaxHp)
 			end
 		end
 	end
@@ -1930,7 +2108,8 @@ script BattleHUDLogic extends Logic
 		local p = self:ToUI(_UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y + self:MonsterTop(target))))
 		root.anchoredPosition = Vector2(p.x, p.y + self.MonsterBarGap)
 		local ratio = math.max(0, math.min(1, hp / maxHp))
-		fill.Entity.SpriteGUIRendererComponent.FillAmount = ratio
+		_GaugeLogic:Owner(fill.Entity, target.Id)
+		_GaugeLogic:Fill(fill.Entity, ratio)
 	end
 
 	method void PlaceNameTag(Entity target, string label, boolean elite)
@@ -1994,10 +2173,9 @@ script BattleHUDLogic extends Logic
 		local fill = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Fill")
 		-- 원본 HP 게이지(좌우 2px Sliced): 홈 안쪽 기준점에서 폭만 줄인다. 4px 미만은 양끝 조각이 겹치므로 숨김
 		if isvalid(fill) then
-			local w = self.BossBarWidth * ratio
-			local on = w >= 4
-			if fill.Enable ~= on then fill:SetEnable(on) end
-			if on then fill.UITransformComponent.RectSize = Vector2(w, 13) end
+			_GaugeLogic:Owner(fill, big.Entity.Id)
+			_GaugeLogic:Height(fill, 13)
+			_GaugeLogic:WidthHide(fill, self.BossBarWidth, ratio, 4)
 		end
 		self:UpdateBossPortrait(mgr, big.BarLabel)
 		local name = _EntityService:GetEntityByPath("/ui/BattleHUD/BossBar/Name")
@@ -2051,6 +2229,7 @@ script BattleHUDLogic extends Logic
 			self:UpdateAbyssFx(nil, 0)
 			self:ApplyAbyssBar(nil)
 			self:UpdateMission(nil, 0)
+			self:UpdateRunMis(nil, 0)
 			for _, qb in ipairs(self._T.qbars or {}) do
 				if isvalid(qb) and qb.Enable then qb:SetEnable(false) end
 			end
@@ -2076,6 +2255,7 @@ script BattleHUDLogic extends Logic
 		self:UpdateRunBanners(mgr)
 		self:UpdateRestBar(mgr)
 		self:UpdateMission(mgr, delta)
+		self:UpdateRunMis(mgr, delta)
 		self:UpdateStageAlert(mgr)
 		self:UpdateSymbolBanner(mgr, delta)
 		-- 카드·거래 화면이 떠 있을 때는 층 이름을 숨겨 팝업 제목과 겹치지 않게
@@ -2107,7 +2287,7 @@ script BattleHUDLogic extends Logic
 		self:UpdateBossHud(mgr, map:GetComponent("script.BossMechanics"))
 		self:UpdateQueueBars(map, monster)
 
-		-- 몬스터 처치(KillSeq 증가) 시 메소 드롭 연출. 강화 몬스터는 동전을 더 많이.
+		-- 몬스터 처치(KillSeq 증가) 시 은메소 드롭 연출. 강화 몬스터는 동전을 더 많이.
 		if self._T.lastKillSeq == nil then
 			self._T.lastKillSeq = mgr.KillSeq
 		elseif mgr.KillSeq ~= self._T.lastKillSeq then
@@ -2159,8 +2339,8 @@ script BattleHUDLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void UpdateStone(Component mgr)
-		-- 하단 HUD 바로 위 왼쪽: 돌파석·메소 (아이콘 + 수량, 반투명 배경). 하단 구성원 HUD와 같이 보이고 숨는다 (사용자 확정: UpdateParty와 같은 조건).
-		-- 2026-12-27: 하단 상점 띠가 있는 판(ShopActive)에서는 돌파석이 띠의 메소 판 안에 있으므로(RunShopUILogic.Refresh) 이 칸을 끈다.
+		-- 하단 HUD 바로 위 왼쪽: 돌파석·은메소 (아이콘 + 수량, 반투명 배경). 하단 구성원 HUD와 같이 보이고 숨는다 (사용자 확정: UpdateParty와 같은 조건).
+		-- 2026-12-27: 하단 상점 띠가 있는 판(ShopActive)에서는 돌파석이 띠의 은메소 판 안에 있으므로(RunShopUILogic.Refresh) 이 칸을 끈다.
 		local root = _EntityService:GetEntityByPath("/ui/BattleHUD/Wallet")
 		if not isvalid(root) then return end
 		local show = self:RunHud(mgr) and not mgr.ShopActive
@@ -2170,7 +2350,11 @@ script BattleHUDLogic extends Logic
 			local e = _EntityService:GetEntityByPath("/ui/BattleHUD/Wallet/" .. path)
 			if isvalid(e) and e.TextGUIRendererComponent.Text ~= s2 then e.TextGUIRendererComponent.Text = s2 end
 		end
-		setText("Stone/Text", tostring(mgr.SkillStone))
+		-- 2026-12-28: 돌파석을 판 안에서 뺐다(StoneEnabled 0) → 돌파석 칸째 숨긴다
+		local stoneCell = _EntityService:GetEntityByPath("/ui/BattleHUD/Wallet/Stone")
+		local stoneOn = mgr.StoneEnabled > 0
+		if isvalid(stoneCell) and stoneCell.Enable ~= stoneOn then stoneCell:SetEnable(stoneOn) end
+		if stoneOn then setText("Stone/Text", tostring(mgr.SkillStone)) end
 		setText("Meso/Text", tostring(mgr.Meso))
 	end
 
@@ -2269,12 +2453,7 @@ script BattleHUDLogic extends Logic
 			-- 원본 게이지(좌우 2px Sliced)는 홈 안쪽 왼쪽 기준점에서 폭만 줄인다. 4px 미만이면 양끝 조각이 겹쳐 튀므로 숨긴다.
 			local e = get(path)
 			if not isvalid(e) then return end
-			local r = math.max(0, math.min(1, ratio))
-			local size = e.UITransformComponent.RectSize
-			local w = math.floor(full * r + 0.5)
-			local on = w >= 4
-			if e.Enable ~= on then e:SetEnable(on) end
-			if on and math.abs(size.x - w) > 0.5 then e.UITransformComponent.RectSize = Vector2(w, size.y) end
+			_GaugeLogic:WidthHide(e, full, ratio, 4)
 		end
 		if self._T.mateIcons == nil then
 			self._T.mateIcons = {}
@@ -2500,10 +2679,8 @@ script BattleHUDLogic extends Logic
 			end
 			local f = _EntityService:GetEntityByPath(base .. "/Res/Bar/F")
 			if isvalid(f) then
-				local w = math.floor((total - 2) * math.max(0, math.min(1, cur / math.max(1, maxVal))) + 0.5)
-				local on = w >= 4
-				if f.Enable ~= on then f:SetEnable(on) end
-				if on then f.UITransformComponent.RectSize = Vector2(w, 10) end
+				_GaugeLogic:Height(f, 10)
+				_GaugeLogic:WidthHide(f, total - 2, cur / math.max(1, maxVal), 4)
 			end
 			local num = _EntityService:GetEntityByPath(base .. "/Res/Bar/Num")
 			if isvalid(num) then

@@ -1,0 +1,289 @@
+@Logic
+script SpecialCardLogic extends Logic
+
+	-- 특수 카드 화면 공용(2026-12-30, 클라이언트): 표 SurpriseCardTable 읽기(결과 창·지역 선택·효과 칩이 함께 쓴다)와 화면 가운데 위 연출 두 가지.
+	-- 행운의 주사위: 서버 DiceInfo "순번:눈" → 약 0.9초 굴린 뒤 나온 눈과 공격력 증가를 보여 주고 위로 사라진다.
+	-- 뽑기 캡슐: 서버 CapsuleInfo "순번#카드" → 카드가 비어 있는 동안 기계가 흔들리고, 카드가 오면 기계가 위로 사라지며 얻은 카드가 올라온다.
+	-- 화면 묶음 /ui/RunShopUI/Dice·Capsule (빌드 .builder-work/special_card_v2/build_ui.cjs), 그림 output/ui/special_card_v2/manifest.json
+	property string DicePath = "/ui/RunShopUI/Dice"
+	property string CapsulePath = "/ui/RunShopUI/Capsule"
+	property string DiceRolls = "c24481f18ede4821b27564fd2ae9ca01|85d401b35c1d46648403c4a4fbecb054|13db8febde0e49f39774866f8c61281e|d016f3d5570d4958b8c75fc81f3ac4e1"
+	property string DiceFaces = "3874143b40e34503814fb33c85cfd24d|ea4041bdf2994ab290168f2ec927eb7f|8e5d2d56d7174204ac71fc68ff1de510|f8ac59d785664cffa65f4bd221b47bac|737e9024c1ff42a3ae7b604c3794267a|7786e7889f1f48069045a5c54666dff2"
+	property string Machines = "b0c98d4b74f744d4abb1ae5ed49df1f0|bfc175a6576842e0a9deb3fcb3d26e10"
+	-- 주사위: 구르는 초, 그림 한 장 초, 튀는 높이(px), 결과를 보여 주는 초
+	property number DiceRollSec = 0.9
+	property number DiceStep = 0.07
+	property number DiceHop = 46
+	property number DiceHoldSec = 0.9
+	-- 캡슐: 기계 그림 한 장 초, 좌우 흔들림(px), 얻은 카드를 보여 주는 초, 카드가 안 올 때 닫는 초
+	property number MachineStep = 0.12
+	property number MachineSway = 5
+	property number CapsuleHoldSec = 1.3
+	property number CapsuleWaitSec = 3
+	-- 특수 카드 등급 색(레어·에픽·유니크·레전더리) / 일반 카드 1~5등급 색
+	property string GradeHex = "#3A9CDD|#9A5CD0|#E0AA1E|#6CC04A"
+	property string GradeNames = "레어|에픽|유니크|레전더리"
+	property string TierHex = "#C9CED6|#5AAEEB|#B07BE6|#F0BE3C|#7FD45C"
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 연출 묶음을 숨기고 시작한다.
+		self._T.diceSeq = nil
+		self._T.capSeq = nil
+		self._T.dice = nil
+		self._T.cap = nil
+		for _, p in ipairs({ self.DicePath, self.CapsulePath }) do
+			local e = _EntityService:GetEntityByPath(p)
+			if isvalid(e) then e:SetEnable(false) end
+		end
+		log("[VRF] SpecialCardLogic begin")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Rows()
+		-- 표 → { by = { Id = 행 }, list = 순서 }. 행 = { id, name, grade, icon, desc, unlock, on }.
+		if self._T.rows ~= nil then return self._T.rows end
+		local out = { by = {}, list = {} }
+		local t = _DataService:GetTable("SurpriseCardTable")
+		if t == nil then return out end
+		for r = 1, t:GetRowCount() do
+			local function int(k) return math.floor(tonumber(t:GetCell(r, k) or "0") or 0) end
+			local row = { id = t:GetCell(r, "Id") or "", name = t:GetCell(r, "Name") or "", grade = math.max(1, math.min(4, int("Grade"))), icon = t:GetCell(r, "IconRUID") or "", desc = t:GetCell(r, "Desc") or "", unlock = int("UnlockFloor"), on = int("On") > 0 }
+			-- 각성 설명의 {skill} 은 판 안에서만 정해진다
+			row.desc = (string.gsub(row.desc, "{skill}", "무작위 스킬"))
+			out.by[row.id] = row
+			table.insert(out.list, row)
+		end
+		self._T.rows = out
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method table FloorCards(integer floor)
+		-- floor 층을 ★3 으로 깨면 열리는 카드(켜진 것만).
+		local out = {}
+		for _, row in ipairs(self:Rows().list) do
+			if row.on and row.unlock == floor and row.icon ~= "" then table.insert(out, row) end
+		end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Pick(string list, integer k)
+		-- "a|b|c" 의 k 번째.
+		local n = 0
+		for x in string.gmatch(list, "[^|]+") do
+			n = n + 1
+			if n == k then return x end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method string TipTitle(table row)
+		-- 툴팁 제목: 등급 색 이름.
+		return "<color=" .. self:Pick(self.GradeHex, row.grade) .. ">" .. row.name .. "</color>"
+	end
+
+	@ExecSpace("ClientOnly")
+	method string TipBody(table row)
+		-- 툴팁 본문: 회색 "등급 · 특수 카드" + 효과.
+		return "<color=#9AA0A8>" .. self:Pick(self.GradeNames, row.grade) .. " · 특수 카드</color>\n" .. row.desc
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 서버 신호(처음 본 값은 기준만)를 보고 연출을 시작·진행한다.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) then return end
+		local m = player.CurrentMap:GetComponent("script.TowerRunManager")
+		if m == nil then
+			-- 전투 맵을 떠났다: 떠 있던 연출을 끄고 기준을 비운다
+			if self._T.dice ~= nil or self._T.cap ~= nil then self:HideAll() end
+			self._T.diceSeq = nil
+			self._T.capSeq = nil
+			return
+		end
+		if self._T.diceSeq == nil then
+			self._T.diceSeq = m.DiceInfo
+		elseif self._T.diceSeq ~= m.DiceInfo then
+			self._T.diceSeq = m.DiceInfo
+			self:DiceStart(m.DiceInfo)
+		end
+		if self._T.capSeq == nil then
+			self._T.capSeq = m.CapsuleInfo
+		elseif self._T.capSeq ~= m.CapsuleInfo then
+			self._T.capSeq = m.CapsuleInfo
+			self:CapsuleSignal(m.CapsuleInfo)
+		end
+		if (self._T.dice ~= nil or self._T.cap ~= nil) and (m.RunState == "RESULT" or m.RunState == "DEFEAT" or m.RunState == "WAIT") then
+			self:HideAll()
+			return
+		end
+		if self._T.dice ~= nil then self:DiceUpdate(delta) end
+		if self._T.cap ~= nil then self:CapsuleUpdate(delta) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HideAll()
+		-- 두 연출을 바로 끈다 (판이 끝났거나 맵을 떠남).
+		self._T.dice = nil
+		self._T.cap = nil
+		for _, p in ipairs({ self.DicePath, self.CapsulePath }) do
+			local e = _EntityService:GetEntityByPath(p)
+			if isvalid(e) then
+				if e.Enable then _MainPanelLogic:UiTakeBase(e) end
+				e:SetEnable(false)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DiceStart(string info)
+		-- 주사위 굴리기 시작.
+		local e = _EntityService:GetEntityByPath(self.DicePath)
+		local face = math.floor(tonumber(string.match(info, ":(%d+)$") or "0") or 0)
+		if not isvalid(e) or face < 1 then return end
+		self._T.dice = { t = 0, face = math.min(6, face), shown = false, leaving = false }
+		local txt = e:GetChildByName("Text")
+		if isvalid(txt) then txt:SetEnable(false) end
+		e:SetEnable(true)
+		_MainPanelLogic:UiRiseIn(e, 0, 30, 0.15)
+		_UISoundLogic:Play("reroll")
+		log("[VRF] dice fx start face=" .. tostring(face))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DiceUpdate(number delta)
+		-- 주사위 매 프레임: 구르는 그림을 바꾸며 튀다가(높이가 점점 낮아짐) 눈이 나온다.
+		local d = self._T.dice
+		local e = _EntityService:GetEntityByPath(self.DicePath)
+		if not isvalid(e) then
+			self._T.dice = nil
+			return
+		end
+		d.t = d.t + delta
+		local img = e:GetChildByName("Img")
+		if d.t < self.DiceRollSec then
+			local k = d.t / self.DiceRollSec
+			_IconLogic:Set(img, self:Pick(self.DiceRolls, math.floor(d.t / self.DiceStep) % 4 + 1))
+			img.UITransformComponent.anchoredPosition = Vector2(0, math.abs(math.sin(k * math.pi * 3)) * self.DiceHop * (1 - k))
+			return
+		end
+		if not d.shown then
+			d.shown = true
+			img.UITransformComponent.anchoredPosition = Vector2(0, 0)
+			_IconLogic:Set(img, self:Pick(self.DiceFaces, d.face))
+			local txt = e:GetChildByName("Text")
+			local row = self:Rows().by["DiceLuck"]
+			if isvalid(txt) then
+				local t = _DataService:GetTable("SurpriseCardTable")
+				local per = 15
+				if t ~= nil and row ~= nil then
+					for r = 1, t:GetRowCount() do
+						if t:GetCell(r, "Id") == "DiceLuck" then per = tonumber(t:GetCell(r, "Val1") or "15") or 15 end
+					end
+				end
+				txt.TextGUIRendererComponent.Text = "공격력 +" .. tostring(math.floor(per * d.face)) .. "%"
+				txt:SetEnable(true)
+				_MainPanelLogic:UiRiseIn(txt, 0, 14, 0.15)
+			end
+			_UISoundLogic:Play(d.face == 6 and "gold_jackpot" or "success")
+		end
+		if not d.leaving and d.t >= self.DiceRollSec + self.DiceHoldSec then
+			d.leaving = true
+			_MainPanelLogic:UiRiseOut(e, 0, 28, 0.22, true, nil)
+			self._T.dice = nil
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CapsuleSignal(string info)
+		-- 캡슐 신호: 카드가 비면 기계 시작, 카드가 오면 공개.
+		local seq, card = string.match(info, "^(%d+)#(.*)$")
+		local e = _EntityService:GetEntityByPath(self.CapsulePath)
+		if seq == nil or not isvalid(e) then return end
+		local mac = e:GetChildByName("Machine")
+		local box = e:GetChildByName("Card")
+		if not isvalid(mac) or not isvalid(box) then return end
+		-- 기계가 도는 중이 아니면(처음이거나 앞의 카드를 보여 주는 중) 처음 모습으로
+		if self._T.cap == nil or self._T.cap.shown then
+			self._T.cap = { t = 0, shown = false }
+			if e.Enable then _MainPanelLogic:UiTakeBase(e) end
+			e:SetEnable(true)
+			box:SetEnable(false)
+			if mac.Enable then _MainPanelLogic:UiTakeBase(mac) end
+			mac:SetEnable(true)
+			_MainPanelLogic:UiRiseIn(mac, 0, 30, 0.15)
+			_UISoundLogic:Play("gacha_start")
+			log("[VRF] capsule fx start seq=" .. seq)
+		end
+		if card == "" then return end
+		local cap = self._T.cap
+		cap.t = 0
+		cap.shown = true
+		local tier = self:CapsuleFill(box, card)
+		_MainPanelLogic:UiRiseOut(mac, 0, 30, 0.18, true, nil)
+		box:SetEnable(true)
+		_MainPanelLogic:UiRiseIn(box, 0.12, 30, 0.2)
+		local keys = { "card_appear", "card_appear", "reveal_rare", "reveal_unique", "reveal_legend" }
+		_UISoundLogic:Play(keys[tier] or "card_appear")
+		log("[VRF] capsule fx open tier=" .. tostring(tier) .. " card=" .. card)
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer CapsuleFill(Entity box, string card)
+		-- 얻은 카드 칸 채우기: 등급 색 테두리·그림·이름·한 줄(능력치 수치 또는 직업). 등급을 돌려준다.
+		local c = _RunShopUILogic:Parse(card)
+		if c == nil then return 1 end
+		local tier = math.max(1, math.min(5, c.tier))
+		local col = Color.FromHexCode(self:Pick(self.TierHex, tier))
+		local icon = c.icon
+		local line = c.jobName
+		if c.kind == "stat" then
+			local sb = _RunShopUILogic:StatBadge(c.ref)
+			if sb ~= nil then icon = sb.icon end
+			line = c.tags
+		elseif c.kind == "gear" then
+			local gd = _FloorGearHUDLogic:Def(c.ref)
+			if gd ~= nil then line = _FloorGearHUDLogic:Text(gd, 0, " · ") end
+		end
+		local edge = box:GetChildByName("Edge")
+		if isvalid(edge) then edge.SpriteGUIRendererComponent.Color = col end
+		_IconLogic:Set(box:GetChildByName("Icon"), icon)
+		local name = box:GetChildByName("Name")
+		if isvalid(name) then
+			name.TextGUIRendererComponent.Text = c.name
+			name.TextGUIRendererComponent.FontColor = col
+		end
+		local sub = box:GetChildByName("Line")
+		if isvalid(sub) then sub.TextGUIRendererComponent.Text = line or "" end
+		return tier
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CapsuleUpdate(number delta)
+		-- 캡슐 매 프레임: 기계 그림 번갈아 + 좌우 흔들림, 얻은 카드는 잠깐 보여 주고 위로 사라진다.
+		local cap = self._T.cap
+		local e = _EntityService:GetEntityByPath(self.CapsulePath)
+		if not isvalid(e) then
+			self._T.cap = nil
+			return
+		end
+		cap.t = cap.t + delta
+		if not cap.shown then
+			local img = e:GetChildByName("Machine"):GetChildByName("Img")
+			_IconLogic:Set(img, self:Pick(self.Machines, math.floor(cap.t / self.MachineStep) % 2 + 1))
+			img.UITransformComponent.anchoredPosition = Vector2(math.sin(cap.t * 40) * self.MachineSway, 0)
+			if cap.t >= self.CapsuleWaitSec then self:HideAll() end
+			return
+		end
+		if cap.t >= self.CapsuleHoldSec then
+			local box = e:GetChildByName("Card")
+			_MainPanelLogic:UiRiseOut(box, 0, 28, 0.22, true, function()
+				if self._T.cap == nil and isvalid(e) then e:SetEnable(false) end
+			end)
+			self._T.cap = nil
+		end
+	end
+end

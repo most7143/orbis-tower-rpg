@@ -198,9 +198,8 @@ script HeroCombat extends Component
 	property Vector3 SwordOffset = Vector3(-0.55, 0.45, 0)
 	property Vector3 TwinOffset = Vector3(-0.85, 0.7, 0)
 	-- 소드 오브 버닝 소울: 기본 20초 소환, SummonPeriod초마다 공격 (강화 공격 없음)
-	-- 돌파 1 지속 22초(표 BuffTime 15초 → 22초, 2026-12-09), 돌파 2 공격 3회마다 강화 공격, 돌파 3 소환 시 콤보를 모두 소모해 콤보 1당 피해 +SwordComboPct%,
+	-- 돌파 2 공격 3회마다 강화 공격, 돌파 3 소환 시 콤보를 모두 소모해 콤보 1당 피해 +SwordComboPct%,
 	-- 돌파 4 작은 검 2개(원본 공격을 따라 하며 피해 30%), 돌파 5 '검의 메아리'(재발동마다 60% 공격, OnRecast). SwordSpeedCutPct는 옛 '질풍의 검'용(미사용)
-	property number SwordDurUp = 22
 	-- 레이징 블로우 돌파 6 '분신 소환' (2026-12-09 2차): 작은 검 2개 지속·재사용 간격(초)
 	property number MiniSummonDur = 8
 	property number MiniSummonCd = 15
@@ -588,7 +587,6 @@ script HeroCombat extends Component
 		t.illusionStack = 0
 		t.comboRefund = 0
 		t.summonBoost = 0
-		t.bleedCapTill = 0
 		t.echoSwordAt = 0
 		t.miniCdUntil = 0
 		t.h22b6Log = {}
@@ -950,6 +948,11 @@ script HeroCombat extends Component
 		if n <= 0 or self.ComboLv <= 0 then return end
 		self.Combo = math.min(self:ComboCap(), self.Combo + n)
 		self:UpdateOrb()
+		-- 판 안 미션 '콤보 마스터' (가득 찬 뒤 얻은 몫도 센다)
+		local mgr = self._T.mgr
+		if mgr ~= nil then mgr:RunMisNote("res", self.Entity, n) end
+		-- 전용 패시브 돌파 2 피의 콤보 · 4 검의 부름
+		_BreakLogic:OnComboGain(self, n)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -983,6 +986,8 @@ script HeroCombat extends Component
 		local mgr = self._T.mgr
 		if mgr ~= nil then
 			local v = mgr:PassiveVal(self.JobId, "V1", self.ComboLv)
+			-- 전용 패시브 돌파 2 '피의 콤보': 체력 50% 이하면 콤보의 공격력 효과 1.5배
+			if v > 0 and _BreakLogic:BloodOn(self) then v = v * _BreakLogic.BloodMul end
 			if v > 0 then return v end
 		end
 		return self.ComboAtkBase + (self.ComboLv - 1) * self.ComboAtkPerLv
@@ -999,6 +1004,11 @@ script HeroCombat extends Component
 		-- 콤보 n 소비 (부족하면 소비하지 않고 false). 인스팅트 '본능의 순환'은 40% 누적 환급.
 		if n <= 0 or self.Combo < n then return false end
 		self.Combo = self.Combo - n
+		-- 전용 패시브 돌파 3 '끝없는 콤보': 모두 돌려받으면 아래 환급은 하지 않는다
+		if _BreakLogic:OnComboUsed(self, n) then
+			self:UpdateOrb()
+			return true
+		end
 		if self:On("H15") and self:Has("H15", 5) then
 			self._T.comboRefund = self._T.comboRefund + n * 0.4
 			local back = math.floor(self._T.comboRefund)
@@ -1080,8 +1090,10 @@ script HeroCombat extends Component
 		mul = mul * (1 + self:DefDownPct() / 100)
 		-- 5-F: 망토 잠재능력 칸 스킬 피해 (주력기·보조기·기술·하이퍼·궁극기)
 		mul = mul * (1 + self:SlotPotPct(id) / 100)
-		local rate = mgr:ActorCrit(self.Entity) + self:Star(id, "StarCrit")
-		local critDmg = mgr:ActorCritDmg(self.Entity) + self:Star(id, "StarCrit") * 2
+		-- 공통 돌파 (2026-12-30): 위력(최종 피해 따로 곱)·예리(치명 확률)·치명(치명 피해)
+		mul = mul * _BreakLogic:PowMul(mgr, id)
+		local rate = mgr:ActorCrit(self.Entity) + self:Star(id, "StarCrit") + _BreakLogic:CritAdd(mgr, id)
+		local critDmg = mgr:ActorCritDmg(self.Entity) + self:Star(id, "StarCrit") * 2 + _BreakLogic:CritDmgAdd(mgr, id)
 		local crit = forceCrit or _UtilLogic:RandomDouble() * 100 < rate
 		if crit then mul = mul * critDmg / 100 end
 		return { dmg = math.max(1, math.floor(base * mul + 0.5)), crit = crit }
@@ -1100,7 +1112,8 @@ script HeroCombat extends Component
 		if sk.id == "H04" and self:Has("H04", 4) then cost = 0 end
 		-- 쿨타임 방식 직업은 마나를 쓰지 않는다
 		if self.CostMode == "cd" then cost = 0 end
-		return math.ceil(cost)
+		-- 공통 돌파 '절약'
+		return math.ceil(cost * _BreakLogic:ManaMul(self._T.mgr, sk.id))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1158,7 +1171,8 @@ script HeroCombat extends Component
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - mgr:AccessoryBonus(self.Entity, "CdReduce") / 100) end
 		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
 		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
-		return cd
+		-- 공통 돌파 '신속': 다른 감소를 모두 적용한 뒤 곱한다
+		return cd * _BreakLogic:CdMul(mgr, sk.id)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1184,6 +1198,7 @@ script HeroCombat extends Component
 		-- 기본 공격(직접 공격, 콤보 소비 없음) 적중: ComboGainChance% 확률로 콤보 (인레이지 중 2·돌파 3)
 		local gain = 1
 		if self:RollComboGain() then self:AddCombo(gain) end
+		_BreakNewLogic:HeroBasic(self)
 		-- 인레이지 돌파 4 '흉터': 지속 중 기본 공격 적중 시 25% 확률로 자상 1중첩
 		if self:On("H05") and self:Has("H05", 4) and _UtilLogic:RandomDouble() * 100 < self.InrageBleedChance then
 			local mon = mgr:HeroMonster()
@@ -1219,6 +1234,11 @@ script HeroCombat extends Component
 		self._T.mgr = mgr
 		local list = {}
 		self:PickActed(mgr, self:RunSkills(mgr), list)
+		if #list == 0 and mgr:FeverOn() and self._T.cd ~= nil then
+			-- 특수 카드 '피버 타임': 쓸 스킬이 모두 대기 중이면 대기를 한꺼번에 비우고 다시 고른다 (스킬이 차례로 돌아가며 나간다)
+			for cid, _ in pairs(self._T.cd) do self._T.cd[cid] = 0 end
+			self:PickActed(mgr, self:RunSkills(mgr), list)
+		end
 		if #list == 0 then return list end
 		return self:FinishCasts(list)
 	end
@@ -1429,7 +1449,7 @@ script HeroCombat extends Component
 		local r = { hero = true, id = sk.id, name = sk.name, sk = sk, m = {}, dmg = 0, hits = 0, heal = 0, freeze = 0, meso = 0, crit = false,
 			hitDmg = {}, hitCrit = {}, after = {},
 			fx = p.fx or "", fxScale = p.fxScale or 1, policy = p.policy or "per_hit", hitSound = p.hitSound or "", useSound = p.useSound or "",
-			gap = (p.hitGap or 0.12) / (1 + speed / 100), hitY = p.hitY or 0.45, mobFx = p.mobFx or "", targets = p.targets or 1,
+			gap = (p.hitGap or 0.12) / (1 + speed / 100), hitY = p.hitY or 0.45, mobFx = p.mobFx or "", targets = (p.targets or 1) + _BreakLogic:Wider(self._T.mgr, sk.id),
 			actionFrames = self:ScaleFrames(p.actionFrames or "", speed), actionTime = (p.actionTime or 0.8) / (1 + speed / 100), casterFx = self:TagScale(p.casterFx or "", p.fxScale or 1),
 			rangeCells = p.rangeCells or 0, hitJitter = p.hitJitter or 0, hitAngle = p.hitAngle == true, hitFront = p.hitFront or 0, hitBack = p.hitBack or 0 }
 		-- 스킬 V2: 타격 시각·간격은 원본 데이터에서 뽑은 ms (공격 속도 배율을 연출·동작·타격에 똑같이 곱한다)
@@ -1591,7 +1611,7 @@ script HeroCombat extends Component
 				log("[VRF] hero shot hit " .. tostring(s.r.id) .. " sid=" .. tostring(s.sid) .. " moved=" .. string.format("%.2f", s.moved) .. " pierce=" .. tostring(s.pierce))
 				local r = s.r
 				-- 2026-11-24 수정: 관통 발사체 한 발이 맞힐 수 있는 몬스터 수 = 스킬 대상 수(Targets, 범위로 같이 맞은 대기열 포함).
-				-- 예전엔 한 발이 사거리 끝(화면 밖)까지 새로 나오는 맨 앞 몬스터를 계속 맞혀 웨이브가 한꺼번에 죽고 처치 메소가 쏟아졌다.
+				-- 예전엔 한 발이 사거리 끝(화면 밖)까지 새로 나오는 맨 앞 몬스터를 계속 맞혀 웨이브가 한꺼번에 죽고 처치 은메소가 쏟아졌다.
 				if s.left == nil then s.left = math.max(1, s.r.targets or 1) end
 				-- 관통해서 두 번째 몬스터부터는 타격만 (재발동·추가 공격은 첫 적중 1회)
 				if s.hits > 1 then
@@ -1860,8 +1880,6 @@ script HeroCombat extends Component
 				r.bleedAdd = self.IncisingBleedAdd
 				r.bleedSrc = id
 			end
-			-- 돌파 6 '영혼 메아리' (스킬 Lv.7): 0.4초 뒤 원래 피해의 40%로 한 번 더
-			if self:Has(id, 6) then table.insert(r.after, { delay = p.hits * r.gap + 0.4, dmg = math.floor(self:SumHits(r) * 0.4 + 0.5), fx = p.fx }) end
 			-- 돌파 5 '흉터 파열' (2026-12-09 2차, 스킬 Lv.5): 자상 5중첩 이상이면 오래된 3중첩을 터트림 (중첩당 150%, 시전 순간 계산)
 			if self:Has(id, 5) and #(self:MS()._T.bleed or {}) >= 5 then
 				local b = self:BleedBurst(3, 150, "H06")
@@ -2046,8 +2064,8 @@ script HeroCombat extends Component
 		if id == "H01" or id == "H02" or id == "H21" or id == "H08" then
 			if r.comboGain == nil then r.comboGain = 1 end
 		end
-		-- 레이징 블로우: 마지막 타 크리티컬, 콤보 최대치면 115% · 마지막 2타 크리티컬 (돌파 1 '폭풍의 검격'은 그대로)
-		if id == "H08" and not self:Has(id, 1) then
+		-- 레이징 블로우: 마지막 타 크리티컬, 콤보 최대치면 115% · 마지막 2타 크리티컬 (돌파 1 '폭풍의 검격' 7타에도 같게, 2026-12-30)
+		if id == "H08" then
 			local n = #r.hitDmg
 			local full = self.Combo >= self:ComboCap()
 			local pct = p.pct
@@ -2063,8 +2081,6 @@ script HeroCombat extends Component
 			-- 패시브3 콤보 인스팅트: 콤보 8 이상이면 공간의 상처 (생성 + 480ms부터 3타, 간격 60ms)
 			self:AddRift(r, false)
 		end
-		-- 공간의 상처: 레이징 블로우 돌파 1을 얻어 위 분기를 건너뛴 경우에도 콤보 8 이상이면 발동 (2026-11-25 수정)
-		if id == "H08" and self:Has(id, 1) and not r.v2Rift then self:AddRift(r, false) end
 		if r.v2Rift then log("[VRF] v2 rift H33 n=" .. tostring(#(r.after or {}))) end
 		-- 하이퍼 레이지 업라이징: 항상 4타 (고대의 격노 보너스는 MakeCast에서 정한 r.ragePct)
 		if id == "H09" and #r.hitDmg < p.hits then
@@ -2157,8 +2173,10 @@ script HeroCombat extends Component
 		if self:Has(fid, 4) then fBleed = 1 end
 		for k = 1, fHits do
 			local st = self:Strike(fid, fsk.proc.pct, fBonus, true, false)
-			table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = 1, bleed = fBleed, bleedSrc = fid })
+			table.insert(r.after, { delay = last + (k - 1) * 0.09, dmg = st.dmg, fx = fx, targets = 1, bleed = fBleed, bleedSrc = fid, src = fid })
 		end
+		-- 돌파 확장 2차 H32_B7·B8 이 읽는다 (ScheduleAfter → BreakNewLogic.HeroAfter)
+		if fid == "H32" then r.finalAt = last end
 		if self:Has(fid, 5) then r.comboGain = (r.comboGain or 0) + 1 end
 		log("[VRF] v2 final attack " .. fid .. " after " .. id .. " chance=" .. tostring(fChance) .. " hits=" .. tostring(fHits) .. " bonus=" .. tostring(fBonus) .. " bleed=" .. tostring(fBleed) .. " combo=" .. tostring(self:Has(fid, 5)) .. " sword=" .. tostring(fromSword))
 		return fHits
@@ -2175,6 +2193,7 @@ script HeroCombat extends Component
 		if self:Has("H33", 2) then need = 6 end
 		if not force and self.Combo < need then return end
 		r.v2Rift = true
+		r.riftNew = true
 		if r.after == nil then r.after = {} end
 		local hits = math.max(1, rk.proc.hits)
 		if self:Has("H33", 1) then hits = hits + 2 end
@@ -2185,9 +2204,9 @@ script HeroCombat extends Component
 		if self:Has("H33", 4) then bleed = 2 end
 		for k = 1, hits do
 			local st = self:Strike("H33", rk.proc.pct, bonus, true, false)
-			table.insert(r.after, { delay = self.V2RiftDelay + (k - 1) * 0.06, dmg = st.dmg, fx = self.V2RiftHitFx, targets = tg, bleed = bleed, bleedSrc = "H33" })
+			table.insert(r.after, { delay = self.V2RiftDelay + (k - 1) * 0.06, dmg = st.dmg, fx = self.V2RiftHitFx, targets = tg, bleed = bleed, bleedSrc = "H33", src = "H33" })
 			-- 돌파 6 '갈라진 틈' (스킬 Lv.7): 0.4초 뒤 한 번 더 (피해 50%)
-			if self:Has("H33", 6) then table.insert(r.after, { delay = self.V2RiftDelay + 0.4 + (k - 1) * 0.06, dmg = math.floor(st.dmg * 0.5 + 0.5), fx = self.V2RiftHitFx, targets = tg }) end
+			if self:Has("H33", 6) then table.insert(r.after, { delay = self.V2RiftDelay + 0.4 + (k - 1) * 0.06, dmg = math.floor(st.dmg * 0.5 + 0.5), fx = self.V2RiftHitFx, targets = tg, src = "H33" }) end
 		end
 		log("[VRF] brk H33 rift need=" .. tostring(need) .. " hits=" .. tostring(hits) .. " tg=" .. tostring(tg) .. " bleed=" .. tostring(bleed) .. " force=" .. tostring(force))
 	end
@@ -2219,11 +2238,6 @@ script HeroCombat extends Component
 			if key == "Scar" then
 				self._T.till.H22v2 = self:Now() + dur
 				self._T.scarPct = v
-				-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 자상 최대 15중첩 (몬스터 상태 담당 쪽에 기한을 넣는다)
-				if id == "H22" and self:Has(id, 3) then
-					self:MS()._T.bleedCapTill = self._T.till.H22v2
-					log("[VRF] brk H22_B3 cap=15 dur=" .. string.format("%.1f", dur))
-				end
 			elseif key ~= "" and v > 0 then
 				mgr:AddBuff("v2" .. key .. id, key, v, dur, 0)
 			end
@@ -2379,10 +2393,13 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void ScheduleAfter(table r, Entity target)
 		-- 추가 공격(r.after) 예약: 잔상·파이널 어택·공간의 상처. 흉터(자상)·불꽃 낙인(인사이징 화상)도 맞은 몬스터마다.
+		_BreakNewLogic:HeroAfter(self, r, target)
 		for _, a in ipairs(r.after or {}) do
 			local info = a
 			_TimerService:SetTimerOnce(function()
-				local hitList = self:ApplyExtra(target, info.dmg, info.fx, false, r.hitSound, info.targets or r.targets or 1)
+				local hitList = {}
+				-- 추가타의 주인 스킬(파이널 어택·공간의 상처는 자기 자신)로 표시해 공통 돌파 '사냥'을 본다
+				_BreakLogic:Under(self._T.mgr, info.src or r.id, function() hitList = self:ApplyExtra(target, info.dmg, info.fx, false, r.hitSound, info.targets or r.targets or 1) end)
 				-- 2026-12-01 돌파 '흉터' (파이널 어택·공간의 상처): 추가타에 맞은 몬스터 자상
 				if (info.bleed or 0) > 0 then
 					for _, e in ipairs(hitList) do self:AddBleedTo(info.bleed, info.bleedSrc or r.id, e) end
@@ -2576,6 +2593,8 @@ script HeroCombat extends Component
 		end
 		-- 재발동으로 다시 쏜 발사체는 타격만
 		if r.hitsOnly then return end
+		-- 돌파 확장 2차: 이 스킬의 7·8번 (날아가는 검기·장판·끝 폭발)
+		_BreakNewLogic:HeroStrikes(self, r, target)
 		-- 스킬 V2: 공간의 상처 (콤보 인스팅트 패시브) — 첫 타 위치에 고정, 타격은 r.after (상처 생성 + 480ms)
 		if r.v2Rift and self:Alive(target) then
 			_EffectService:PlayEffect(self.V2RiftFx, target, self:HitPos(target, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
@@ -2910,6 +2929,8 @@ script HeroCombat extends Component
 		if id == "H11" and self:Has(id, 4) then dur = dur + self.EpicDurUp end
 		-- 2026-12-01 스피릿 블레이드 돌파 1: 지속 +50% (스카링 소드 '긴 예기'는 2026-12-09 '해방의 함성'으로 바뀜)
 		if id == "H30" and self:Has(id, 1) then dur = dur * 1.5 end
+		-- 공통 돌파 '지속'
+		dur = dur * _BreakLogic:DurMul(mgr, id)
 		self._T.till[id] = self:Now() + dur
 		local power = self:BuffPower(id)
 		self:ApplyBuffV2(sk, dur)
@@ -3266,8 +3287,6 @@ script HeroCombat extends Component
 			maxStack = def.maxStack
 			dur = def.duration
 		end
-		-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 최대 15중첩
-		if self:Now() < (self._T.bleedCapTill or 0) then maxStack = math.max(maxStack, 15) end
 		local s = self:QStat(e)
 		local coef = self.BleedPct * lvMul
 		local before = #s.bleed
@@ -3651,8 +3670,6 @@ script HeroCombat extends Component
 			maxStack = def.maxStack
 			dur = def.duration
 		end
-		-- 스카링 소드 돌파 3 '넘치는 자상': 지속 중 최대 15중첩 (끝나면 다음 부여 때 아래 while이 원래 최대로 자른다)
-		if self:Now() < (self._T.bleedCapTill or 0) then maxStack = math.max(maxStack, 15) end
 		local coef = self.BleedPct * lvMul
 		-- 새로 만든 표에서 # 길이가 바로 갱신되지 않는 경우가 있어 개수를 따로 세어 넣는다
 		local list = self._T.bleed
@@ -3749,7 +3766,8 @@ script HeroCombat extends Component
 		-- 소드 오브 버닝 소울: 캐릭터 뒤에 불타는 검 소환 (재발동은 시간 갱신). 등장 그림 → 대기 그림 반복.
 		local mgr = self._T.mgr
 		local dur = r.sk.buffTime
-		if self:Has("H12", 1) then dur = self.SwordDurUp end
+		-- 공통 돌파 '지속' (옛 돌파 1 '22초'는 2026-12-30 교체)
+		dur = dur * _BreakLogic:DurMul(mgr, "H12")
 		-- 돌파 3: 소환할 때 콤보를 모두 소모, 콤보 1당 소환검 피해 +SwordComboPct%
 		local comboBonus = 0
 		if self:Has("H12", 3) and self.Combo > 0 then
@@ -3922,9 +3940,12 @@ script HeroCombat extends Component
 		if enhanced then pct = pct * 1.5 end
 		local bonus = self:SwordDmgPct(enhanced)
 		local base = mgr:ActorHitDamage(self.Entity) * pct / 100 * self:LvMul("H12") * (1 + bonus / 100) * (1 + self:AllDmgPct() / 100) * (1 + self:SlotPotPct("H12") / 100)
-		local rate = mgr:ActorCrit(self.Entity) + self:Star("H12", "StarCrit")
+		-- 공통 돌파: 소환검은 Strike 를 거치지 않아 여기서 따로 (위력·예리·치명·확장)
+		base = base * _BreakLogic:PowMul(mgr, "H12")
+		local wide = (sk.proc.targets or 1) + _BreakLogic:Wider(mgr, "H12")
+		local rate = mgr:ActorCrit(self.Entity) + self:Star("H12", "StarCrit") + _BreakLogic:CritAdd(mgr, "H12")
 		local crit = _UtilLogic:RandomDouble() * 100 < rate
-		if crit then base = base * (mgr:ActorCritDmg(self.Entity) + self:Star("H12", "StarCrit") * 2) / 100 end
+		if crit then base = base * (mgr:ActorCritDmg(self.Entity) + self:Star("H12", "StarCrit") * 2 + _BreakLogic:CritDmgAdd(mgr, "H12")) / 100 end
 		local dmg = math.max(1, math.floor(base + 0.5))
 		-- 2026-12-09 2차: '분신 소환' 작은 검 상태는 작은 검 2개만 (각 원본 피해의 SwordMiniPct%)
 		local ss = self._T.summon
@@ -3971,10 +3992,11 @@ script HeroCombat extends Component
 			local prevSrc = mgr:SetHitSrc(self.Entity, "H12", false)
 			local d1 = mgr:FinalDouble(dmg)
 			if pc ~= nil then pc:ShowProcDamage(target, d1, crit) end
-			local splash = mgr:SplashTargets((sk.proc.targets or 1) - 1)
+			local splash = mgr:SplashTargets(wide - 1)
 			mgr:ApplyRolledDamage(d1)
 			mgr:FrontHitSound()
 			self:AfterSwordHit(target, dmg)
+			_BreakNewLogic:HeroSword(self, target)
 			for _, e in ipairs(splash) do
 				if not isvalid(e) or e.TransformComponent == nil then continue end
 				_EffectService:PlayEffect(hitFx, e, self:HitPos(e, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
@@ -3984,9 +4006,9 @@ script HeroCombat extends Component
 			-- 돌파 4: 작은 검 2개가 원본 피해의 30%로 따라 침
 			if mini then
 				local small = math.max(1, math.floor(dmg * self.SwordMiniPct / 100 + 0.5))
-				local mt = sk.proc.targets or 1
-				_TimerService:SetTimerOnce(function() self:ApplyExtra(target, small, hitFx, false, "", mt) end, self.MiniDelay1)
-				_TimerService:SetTimerOnce(function() self:ApplyExtra(target, small, hitFx, false, "", mt) end, self.MiniDelay2)
+				local mt = wide
+				_TimerService:SetTimerOnce(function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay1)
+				_TimerService:SetTimerOnce(function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay2)
 			end
 		end, math.min(0.45, math.max(0.15, len * 0.45)))
 		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(dmg) .. " bonus=" .. tostring(bonus) .. " mini=" .. tostring(mini))
@@ -4044,7 +4066,7 @@ script HeroCombat extends Component
 			mgr:ClearHitSrc(prevSrc)
 			if #hit > 0 then self:AfterSwordHit(target, small) end
 		end, hitAt)
-		_TimerService:SetTimerOnce(function() self:ApplyExtra(target, small, hitFx, false, "", 1) end, hitAt + self.MiniDelay1)
+		_TimerService:SetTimerOnce(function() _BreakLogic:Under(self._T.mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", 1) end) end, hitAt + self.MiniDelay1)
 		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(small) .. " bonus=" .. tostring(bonus) .. " mini2=true")
 	end
 
@@ -4103,6 +4125,8 @@ script HeroCombat extends Component
 		local pct = 0
 		if self:On("H15") and self:Has("H15", 5) then pct = pct + 30 end
 		self:AddMana(regen * (1 + pct / 100) * delta)
+		-- 특수 카드 '피버 타임': 마나가 줄지 않는다
+		if mgr:FeverOn() then self.Mana = self.ManaMax end
 		-- 콤보 자연 감소 없음 (콤보 어택 개편)
 		self:TickShots(delta)
 		self:TickDebuffs()

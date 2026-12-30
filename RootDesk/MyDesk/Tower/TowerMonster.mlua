@@ -21,6 +21,13 @@ script TowerMonster extends AttackComponent
 	property number HitSoundGap = 0.1
 	property number AttackAnimTime = 0.8
 	property number HitAnimTime = 0.4
+	-- 공격 돌진 연출(2026-12-28): 근접 몬스터가 공격 순간 캐릭터 쪽으로 LungeDist(월드 단위)를 LungeOutSec 초에 나갔다가 LungeBackSec 초에 돌아온다.
+	-- 화면에서만 움직인다(서버의 자리·사거리 판정은 그대로). 덩치와 상관없이 같은 거리. RunConfig 의 MobLungeOn·MobLungeDist·MobLungeOutSec·MobLungeBackSec 가 있으면 그 값을 쓴다.
+	property boolean LungeOn = true
+	property number LungeDist = 0.4
+	property number LungeOutSec = 0.09
+	property number LungeBackSec = 0.15
+	property string RunConfigTableName = "RunConfig"
 	
 	@HideFromInspector
 	property integer CurrentDamage = 1
@@ -66,6 +73,9 @@ script TowerMonster extends AttackComponent
 	-- 기절 끝나는 시각 (줄 선 몬스터용, 서버 시간)
 	@HideFromInspector
 	property number StunUntil = 0
+	-- 특수 카드 '시간 정지': 멈춤이 끝나는 시각 (0 = 안 멈춤). 멈춘 동안 이동·공격·동작·넉백이 모두 멈추고 색이 푸르게 바뀐다
+	@HideFromInspector
+	property number FreezeUntil = 0
 	-- 걸어가기: 목표 X까지 초당 MoveSpeed로 이동 (바디가 없어 Transform 직접 이동)
 	@HideFromInspector
 	property number MoveTargetX = 0
@@ -146,12 +156,45 @@ script TowerMonster extends AttackComponent
 	
 	@ExecSpace("ServerOnly")
 	method void SetClip(string ruid, number duration)
-		-- 스프라이트 클립을 바꾸고, duration이 지나면 대기 모션으로 돌아간다.
+		-- 스프라이트 클립을 바꾸고, duration이 지나면 대기 모션으로 돌아간다. 시간 정지 중에는 자세를 바꾸지 않는다.
+		if self.FreezeUntil > 0 and not self.IsDead then return end
 		local sprite = self.Entity.SpriteRendererComponent
 		if isvalid(sprite) then sprite.SpriteRUID = ruid end
 		self.AnimTimer = duration
 	end
 	
+	@ExecSpace("ServerOnly")
+	method void Freeze(number sec)
+		-- 시간 정지: sec초 동안 그 자세 그대로 멈춘다. 이미 멈춰 있으면 더 늦게 끝나는 쪽.
+		if self.IsDead or sec <= 0 then return end
+		local sprite = self.Entity.SpriteRendererComponent
+		if self.FreezeUntil <= 0 and isvalid(sprite) then
+			self._T.freezeColor = sprite.Color
+			sprite.PlayRate = 0
+			sprite.Color = Color(0.55, 0.68, 1, 1)
+		end
+		self.FreezeUntil = math.max(self.FreezeUntil, _UtilLogic.ElapsedSeconds + sec)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Frozen()
+		-- 지금 시간 정지로 멈춰 있는지.
+		return self.FreezeUntil > 0 and _UtilLogic.ElapsedSeconds < self.FreezeUntil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Thaw()
+		-- 시간 정지 풀기: 색·동작 속도를 되돌리고 하던 움직임을 잇는다.
+		if self.FreezeUntil <= 0 then return end
+		self.FreezeUntil = 0
+		local sprite = self.Entity.SpriteRendererComponent
+		if isvalid(sprite) then
+			sprite.PlayRate = 1
+			sprite.Color = self._T.freezeColor or Color(1, 1, 1, 1)
+		end
+		if not self.IsDead then self:SetClip(self:IdleClip(), 0) end
+	end
+
 	@ExecSpace("ServerOnly")
 	method void WalkTo(number x, number speed)
 		-- 목표 X 위치까지 걸어간다 (웨이브 등장·대기열 한 칸 전진). 이동 동작이 있으면 걷는 동안 재생한다.
@@ -201,7 +244,7 @@ script TowerMonster extends AttackComponent
 	@ExecSpace("ServerOnly")
 	method void Knockback(number dist, number immune)
 		-- 넉백: 뒤(+X)로 dist만큼 빠르게 밀린 뒤 원래 자리로 걸어 돌아온다. 공격 대기는 처음부터.
-		if self.IsDead then return end
+		if self.IsDead or self:Frozen() then return end
 		local x = self.Entity.TransformComponent.Position.x
 		local back = x
 		if self.Moving then back = self.MoveTargetX end
@@ -212,10 +255,17 @@ script TowerMonster extends AttackComponent
 		self:WalkTo(x + dist, 6)
 	end
 
-	@ExecSpace("ServerOnly")
 	method void OnUpdate(number delta)
-		-- 걸어가기, 공격/피격 모션이 끝나면 stand로 복귀.
+		-- 서버: 걸어가기, 공격/피격 모션이 끝나면 stand로 복귀. 화면: 공격 돌진 연출만 움직인다.
+		if self:IsClient() then
+			self:TickLunge(delta)
+			return
+		end
 		if self.IsDead then return end
+		if self.FreezeUntil > 0 then
+			if self:Frozen() then return end
+			self:Thaw()
+		end
 		if self.Moving then
 			local tf = self.Entity.TransformComponent
 			local p = tf.Position
@@ -248,15 +298,146 @@ script TowerMonster extends AttackComponent
 		self.CurrentDamage = damage
 		self.CurrentCritRate = critRate
 		self.CurrentCritDmg = critDmg
-		self:SetClip(self.AttackRUID, self.AttackAnimTime)
+		-- 돌진이 가장 앞에 온 순간에 피해가 들어가게 그만큼 늦춘다 (돌진하지 않으면 바로)
+		local wait = self:ShowAttack(target, 0)
+		if wait <= 0 then
+			self:LandHit(target)
+			return
+		end
+		_TimerService:SetTimerOnce(function()
+			-- 그 사이 스테이지가 끝났으면 피해 없음. 몬스터가 쓰러졌어도 이미 낸 공격이라 피해는 들어간다(엔티티가 사라졌으면 없음).
+			if not isvalid(self.Entity) or not isvalid(target) then return end
+			local map = self.Entity.CurrentMap
+			local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
+			if mgr ~= nil and mgr.RunState ~= "FIGHT" then return end
+			self.CurrentDamage = damage
+			self.CurrentCritRate = critRate
+			self.CurrentCritDmg = critDmg
+			self:LandHit(target)
+		end, wait)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LandHit(Entity target)
+		-- 엔진 타격 판정 1회 (대상 캐릭터 몸 위치의 상자). 피해·치명타 값은 Current* 속성에서 읽힌다.
 		local p = target.TransformComponent.WorldPosition
 		self:AttackFast(BoxShape(Vector2(p.x, p.y + 0.4), Vector2(1.2, 1.2), 0), "tower.monster", nil)
+	end
+
+	@ExecSpace("ServerOnly")
+	method number LungeCfg(string key, number def)
+		-- RunConfig(Key, Value)에서 돌진 설정을 읽는다 (몬스터마다 한 번, 표에 없으면 속성 기본값).
+		local c = self._T.lungeCfg
+		if c == nil then
+			c = {}
+			self._T.lungeCfg = c
+		end
+		if c[key] ~= nil then return c[key] end
+		local v = def
+		local ds = _DataService:GetTable(self.RunConfigTableName)
+		if ds ~= nil then
+			local row = ds:FindRow("Key", key)
+			if row ~= nil then
+				local n = tonumber(row:GetItem("Value"))
+				if n ~= nil then v = n end
+			end
+		end
+		c[key] = v
+		return v
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean CanLunge()
+		-- 돌진하는 몬스터 = 근접(사거리 1, 원거리 표시 없음)이고 제자리에 서 있을 때. 사거리 2 이상·원거리는 제자리 공격.
+		if self.IsRanged or self.AttackRange >= 2 or self.Moving or self.KnockBack then return false end
+		local on = 0
+		if self.LungeOn then on = 1 end
+		return self:LungeCfg("MobLungeOn", on) > 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ShowAttack(Entity target, number hitDelay)
+		-- 공격 동작 + (근접이면) 돌진 연출. hitDelay = 부르는 쪽이 피해를 넣을 때까지의 시간(0이면 바로).
+		-- 돌진이 가장 앞에 오는 순간이 피해 시점과 맞게 출발을 늦추고, 피해를 넣어야 할 시점까지 남은 시간(초)을 돌려준다.
+		if self.IsDead then return hitDelay end
+		self:SetClip(self.AttackRUID, self.AttackAnimTime)
+		if not isvalid(target) or not self:CanLunge() then return hitDelay end
+		local dist = math.max(0, self:LungeCfg("MobLungeDist", self.LungeDist))
+		local out = math.max(0.02, self:LungeCfg("MobLungeOutSec", self.LungeOutSec))
+		local back = math.max(0.02, self:LungeCfg("MobLungeBackSec", self.LungeBackSec))
+		if dist <= 0 then return hitDelay end
+		local dx = -dist
+		if target.TransformComponent.WorldPosition.x > self.Entity.TransformComponent.WorldPosition.x then dx = dist end
+		local wait = hitDelay - out
+		if wait > 0.01 then
+			_TimerService:SetTimerOnce(function()
+				if isvalid(self.Entity) and not self.IsDead then self:LungeFx(dx, out, back) end
+			end, wait)
+		else
+			self:LungeFx(dx, out, back)
+		end
+		if not self.IsQueued and not self._T.lungeLogged then
+			self._T.lungeLogged = true
+			log("[VRF] mob lunge m=" .. self.Entity.Name .. " dx=" .. string.format("%.2f", dx) .. " out=" .. string.format("%.2f", out) .. " back=" .. string.format("%.2f", back) .. " hitDelay=" .. string.format("%.2f", math.max(hitDelay, out)))
+		end
+		return math.max(hitDelay, out)
+	end
+
+	@ExecSpace("Multicast")
+	method void LungeFx(number dx, number outSec, number backSec)
+		-- 화면: 돌진 시작. 이미 돌진 중이면 지금 밀려 있는 만큼을 이어받아 자리가 틀어지지 않게 한다.
+		local old = self._T.lunge
+		local L = { t = 0, dx = dx, out = outSec, back = backSec, applied = 0, last = nil }
+		if old ~= nil then
+			L.applied = old.applied
+			L.last = old.last
+		end
+		self._T.lunge = L
+		if not self.IsQueued and not self._T.lungeSeen then
+			self._T.lungeSeen = true
+			log("[VRF] mob lunge client m=" .. self.Entity.Name .. " dx=" .. string.format("%.2f", dx))
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TickLunge(number delta)
+		-- 화면: 돌진 한 프레임. 기준 자리(서버가 준 자리) + 지금 밀린 만큼으로 그린다. 끝나면 정확히 기준 자리.
+		-- 도중에 서버가 자리를 바꾸면(걷기·넉백) 그 값을 새 기준으로 삼는다. 쓰러져도 끝까지 돌아와서 시체가 어긋난 자리에 남지 않는다.
+		local L = self._T.lunge
+		if L == nil then return end
+		local tf = self.Entity.TransformComponent
+		if not isvalid(tf) then
+			self._T.lunge = nil
+			return
+		end
+		local p = tf.Position
+		local base = p.x - L.applied
+		if L.last ~= nil and math.abs(p.x - L.last) > 0.0005 then base = p.x end
+		L.t = L.t + delta
+		local off = 0
+		local done = false
+		if L.t < L.out then
+			local u = 1 - L.t / L.out
+			off = L.dx * (1 - u * u)
+		elseif L.t < L.out + L.back then
+			off = L.dx * (1 - (L.t - L.out) / L.back)
+		else
+			done = true
+		end
+		tf.Position = Vector3(base + off, p.y, p.z)
+		L.applied = tf.Position.x - base
+		L.last = tf.Position.x
+		if done then
+			L.applied = 0
+			self._T.lunge = nil
+		end
 	end
 	
 	@ExecSpace("ServerOnly")
 	method number PlayDie()
 		-- 처치 연출. 사망 애니메이션 1회 재생 시간(초)을 돌려준다.
 		self.Entity.CurrentMap:SendEvent(MonsterDeadEvent()) -- 이 몬스터가 있는 맵 엔티티(중계자)를 통해 "몬스터가 죽었다"는 이벤트를 보낸다
+		self:Thaw()
 		self.IsDead = true
 		self:SetClip(self.DieRUID, 0)
 		-- 시체는 다음에 나오는 몬스터보다 뒤에 그린다
@@ -344,7 +525,12 @@ script TowerMonster extends AttackComponent
 				mgr:StatSrc(statPrev)
 				-- 피격 사운드: 살아남은 타격에만. 처치되는 타격은 사망 사운드만 (사용자 확정 2026-12-27)
 				if not self.IsDead then self:PlayHitSound() end
-				if event.IsCritical then mgr:OnPlayerCrit() end
+				if event.IsCritical then
+					-- 치명타 횟수(미션)의 주인도 때린 캐릭터로
+					local critPrev = mgr:StatSrc(event.AttackerEntity)
+					mgr:OnPlayerCrit()
+					mgr:StatSrc(critPrev)
+				end
 			end
 		end
 		if not self.IsDead and self.AnimTimer <= 0 then

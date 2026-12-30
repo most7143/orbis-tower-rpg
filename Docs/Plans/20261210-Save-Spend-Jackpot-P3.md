@@ -1,5 +1,5 @@
 > 최신 기준: 2026-12-10 · 상태: **구현 기록(이력)** — 현재 기준은 [../Run-Shop-Redesign.md](../Run-Shop-Redesign.md) 2-1절 "판 안 경제"(본문 수치는 계획 당시 값일 수 있음) · 진행: 구현·테스트 완료(아래 "구현 기록"·"테스트 결과", 실패 1건은 기존 배치 여백) · 작성: 기획자 에이전트 · 앞 단계: [1단계](20261210-Save-Spend-Jackpot.md)(황금 진열·이자 보이기) · [2단계](20261210-Save-Spend-Jackpot-P2.md)(저금통·탐욕·황금 3갈래·각인 '대박') — 둘 다 구현·테스트 완료
-> 최종값과 다른 점: **레벨업 기다림 할인은 클리어 경험치로 레벨이 저절로 올라도 초기화**(통합 테스트 이상 B 결정, 4-C의 "초기화 안 함"은 폐기). 도박꾼 3버튼은 x 22·172·322 폭 142(4단계 마무리).
+> 최종값과 다른 점: **레벨업 기다림 할인은 클리어 경험치로 레벨이 저절로 올라도 초기화**(통합 테스트 이상 B 결정, 4-C의 "초기화 안 함"은 폐기). 도박꾼 3버튼은 x 22·172·322 폭 142(4단계 마무리). **도박꾼 두 갈래 내기(4-B)는 2026-12-28 슬롯머신으로 바뀌었다 — 아래 8절이 현재 구현**(4-B·B 완료 조건·3버튼 배치는 옛 기록).
 
 # 모을까, 쓸까, 대박 — 3단계: 판 밖 재물 길 + 도박꾼 두 갈래 + 레벨업 기다림
 
@@ -459,4 +459,66 @@ m.GambleSafeChance = 100; m:DoGamble(1)            -- 안전 성공 / 대박: m.
 ### 3단계 미확인 마무리
 - A1~A8 각인 값 주입, D 황금 소비 카드 등급 +1, B6 행운아 80%·40% → 모두 통과(테스트 결과 표 갱신). 테스트로 바꾼 값(`_T.debugBonus`, 가중치·등급표·황금 Step/Max)은 스크립트 안에서 되돌렸고 stop으로 원복. 저장 호출 없음.
 - 빌드 오류 0, 콘솔 `LEA-`·`error`·`exception` 0건.
+
+## 8. 도박꾼 슬롯머신 개편 (2026-12-28 사용자 확정)
+
+사용자 확정: "버튼 두개로 하고, 동전 넣기, 닫기 이렇게 해. 그래서 결과화면을 확률에따라 적용되게해줘. 슬롯머신이 3칸이 게속 돌아갔다가 왼쪽부터 하나씩 멈춘는거임 빠르게". 시안 `output/preview/gamble_slot_draft/slot_draft.png`(배치 참고), 고른 리소스 `output/preview/gamble_slot_draft/picked.png`.
+
+### 규칙
+- 거는 메소는 그대로(보유 절반 내림, 상점 판 상한 `GambleBetCap` 25). 0이면 [동전 넣기] 비활성(입력 차단).
+- 버튼 2개: **[동전 넣기]**(공용 초록 280×80, 글자 + 메소 아이콘 + 건 수) / **[닫기]**(공용 회색 200×80 = 그냥 지나침, 옛 "지나친다"와 같은 `RequestMystery(false)`).
+- 한 번만 돌린다. 결과는 서버가 확률로 정하고 릴은 그 결과에 맞춰 멈춘다.
+
+| 결과 | 릴 | 확률 | 돌려받는 배수 | `GambleResult` | 옛 결과와 대응 |
+|---|---|---|---|---|---|
+| 잭팟 | 7·7·7 | 5% | ×5 | 3 | 옛 대박 성공(배너·`gold_jackpot`) |
+| 대박 | 별·별·별 | 12% | ×3 | 2 | 옛 대박 성공(배너 "대박 +n") |
+| 성공 | 메소·메소·메소 | 33% | ×2 | 1 | 옛 안전 성공(`meso_get`) |
+| 본전 | 앞 두 칸 같고 마지막만 다름 | 15% | ×1 | 4 | 새 결과(메소 변화 없음) |
+| 꽝 | 셋 다 다름(꽝 그림 포함) | 35% | 0 | 0 | 옛 실패(`fail`) |
+
+- 기대 회수 = 0.05×5 + 0.12×3 + 0.33×2 + 0.15×1 = 약 1.42배(옛 안전 1.4 · 대박 1.5와 비슷).
+- 옛 각인 '행운아'(`MysteryLuck` > 0, 지금은 출처 없음): 꽝 확률을 `GambleLuckPct`(10)%p 줄여 성공(메소 셋)에 더한다.
+- 그 밖에 도박꾼 결과에 걸린 것은 머리 위 글자(`SetEnhanceMsg`)·탐욕 갱신(`ShopGreedUpdate`)·메소 변화 신호(`MesoProcSeq`)·판 메소 합(`RunMeso`, 얻은 만큼)·배너뿐이었다(퀘스트·통계·깨달음 연동 없음 — 코드 전수 확인). 모두 새 결과에 그대로 이어 붙였다.
+- 오토: 그대로 지나친다(`AutoDelay` 뒤 `DoMystery(false)`). 릴이 도는 중에는 받기·지나치기 요청을 받지 않는다(`_T.gambleSpin`).
+
+### 시간 흐름
+| 때(초) | 일 |
+|---|---|
+| 0 | [동전 넣기] → 서버 `DoGamble`이 결과를 정하고 `GambleResult`·`GambleGain`(증감, 꽝이면 음수)·`GambleSeq`+1. 화면은 두 버튼을 잠그고 릴 3칸을 돌린다(그림이 위→아래로 지나가며 0.07초마다 바뀜, 전구 틀 두 장 번갈아) |
+| 0.5 · 0.8 · 1.1 | 릴이 왼쪽부터 하나씩 멈춤(`MysteryUILogic.ReelStops`, 위에서 22px 내려앉음 0.09초, 크기 변화 없음, 칸마다 `lock` 소리) |
+| 1.1 | 결과 줄 `+N`/`-N`/`±0`(메소 아이콘 + 숫자, 아래에서 올라오며 등장) + 결과 소리, 3개 일치면 전구 틀 반짝임, 대박·잭팟 배너 |
+| 1.2 (`GambleSpinSec`) | 서버가 메소 적용 + 머리 위 글자 |
+| 2.2 (+`GambleShowSec` 1.0) | 서버가 사건 끝 처리(`AfterEvent`) → 창이 위로 사라짐(`PopupClose`) |
+
+### 구현 기록
+| 파일 | 한 일 |
+|---|---|
+| `RootDesk/MyDesk/Tower/TowerRunManager.mlua` | `GambleTable()`(확률·배수 표 + 행운), `DoGamble`(결과 굴림 → 신호 → 타이머로 메소 적용·사건 끝, `_T.gambleTok` 으로 낡은 타이머 무시), `DebugGambleForce(kind)`, 동기화 값 `GambleSlotInfo`(화면 보상표용 "확률들;배수들"), `OpenMystery` gamble 글은 제목만, `DoMystery` 는 도는 중 무시. `GambleChance`·`GambleMulWord`·속성 `GambleSafeChance`·`GambleBigChance`·`GambleBigMul` 삭제 |
+| `RootDesk/MyDesk/Tower/MysteryUILogic.mlua` | 도박꾼이면 `Slot` 창을 연다(`Show`). `BindSlot`·`SlotReset`·`SlotStart`·`SlotUpdate`·`SlotFinal`·`SlotResult`·`SlotPayTip`. 옛 3버튼 배치(`SetRect`, `LayoutButtons(gamble)`) 삭제 — `Win/Bet2` 는 화면 파일에 남아 있지만 늘 꺼 둔다 |
+| `ui/MysteryUI` | 새 묶음 `Slot`(창 판 760×540·제목·`Reels/R1~R3`(마스크 140×140 + `Icon`)·`Frame`(전구 틀 676×304)·`Pay`(보상표 줄, 누르면 툴팁)·`Result`·`Insert`·`Leave`). 빌드 `.builder-work/gamble_slot/build.cjs --write`(멱등, 안전 여백·버튼 글자·릴 칸 검사) |
+| `RootDesk/MyDesk/Data/RunConfig.csv` | 새 키 `GambleSlotChances`·`GambleSlotMuls`·`GambleSpinSec`·`GambleShowSec`, 삭제 `GambleSafeChance`·`GambleBigChance`·`GambleBigMul`, `GambleLuckPct` 설명 고침 |
+| 그림 | `output/ui/gamble_slot/manifest.json` — 전구 틀 4장(원본 `UIWindowEvent.img/luckyPapyrus/result/effect/0` 9~12번, 원점 맞춘 공통 캔버스 2배), 릴 그림 7(`BasicEff.img/NoCri1/7` 3배)·꽝(`UIWindow8.img/HiddenCatch_MainBoard/ani/0/Incorrect/3` 2배), 메소·별은 이미 올린 금색 메소·스테이지 별. 창 판(차콜 + 금색 테두리)은 직접 그린 그림. SSD `수정한리소스/` 저장·README 기록 |
+
+### 디버그 방법 (Maker 플레이 중, 서버)
+```lua
+local m = _EntityService:GetEntityByPath("/maps/OrbisTower"):GetComponent("script.TowerRunManager")  -- 서버(server_main)에서, 판에 들어간 뒤
+m.Meso = 40                     -- 건 메소 = 20
+m:DebugGambleForce("jackpot")   -- "jackpot" | "big" | "win" | "even" | "lose" (한 번 쓰면 풀림)
+m:DebugStageEvent("gamble")     -- 정비 중이면 바로, 전투 중이면 이번 스테이지 클리어 뒤에 도박꾼이 뜬다
+-- 창이 뜬 뒤 [동전 넣기]를 누르거나 서버에서 m:DoGamble(1)
+```
+볼 로그: 서버 `[VRF] gamble slot open bet=…` → `[VRF] gamble slot roll result=jackpot code=3 bet=… gain=…` → `[VRF] gamble slot apply …` → `[VRF] gamble slot end …`. 화면 `[VRF] mystery show box=Slot` → `[VRF] gamble slot reset` → `[VRF] gamble slot click insert` → `[VRF] gamble slot spin start` → `[VRF] gamble slot stop reel=1 t=0.5x` (2·3) → `[VRF] gamble slot final res=3 reels=seven,seven,seven` → `[VRF] gamble slot result res=3 gain=… sfx=gold_jackpot`.
+
+### 완료 조건
+- [ ] 도박꾼이 뜨면 슬롯 창(제목·릴 3칸·보상표 줄·버튼 2개)이 아래에서 올라오며 열린다. 다른 사건은 원래 창 그대로.
+- [ ] 메소 0에서 [동전 넣기] 비활성, [닫기]만 눌린다.
+- [ ] `DebugGambleForce` 5종마다 릴 그림·`+N`/`-N`·메소 증감이 표와 같다. 꽝은 3개가 같아 보이지 않는다.
+- [ ] 릴이 왼쪽부터 0.5·0.8·1.1초쯤에 멈추고 약 2.2초 뒤 창이 닫히며 다음 흐름으로 넘어간다.
+- [ ] 릴이 도는 중 버튼 두 개가 눌리지 않는다. 오토 판에서는 도박꾼을 지나친다.
+
+### 알려진 한계
+- Maker 실행 확인은 메인 세션이 한다(이 작업은 mLua 진단 0 오류·빌더 검사·CSV 검사까지).
+- 슬롯 전용 소리(릴 도는 소리)는 올려 둔 것이 없어 기존 UI 소리로 대신했다(`reroll`·`lock`).
+- 창 판(차콜 + 금색 테두리)은 원본이 아닌 직접 그린 그림이다.
 

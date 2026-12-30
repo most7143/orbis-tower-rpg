@@ -1,0 +1,1505 @@
+@Logic
+script BreakLogic extends Logic
+	-- 돌파 확장 (2026-12-30, Docs/Plans/20261230-Break-Expansion.md): 공통 돌파 8종의 배율, 돌파가 함께 쓰는 묶음 함수(날리기·떨어뜨리기·남기기·잇기·죽음 반응), 전용 패시브 돌파 20개, 시험 함수.
+	-- 상태는 판 매니저마다 따로 mgr._T.bkx 에 둔다 (여러 사람이 동시에 판을 도는 서버).
+	-- 묶음이 주는 피해는 모두 Hit 한 곳을 거치고, Hit 은 표식·재발동·튕김·추가타·자원 획득을 일으키지 않는다.
+
+	-- ===== 공통 돌파 수치 (사용자 확정) =====
+	property number PowPct = 20
+	property number CdCutPct = 20
+	property number ManaCutPct = 30
+	property integer TargetAdd = 2
+	property number CritRateAdd = 25
+	property number CritDmgUp = 60
+	property number DurPct = 40
+	property number HuntPct = 50
+
+	-- ===== 묶음 기본값 =====
+	-- 날아가는 것의 속도(월드 단위/초)·피격 숫자 높이 간격·처치 뒤 정리까지 기다리는 시간
+	property number FlySpeed = 12
+	property number HitNumGap = 0.18
+	property number SoundVolume = 0.35
+	-- 0.1초에 낼 수 있는 적중 그림 수 (넘으면 피해·숫자만)
+	property integer FxPerTick = 10
+
+	-- ===== 전용 패시브 돌파 수치 =====
+	property number StormEvery = 5
+	property number StormPct = 250
+	property integer StormTargets = 8
+	property number BloodHealPct = 1
+	property number BloodLine = 50
+	property number BloodMul = 1.5
+	property number EndlessChance = 40
+	property number EndlessCd = 6
+	property integer SwordNeed = 10
+	property number SwordPct = 400
+	property integer SwordTargets = 5
+	property number PillarPct = 120
+	property number OverShieldPct = 3
+	property number OverShieldMax = 15
+	property integer FountainNeed = 5
+	property number FountainDur = 6
+	property number FountainHealPct = 1.5
+	property number FountainPct = 60
+	property integer FountainTargets = 3
+	property integer FestNeed = 3
+	property number FestDur = 5
+	property number FestSpeed = 15
+	property number FestCd = 15
+	property number MarkBoomPct = 100
+	property integer MarkBoomTargets = 3
+	property number ReapLine = 15
+	property number ReapElitePct = 400
+	property number ReapEliteCd = 5
+	property integer ReapSpread = 2
+	property number PierceFall = 20
+	property number PierceMin = 40
+	property integer FireSpread = 2
+	property number EndlessArrowChance = 30
+	property integer EndlessArrowMax = 2
+	property number PhantomPct = 40
+	property number OverloadPct = 300
+	property number OverloadCd = 6
+	property integer CounterEnergy = 5
+	property number CounterChance = 50
+	property number CounterPct = 120
+	property number CounterCd = 0.5
+	property number EngineAdd = 0.5
+	property number EngineMax = 4
+	property integer EngineKeep = 40
+	property number ChargeDieDur = 6
+
+	-- ===== 그림 (모두 원본을 직접 올린 것. 빈칸이면 _Alt 를 대신 쓴다: 클립 업로드 전 임시) =====
+	-- 콤보 폭풍: 콤보 데스폴트 400011027 effect·hit
+	property string StormFx = "bd80e5dd22f347a3b83b0593af088d8b"
+	property string StormHitFx = "8fbc190b16c241878cbaebf1f91e9d0a"
+	property string StormSound = "d8cdda1f13b1440c88b32af0126e0326"
+	-- 피의 콤보: 콤보 인스팅트 400011073 effect / 임시 힐 affected
+	property string BloodFx = "31f10ce614ea46f0a6e82241ea02c4de"
+	property string BloodFxAlt = "ab42514ac987474289817c576332f67a"
+	-- 끝없는 콤보: 인레이지 1120010 effect / 임시 없음
+	property string EndlessFx = "fefa5697967d477595006b797720c122"
+	property string EndlessFxAlt = ""
+	-- 검의 부름: 스피릿 칼리버 1141500 hit/0 / 임시 소환검 강화 공격 hit
+	property string SwordFx = "7f4049e09a5d490cb647c44c77722cff"
+	property string SwordFxAlt = "39e7e74a75a54c01af5337b0e50b7b37"
+	property string SwordSound = "80a37928b08d42f48366ee46e8f7c77b"
+	-- 심판의 성수: 제네시스 2321008 tile/0~5(빛기둥)·hit
+	property string PillarFx = "b768f22550db47c0b68b7d0e2ed5d729|66e98a1fc1024440bc0c56ed0a92834e|c96df5e8497e42cab6934a7885ebc00d|19bdb7d16256476ea2603b508b3cae0b|74318c89159b4371b93033a88e769001|8c175ef236454064ae69ae715439a7cc"
+	property string PillarHitFx = "4f9276402d1e4f4396695fad734bc23e"
+	-- 넘치는 성수: 홀리 워터 2321015 affected
+	property string OverShieldFx = "0cd3e18bc3c44c59b35255bc375732e0"
+	-- 성스러운 분수: 홀리 파운틴 2311011 tile/0(등장)·tile/1(유지)·affected / 피해 타격은 넘침 빛 구체 그림
+	property string FountainIntroFx = "276eeaae79544e9ebdedb167de203dd8"
+	property string FountainLoopFx = "fff9e06ce52a41faa16508898128bc24"
+	property string FountainAllyFx = "955c1391cc5a4ae2912547b233f1b624"
+	property string FountainHitFx = "341a2fd02d0343cfa64da45970aa7cf2"
+	-- 성수 축제: 홀리 블러드 2321016 effect / 임시 홀리 워터 effect
+	property string FestFx = "ff60e73b8ce44a30b52c2803e17a1f1c"
+	property string FestFxAlt = "0198bdc9c8854efbae237b75c809b39e"
+	-- 표식 폭발: 쿼드러플 스로우 hit(표식 폭발 표창과 같은 그림)
+	property string MarkBoomFx = "48dad679ded14274a15555eec4d889b1"
+	-- 맹독 표식: 블리딩 톡신 4121054 독안개
+	property string VenomFx = "4125c504c63044b299002fa5f7c4bfcf"
+	-- 사신의 표식: 생사여탈 4141500 hit/0 / 임시 스로우 블래스팅 hit
+	property string ReapFx = "d3f756f3d4824140a94317e9417e40ca"
+	property string ReapFxAlt = "bced899192e941c8a7ea955544ceb646"
+	-- 관통 폭풍: 폭풍의 시 VI 3141001 ball / 임시 보우마스터 기본 화살
+	property string PierceBall = "3118267cc889408b9795f1773255a7f0"
+	property string PierceBallAlt = "0e91274dbd0942438fff93d956cac983"
+	property string PierceHitFx = "85a8a128024f407c932eac831379530b"
+	-- 불화살 폭풍: 피닉스 3111005 hit/0
+	property string FireFx = "2cf3e364df2d4b1594801519ebbd4d90"
+	-- 무한 화살: 퀴버 풀버스트 400031028 effect
+	property string EndlessArrowFx = "91c7035aff5146e3bdd97c2302b07275"
+	-- 환영 사수: 실루엣 미라주 400031053 special3(등장)·special/stand1(몸)·hit
+	property string PhantomInFx = "ef918426c94b4fdabcb296664d5381d6"
+	property string PhantomBodyFx = "c9e19cf1b68a40dcabe353e2994064a7"
+	property string PhantomHitFx = "832b53107e334c538295faddf3c7cfe1"
+	-- 과부하·맞불: 라이트닝 폼 에너지 오브 400051003 hit
+	property string OverloadFx = "28116f424ff2497d8d1a18cae2ea864b"
+	property string OverloadSound = "69958db496e743e78777f4495b170b09"
+	-- 무한 동력: 서펜트 스피릿 5121052 effect / 임시 없음
+	property string EngineFx = "cf3720a40fa241ce9036b98ef93aa66d"
+	property string EngineFxAlt = ""
+
+	-- ========== 상태 ==========
+
+	@ExecSpace("ServerOnly")
+	method table St(Component mgr)
+		-- 판 매니저의 돌파 상태 표 (없으면 만든다). flys = 날아가는 것, fields = 남긴 것, ps = 직업별 전용 패시브 상태, kill = 죽음 반응 규칙.
+		local st = mgr._T.bkx
+		if st == nil then
+			st = { flys = {}, fields = {}, ps = {}, kill = {}, logAt = {} }
+			mgr._T.bkx = st
+		end
+		return st
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Clear(Component mgr)
+		-- 판 시작: 지난 판의 날아가는 것·남긴 것·세던 수를 비운다.
+		if mgr == nil then return end
+		self:StopAll(mgr)
+		mgr._T.bkx = nil
+		_BreakNewLogic:Clear(mgr)
+		mgr._T.brkSrc = nil
+		mgr._T.brkPartner = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void StopAll(Component mgr)
+		-- 날아가는 것·남긴 것·예약한 타격을 모두 없앤다 (그림 포함). 예약은 세대 번호를 올려 무효로 만든다 (After).
+		mgr._T.bkxGen = (mgr._T.bkxGen or 0) + 1
+		_BreakNewLogic:StopAll(mgr)
+		local st = mgr._T.bkx
+		if st == nil then return end
+		for _, f in ipairs(st.flys) do
+			f.stopped = true
+			self:EndFly(f)
+		end
+		for _, f in pairs(st.fields) do
+			f.stopped = true
+			self:EndField(f)
+		end
+		st.flys = {}
+		st.fields = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Go(Component mgr)
+		-- 돌파 효과가 움직여도 되는 때: 전투 중, 또는 맨 앞을 처치하고 다음 몬스터를 기다리는 잠깐(CLEAR). 스테이지 정산이 시작되면 false.
+		if mgr.RunState == "FIGHT" then return true end
+		return mgr.RunState == "CLEAR" and mgr._T.stageEnding ~= true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void After(Component mgr, number sec, any fn)
+		-- 예약: sec초 뒤 fn. 그사이 스테이지가 끝나거나 패배하거나 새 판이 시작되면 버린다 (세대 번호 비교).
+		local gen = mgr._T.bkxGen or 0
+		_TimerService:SetTimerOnce(function()
+			if (mgr._T.bkxGen or 0) == gen and self:Go(mgr) then fn() end
+		end, math.max(0.02, sec))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean FxOk(Component mgr)
+		-- 적중 그림 상한: 0.1초에 FxPerTick장까지 (화면 전체 효과가 겹쳐도 느려지지 않게). 넘으면 피해·숫자만 낸다.
+		local st = self:St(mgr)
+		local w = math.floor(_UtilLogic.ElapsedSeconds * 10)
+		if st.fxW ~= w then
+			st.fxW = w
+			st.fxN = 0
+		end
+		st.fxN = st.fxN + 1
+		return st.fxN <= self.FxPerTick
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Note(Component mgr, string no, number dmg)
+		-- 확인용 집계: 번호별 맞은 수·피해를 모아 마지막 타격 0.7초 뒤 로그 [BK2] 한 줄 (Tick → FlushNote).
+		if (no or "") == "" then return end
+		local st = self:St(mgr)
+		if st.rep == nil then st.rep = {} end
+		local r = st.rep[no]
+		if r == nil then
+			r = { n = 0, dmg = 0 }
+			st.rep[no] = r
+		end
+		if dmg > 0 then
+			r.n = r.n + 1
+			r.dmg = r.dmg + dmg
+		end
+		r.at = _UtilLogic.ElapsedSeconds + 0.7
+		if r.first == nil then r.first = _UtilLogic.ElapsedSeconds end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void FlushNote(Component mgr, boolean all)
+		-- 모은 집계를 로그로. 계속 이어지는 것은 4초마다 끊어 찍는다. 시험(TestNew)이 아니면 번호마다 판에 6줄까지.
+		local st = mgr._T.bkx
+		if st == nil or st.rep == nil then return end
+		local now = _UtilLogic.ElapsedSeconds
+		local keys = {}
+		for k, _ in pairs(st.rep) do table.insert(keys, k) end
+		for _, k in ipairs(keys) do
+			local r = st.rep[k]
+			if all or now >= r.at or now - r.first >= 4 then
+				st.rep[k] = nil
+				if st.repN == nil then st.repN = {} end
+				st.repN[k] = (st.repN[k] or 0) + 1
+				if st.repN[k] <= 6 or now < (mgr._T.bk2TestTill or 0) then log("[BK2] " .. k .. " hit=" .. tostring(r.n) .. " dmg=" .. tostring(math.floor(r.dmg))) end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Knock(Component c, Entity e, number mul)
+		-- 넉백 (직업 공용): 나이트로드·보우마스터·바이퍼는 JobCombat.Knock, 히어로·비숍은 같은 거리·재밀림 방지로.
+		local mgr = c._T.mgr
+		if mgr == nil or not self:Live(mgr, e) then return end
+		if c.JobId ~= "Hero" and c.JobId ~= "Bishop" then
+			c:Knock(e, mul)
+			return
+		end
+		local tm = e:GetComponent("script.TowerMonster")
+		if _UtilLogic.ElapsedSeconds < tm.KnockImmuneUntil then return end
+		tm:Knockback(0.6 * mul, 2)
+		if e == mgr:HeroMonster() then mgr:DelayFrontAttack(0.8) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Stunned(Component mgr, Entity e)
+		-- 지금 기절 중인 몬스터인지.
+		local tm = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+		if tm == nil then return false end
+		return _UtilLogic.ElapsedSeconds < tm.StunUntil or (e == mgr:HeroMonster() and mgr:IsStunned())
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Ps(Component mgr, string job)
+		-- 직업별 전용 패시브 돌파 상태 (세던 수·재발동 대기 시각).
+		local st = self:St(mgr)
+		if st.ps[job] == nil then st.ps[job] = {} end
+		return st.ps[job]
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean PHas(Component mgr, string job, integer n)
+		-- 이번 판에 전용 패시브 돌파 n번을 골랐는지.
+		if mgr == nil then return false end
+		local t = (mgr._T.breakTaken or {})["PS_" .. job]
+		return t ~= nil and t[n] == true
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Say(Component mgr, string key, string text)
+		-- 확인용 로그 [BKX] (같은 key 는 2초에 1번).
+		local at = self:St(mgr).logAt
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (at[key] or -99) then return end
+		at[key] = now + 2
+		log("[BKX] " .. key .. " " .. text)
+	end
+
+	-- ========== 공통 돌파 8종 ==========
+
+	@ExecSpace("ServerOnly")
+	method string BaseId(string id)
+		-- 타격 이름 → 돌파를 붙인 스킬 Id ("B12light" 기도의 빛 → "B12", "H08burst" → "H08").
+		return string.match(id or "", "^(%u%d%d)") or (id or "")
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Com(Component mgr, string id, integer n)
+		-- 스킬 id 에 공통 돌파 n번(11 위력 · 12 신속 · 13 절약 · 14 확장 · 15 예리 · 16 치명 · 17 지속 · 18 사냥)을 골랐는지.
+		if mgr == nil or id == nil or id == "" then return false end
+		local b = self:BaseId(id)
+		return mgr:HeroBreak(b, b .. "_B" .. tostring(n))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number PowMul(Component mgr, string id)
+		-- 위력: 그 스킬의 최종 피해에 따로 곱한다.
+		if self:Com(mgr, id, 11) then return 1 + self.PowPct / 100 end
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method number CdMul(Component mgr, string id)
+		-- 신속: 다른 감소를 모두 적용한 뒤 곱한다.
+		if self:Com(mgr, id, 12) then return 1 - self.CdCutPct / 100 end
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method number ManaMul(Component mgr, string id)
+		-- 절약: 마나 비용에 마지막으로 곱한다.
+		if self:Com(mgr, id, 13) then return 1 - self.ManaCutPct / 100 end
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer Wider(Component mgr, string id)
+		-- 확장: 늘어나는 대상 수 (없으면 0).
+		if self:Com(mgr, id, 14) then return self.TargetAdd end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number CritAdd(Component mgr, string id)
+		-- 예리: 그 스킬 치명타 확률 +%p.
+		if self:Com(mgr, id, 15) then return self.CritRateAdd end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number CritDmgAdd(Component mgr, string id)
+		-- 치명: 그 스킬 치명타 피해 +%p.
+		if self:Com(mgr, id, 16) then return self.CritDmgUp end
+		return 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method number DurMul(Component mgr, string id)
+		-- 지속: 버프·소환 지속시간 배율 (돌파가 남긴 장판에는 쓰지 않는다).
+		if self:Com(mgr, id, 17) then return 1 + self.DurPct / 100 end
+		return 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method number HuntMul(Component mgr, Entity e)
+		-- 사냥: 지금 타격(_T.brkSrc 가 있으면 그것, 없으면 _T.hitSrc)의 스킬에 사냥이 있고 대상이 정예·보스면 배율. FinalDouble 한 곳에서만 부른다.
+		-- 지속 피해(화상·독·출혈)는 제외. 분신 타격(_T.brkPartner)은 쉐도우 파트너의 사냥도 따로 곱한다.
+		local src = mgr._T.hitSrc
+		if (src ~= nil and src.dot) or mgr._T.killSplashing == true then return 1 end
+		local id = mgr._T.brkSrc
+		if id == nil then id = src ~= nil and src.skill or "" end
+		local own = self:Com(mgr, id, 18)
+		local par = mgr._T.brkPartner == true and self:BaseId(id) ~= "N04" and self:Com(mgr, "N04", 18)
+		if not own and not par then return 1 end
+		if not _StatusLogic:IsBossLike(mgr, e) then return 1 end
+		local m = 1
+		if own then m = m * (1 + self.HuntPct / 100) end
+		if par then m = m * (1 + self.HuntPct / 100) end
+		return m
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Under(Component mgr, string id, any fn)
+		-- 타격 묶음을 스킬 id 의 피해로 표시하고 fn 을 부른다 (사냥만 본다. 결과 집계·상태이상의 hitSrc 는 그대로). 시전이 끝난 뒤 타이머로 나가는 추가 타격에 쓴다.
+		local prev = mgr._T.brkSrc
+		mgr._T.brkSrc = id
+		fn()
+		mgr._T.brkSrc = prev
+	end
+
+	-- ========== 묶음 함수 ==========
+
+	@ExecSpace("ServerOnly")
+	method table StrikeOf(Component c, string id, number pct)
+		-- 세 전투 컴포넌트 공용 한 타 계산 { dmg, crit }. id 가 스킬이면 그 스킬의 레벨·별·공통 돌파(위력·예리·치명)까지 들어간다.
+		if c.JobId == "Hero" then return c:Strike(id, pct, 0, true, false) end
+		return c:Strike(id, pct, 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Live(Component mgr, Entity e)
+		-- 지금 맞을 수 있는 몬스터인지 (살아 있고 피해 구역 안).
+		if not isvalid(e) or e.TransformComponent == nil then return false end
+		local mc = e:GetComponent("script.TowerMonster")
+		return mc ~= nil and not mc.IsDead and mgr:InHitZone(e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string Fx(string ruid, string alt)
+		-- 그림 고르기: 올린 클립이 없으면 임시 그림. "a|b|c" 면 하나를 무작위로.
+		local s = ruid
+		if s == "" then s = alt end
+		local list = {}
+		for r in string.gmatch(s, "[^|]+") do table.insert(list, r) end
+		if #list == 0 then return "" end
+		return list[_UtilLogic:RandomIntegerRange(1, #list)]
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Snd(Component mgr, string ruid)
+		-- 효과음 (주인 클라이언트에서 재생).
+		if ruid ~= nil and ruid ~= "" then mgr:SfxToPlayer(ruid, self.SoundVolume) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnBody(Entity e, string ruid)
+		-- 캐릭터 몸에 붙는 1회 그림.
+		if ruid == "" or not isvalid(e) then return end
+		_EffectService:PlayEffectAttached(ruid, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = e.TransformComponent.Scale.x > 0 })
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer Hit(table o, Entity e, number mul, number yOff)
+		-- 돌파 추가 피해 1회 (모든 묶음이 여기로 온다). o = { c = 전투 컴포넌트, id = 스킬 Id("" 가능), pct, hitFx, jitter, eff = ApplyEffects 표(나이트로드·보우마스터·바이퍼), stun = 초, onHit = function(e, dmg),
+		--   raw = 이미 계산한 피해(있으면 pct 대신), crit = raw 의 치명 여부, hitScale = 적중 그림 배율, no = 로그 [BK2] 번호, knock = 넉백 배율, burn = true 면 화상, own = true 면 추가 피해가 아니라 원래 타격(치명타·처치를 센다) }.
+		-- 표식 새기기·재발동·튕김·추가타·자원 획득은 하지 않는다. 넣은 피해(보정 전)를 돌려주고 못 맞히면 0.
+		local c = o.c
+		local mgr = c._T.mgr
+		if mgr == nil or not self:Live(mgr, e) then return 0 end
+		local s = nil
+		if o.raw ~= nil then s = { dmg = o.raw, crit = o.crit == true } else s = self:StrikeOf(c, o.id or "", o.pct) end
+		local dmg = math.max(1, math.floor(s.dmg * (mul or 1) + 0.5))
+		if (o.hitFx or "") ~= "" and not o.fxOff and self:FxOk(mgr) then
+			local hs = o.hitScale or 1
+			_EffectService:PlayEffect(self:Fx(o.hitFx, ""), e, mgr:MonHitPos(e, o.jitter or 10), 0, Vector3(hs, hs, 1), false, { FlipX = true })
+		end
+		local front = e == mgr:HeroMonster()
+		local prevSrc = mgr:SetHitSrc(c.Entity, self:BaseId(o.id or ""), false)
+		local prevBrk = mgr._T.brkSrc
+		mgr._T.brkSrc = nil
+		local prevCtx = mgr:SwapDmgCtx({ aoe = (o.targets or 1) > 1, single = (o.targets or 1) <= 1, elem = false, elemId = "None", dot = false })
+		-- 추가 피해 표시: 이 피해로 난 치명타·처치는 다른 돌파의 횟수·연쇄에 들어가지 않는다 (BreakNewLogic.OnCrit·OnKill)
+		local prevHit = mgr._T.bkHit
+		mgr._T.bkHit = o.own ~= true
+		mgr:ApplySplashDamage(e, dmg, s.crit, yOff or 0)
+		mgr._T.bkHit = prevHit
+		mgr:SwapDmgCtx(prevCtx)
+		mgr._T.brkSrc = prevBrk
+		mgr:ClearHitSrc(prevSrc)
+		if front then mgr:FrontHitSound() end
+		if self:Live(mgr, e) then
+			if o.eff ~= nil and c.JobId ~= "Hero" and c.JobId ~= "Bishop" then 
+				-- 지금 시전 중인 스킬의 상태이상 표(statusSkill)와 섞이지 않게 잠깐 비운다
+				local keep = c._T.statusSkill
+				c._T.statusSkill = ""
+				c:ApplyEffects(o.eff, e, true)
+				c._T.statusSkill = keep
+			end
+			if (o.stun or 0) > 0 then _StatusLogic:StunOn(mgr, e, o.stun) end
+			if (o.knock or 0) > 0 then self:Knock(c, e, o.knock) end
+			if o.burn then _StatusLogic:Apply(c.Entity, "DotBurn", 5, e, { skill = self:BaseId(o.id or "") }) end
+		end
+		self:Note(mgr, o.no or "", dmg)
+		if o.onHit ~= nil then o.onHit(e, dmg) end
+		return dmg
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Targets(Component mgr, integer n)
+		-- 앞에서부터 n마리 (피해 구역 안, 가까운 순).
+		local list = mgr:LiveMonsters()
+		table.sort(list, function(a, b) return a.TransformComponent.WorldPosition.x < b.TransformComponent.WorldPosition.x end)
+		local out = {}
+		for i = 1, math.min(n, #list) do table.insert(out, list[i]) end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Fly(table o)
+		-- 묶음 W 앞으로 날리기: 캐릭터 앞에서 화면 끝까지 날아가며 몸에 닿은 몬스터를 한 번씩 친다.
+		-- o = Hit 표 + { clip = 날아가는 그림(원본은 왼쪽 보기), speed, scale, delay = 초, dist = 거리(없으면 화면 끝), maxHit = 최대 명중 수(없으면 끝까지),
+		--   fallPer = 하나 지날 때마다 줄어드는 %, minPct = 최소 %, back = 되돌아오기, backPct = 돌아올 때 배율 %, from = Vector2(캐릭터 기준 출발점), sound,
+		--   src = 출발하는 엔티티(없으면 c 의 캐릭터), rev = true 면 화면 끝에서 캐릭터 쪽으로(왼쪽) 날아온다, reach = 그림 앞쪽으로 더 닿는 거리, ground = true 면 발 높이로,
+		--   only = 이 몬스터만 맞힌다, skip = 이 몬스터는 지나친다, fromE = 이 몬스터 자리에서 출발, onEnd = function(f) }
+		local c = o.c
+		local mgr = c._T.mgr
+		if mgr == nil then return end
+		if (o.delay or 0) > 0 then
+			local d = o.delay
+			o.delay = 0
+			self:After(mgr, d, function() self:Fly(o) end)
+			return
+		end
+		local who = o.src or c.Entity
+		if not isvalid(who) or mgr:IsDown(who) then return end
+		local tp = who:GetComponent("script.TowerPlayer")
+		if tp == nil then return end
+		local wp = who.TransformComponent.WorldPosition
+		local from = o.from or Vector2(0.3, 0.45)
+		local x = wp.x + from.x
+		local y = wp.y + from.y
+		local fm = mgr:HeroMonster()
+		local b = isvalid(fm) and mgr:MonBody(fm) or nil
+		-- 비행 높이 = 맨 앞 몬스터 몸 가운데 (작은 몬스터 머리 위로 지나가지 않게, TowerPlayer.LaunchBall 과 같은 규칙)
+		if b ~= nil then
+			local fy = fm.TransformComponent.WorldPosition.y - (b.lt.y + b.rb.y) / 200 * math.abs(fm.TransformComponent.Scale.y)
+			y = math.max(wp.y + 0.12, math.min(y, fy))
+		end
+		if o.ground then y = wp.y + (o.from ~= nil and o.from.y or 0) end
+		if o.fromE ~= nil and isvalid(o.fromE) then x = o.fromE.TransformComponent.WorldPosition.x - 0.05 end
+		local speed = o.speed or self.FlySpeed
+		local endX = mgr:HitZoneX()
+		if (o.dist or 0) > 0 then endX = math.min(endX, x + o.dist) end
+		tp._T.ballSeq = (tp._T.ballSeq or 0) + 1
+		local f = { o = o, mgr = mgr, tp = tp, sid = tp._T.ballSeq, x = x, y = y, z = wp.z, dir = 1, speed = speed, startX = x, endX = endX, seen = {}, n = 0, mul = 1 }
+		if o.skip ~= nil and isvalid(o.skip) then f.skipId = o.skip.Id end
+		if o.only ~= nil and isvalid(o.only) then f.onlyId = o.only.Id end
+		if o.rev then
+			f.dir = -1
+			f.x = endX
+		end
+		tp:ShowBall(f.sid, o.clip or "", Vector3(f.x, y, wp.z), f.dir, speed, math.max(0.3, endX - x), o.scale or 1)
+		self:Note(mgr, o.no or "", 0)
+		self:Snd(mgr, o.sound)
+		table.insert(self:St(mgr).flys, f)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void EndFly(table f)
+		-- 날아가는 것 끝: 그림 숨기기.
+		f.done = true
+		if isvalid(f.tp) then f.tp:EndBall(f.sid) end
+		if f.o.onEnd ~= nil and not f.stopped then f.o.onEnd(f) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickFly(table f, number delta)
+		-- 날아가는 것 1개를 움직이고 새로 닿은 몬스터를 친다. 끝에 닿으면 사라지거나(back 이면) 되돌아온다.
+		local o = f.o
+		local mgr = f.mgr
+		local x0 = f.x
+		f.x = f.x + f.dir * f.speed * delta
+		local lo = math.min(x0, f.x)
+		local hi = math.max(x0, f.x)
+		if f.dir > 0 then hi = hi + (o.reach or 0) else lo = lo - (o.reach or 0) end
+		local list = mgr:LiveMonsters()
+		table.sort(list, function(a, b) return a.TransformComponent.WorldPosition.x * f.dir < b.TransformComponent.WorldPosition.x * f.dir end)
+		for _, e in ipairs(list) do
+			if not f.done and isvalid(e) and not f.seen[e.Id] and e.Id ~= f.skipId and (f.onlyId == nil or e.Id == f.onlyId) then
+				local bx = mgr:MonBodyX(e)
+				if bx.y >= lo and bx.x <= hi then
+					f.seen[e.Id] = true
+					self:Hit(o, e, f.mul, 0.1 * (f.n % 3))
+					f.n = f.n + 1
+					if (o.fallPer or 0) > 0 then f.mul = math.max((o.minPct or 0) / 100 * (f.base or 1), f.mul - o.fallPer / 100 * (f.base or 1)) end
+					if (o.maxHit or 0) > 0 and f.n >= o.maxHit then f.done = true end
+				end
+			end
+		end
+		if f.done then
+			self:EndFly(f)
+			return
+		end
+		if f.dir > 0 and f.x >= f.endX then
+			if o.back then
+				-- 되돌아오기: 새 그림(왼쪽으로), 한 번씩 다시 맞힌다
+				f.dir = -1
+				f.x = f.endX
+				f.seen = {}
+				f.n = 0
+				f.base = (o.backPct or 100) / 100
+				f.mul = f.base
+				f.tp:EndBall(f.sid)
+				f.tp._T.ballSeq = (f.tp._T.ballSeq or 0) + 1
+				f.sid = f.tp._T.ballSeq
+				f.tp:ShowBall(f.sid, o.clip or "", Vector3(f.x, f.y, f.z), -1, f.speed, math.max(0.3, f.endX - f.startX), o.scale or 1)
+			else
+				self:EndFly(f)
+			end
+		elseif f.dir < 0 and f.x <= f.startX then
+			self:EndFly(f)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Drop(table o)
+		-- 묶음 D·R 떨어뜨리기(끝에 한 번 더도 delay 로 같이 쓴다): 정한 자리의 몬스터들에게 잠시 뒤 타격.
+		-- o = Hit 표 + { targets, delay = 그림까지 초, wait = 그림이 나온 뒤 맞기까지 초, hits = 타수, gap = 타 간격, fx = 떨어지는 그림(대상 발밑), castFx = 캐릭터 몸 그림,
+		--   at = 몬스터(이 몬스터부터 가까운 순) 또는 nil(앞에서부터), all = 화면 안 전부, sound,
+		--   list = function() 맞을 몬스터를 직접 고르기, mulOf = function(e) 대상별 피해 배율, centerFx = 적 무리 앞에 한 장만 내는 큰 그림, centerScale, centerOff = Vector2, centerFlip = false 면 원본대로 왼쪽 보기 }
+		local c = o.c
+		local mgr = c._T.mgr
+		if mgr == nil then return end
+		self:After(mgr, math.max(0.05, o.delay or 0), function()
+			if not isvalid(c.Entity) then return end
+			local n = o.all and 99 or math.max(1, o.targets or 1)
+			o.targets = n
+			local list = {}
+			if o.list ~= nil then
+				list = o.list()
+			elseif o.at ~= nil and self:Live(mgr, o.at) then
+				table.insert(list, o.at)
+				for _, e in ipairs(_StatusLogic:Nearest(mgr, o.at, n - 1)) do table.insert(list, e) end
+			else
+				list = self:Targets(mgr, n)
+			end
+			if #list == 0 then return end
+			self:Note(mgr, o.no or "", 0)
+			if (o.castFx or "") ~= "" then self:OnBody(c.Entity, self:Fx(o.castFx, "")) end
+			if (o.centerFx or "") ~= "" then self:Center(mgr, c, self:Fx(o.centerFx, ""), o.centerScale or 1, o.centerOff or Vector2(0, 0), o.centerFlip ~= false) end
+			self:Snd(mgr, o.sound)
+			for _, e in ipairs(list) do
+				if (o.fx or "") ~= "" and self:FxOk(mgr) then
+					local wp = e.TransformComponent.WorldPosition
+					_EffectService:PlayEffect(self:Fx(o.fx, ""), e, Vector3(wp.x, wp.y, wp.z), 0, Vector3(1, 1, 1), false, { FlipX = true })
+				end
+			end
+			for h = 1, math.max(1, o.hits or 1) do
+				self:After(mgr, (o.wait or 0) + (h - 1) * (o.gap or 0.1), function()
+					-- 여러 타짜리는 적중 그림을 한 타 걸러 낸다
+					o.fxOff = (h - 1) % 2 == 1
+					for _, e in ipairs(list) do
+						if self:Live(mgr, e) then self:Hit(o, e, o.mulOf ~= nil and o.mulOf(e) or 1, self.HitNumGap * ((h - 1) % 4)) end
+					end
+					o.fxOff = false
+				end)
+			end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Center(Component mgr, Component c, string ruid, number scale, Vector2 off, boolean flip)
+		-- 큰 그림 한 장: 맨 앞 몬스터(없으면 캐릭터 앞 1.5칸) 발밑 기준 off 만큼 옮긴 자리. 높이는 캐릭터 발 높이라 기준점이 바닥인 그림이 땅에 붙는다.
+		if ruid == "" or not isvalid(c.Entity) then return end
+		local wp = c.Entity.TransformComponent.WorldPosition
+		local x = wp.x + 1.5
+		local first = self:Targets(mgr, 1)[1]
+		if first ~= nil then x = first.TransformComponent.WorldPosition.x end
+		_EffectService:PlayEffect(ruid, c.Entity, Vector3(x + off.x, wp.y + off.y, wp.z), 0, Vector3(scale, scale, 1), false, { FlipX = flip })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Field(table o)
+		-- 묶음 G·S 자리에 남기기: 한 자리에 dur초 남아 interval초마다 친다. 같은 key 를 다시 놓으면 새로 놓는다(겹치지 않음).
+		-- o = Hit 표 + { key, dur, interval, targets, at = "front"(맨 앞 몬스터 자리) · "self"(캐릭터 앞), range = 자리에서 닿는 거리(없으면 앞에서부터 targets마리), off = Vector2,
+		--   intro, loop, outro = 그림, introSec = intro 뒤 loop 를 켜는 초, scale, hits, gap, onTick = function(f), onEnd = function(f),
+		--   pos = Vector3(직접 정한 자리), speed = 앞으로 나아가는 속도(그림은 loop 대신 ball), ball = 움직이는 그림, copies = 반복 그림을 옆으로 몇 장, copyGap = 그 간격, alpha }. pct 가 0이면 피해 없이 onTick 만.
+		local c = o.c
+		local mgr = c._T.mgr
+		if mgr == nil or not isvalid(c.Entity) then return end
+		local st = self:St(mgr)
+		local old = st.fields[o.key]
+		if old ~= nil then
+			old.stopped = true
+			self:EndField(old)
+		end
+		local wp = c.Entity.TransformComponent.WorldPosition
+		local off = o.off or Vector2(0, 0)
+		local pos = Vector3(wp.x + 1.2 + off.x, wp.y + off.y, wp.z)
+		local fm = mgr:HeroMonster()
+		if o.at == "front" and isvalid(fm) then pos = Vector3(fm.TransformComponent.WorldPosition.x + off.x, fm.TransformComponent.WorldPosition.y + off.y, wp.z) end
+		if o.pos ~= nil then pos = Vector3(o.pos.x + off.x, o.pos.y + off.y, wp.z) end
+		local sc = o.scale or 1
+		local f = { o = o, c = c, mgr = mgr, pos = pos, left = o.dur, next = o.interval or 1, n = 0, introLeft = 0, serials = {} }
+		if (o.ball or "") ~= "" then
+			local tp = c.Entity:GetComponent("script.TowerPlayer")
+			if tp ~= nil then
+				tp._T.ballSeq = (tp._T.ballSeq or 0) + 1
+				f.tp = tp
+				f.sid = tp._T.ballSeq
+				tp:ShowBall(f.sid, o.ball, pos, 1, o.speed or 1, (o.speed or 1) * o.dur + 0.5, sc)
+			end
+		end
+		self:Note(mgr, o.no or "", 0)
+		if (o.intro or "") ~= "" then
+			_EffectService:PlayEffect(self:Fx(o.intro, ""), c.Entity, pos, 0, Vector3(sc, sc, 1), false, { FlipX = true })
+			f.introLeft = o.introSec or 0.5
+		end
+		st.fields[o.key] = f
+	end
+
+	@ExecSpace("ServerOnly")
+	method void EndField(table f)
+		-- 남긴 것 끝: 반복 그림을 지우고 사라지는 그림.
+		for _, s in ipairs(f.serials) do _EffectService:RemoveEffect(s) end
+		f.serials = {}
+		if f.tp ~= nil and isvalid(f.tp) then f.tp:EndBall(f.sid) end
+		if f.o.onEnd ~= nil and not f.stopped then f.o.onEnd(f) end
+		local sc = f.o.scale or 1
+		if (f.o.outro or "") ~= "" and not f.stopped and isvalid(f.c.Entity) then _EffectService:PlayEffect(self:Fx(f.o.outro, ""), f.c.Entity, f.pos, 0, Vector3(sc, sc, 1), false, { FlipX = true }) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickField(table f, number delta)
+		-- 남긴 것 1개: 반복 그림 켜기, interval초마다 피해·onTick.
+		local o = f.o
+		local mgr = f.mgr
+		f.left = f.left - delta
+		if (o.speed or 0) > 0 then f.pos = Vector3(f.pos.x + o.speed * delta, f.pos.y, f.pos.z) end
+		if #f.serials == 0 and (o.loop or "") ~= "" then
+			f.introLeft = f.introLeft - delta
+			if f.introLeft <= 0 and isvalid(f.c.Entity) then
+				local sc = o.scale or 1
+				local cn = math.max(1, o.copies or 1)
+				for k = 1, cn do
+					local dx = (k - (cn + 1) / 2) * (o.copyGap or 1)
+					local s = _EffectService:PlayEffect(self:Fx(o.loop, ""), f.c.Entity, Vector3(f.pos.x + dx, f.pos.y, f.pos.z), 0, Vector3(sc, sc, 1), true, { FlipX = true, Alpha = o.alpha or 1 })
+					if (s or 0) ~= 0 then table.insert(f.serials, s) end
+				end
+			end
+		end
+		f.next = f.next - delta
+		if f.next > 0 then return end
+		f.next = f.next + (o.interval or 1)
+		f.n = f.n + 1
+		if (o.pct or 0) > 0 then
+			local list = nil
+			if (o.range or 0) > 0 then
+				list = mgr:AoeTargetsAt(f.pos.x, o.targets or 1, o.range * 100, o.range * 100, nil)
+			else
+				list = self:Targets(mgr, o.targets or 1)
+			end
+			for h = 1, math.max(1, o.hits or 1) do
+				if h == 1 then
+					for _, e in ipairs(list) do self:Hit(o, e, 1, 0) end
+				else
+					self:After(mgr, (h - 1) * (o.gap or 0.1), function()
+						for _, e in ipairs(list) do self:Hit(o, e, 1, self.HitNumGap * ((h - 1) % 4)) end
+					end)
+				end
+			end
+		end
+		if o.onTick ~= nil then o.onTick(f) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Chain(table o)
+		-- 묶음 C 옆으로 잇기: 첫 대상을 치고, 아직 맞지 않은 가장 가까운 적으로 옮겨 가며 친다.
+		-- o = Hit 표 + { first = 첫 대상(없으면 맨 앞), skipFirst = 첫 대상은 치지 않고 거기서부터 옮겨 감, jumps = 옮겨 가는 횟수, keepPct = 옮길 때마다 남는 피해 %, step = 옮기는 간격(초), delay, sound }
+		local c = o.c
+		local mgr = c._T.mgr
+		if mgr == nil then return end
+		local seen = {}
+		local function go(e, k, mul)
+			if not isvalid(c.Entity) or not isvalid(e) then return end
+			seen[e.Id] = true
+			-- 다음 대상은 치기 전에 정한다 (이 타격으로 죽으면 자리를 알 수 없으므로)
+			local nxt = nil
+			if k < (o.jumps or 0) then
+				for _, q in ipairs(_StatusLogic:Nearest(mgr, e, 20)) do
+					if nxt == nil and not seen[q.Id] and self:Live(mgr, q) then nxt = q end
+				end
+			end
+			if not (k == 0 and o.skipFirst) then self:Hit(o, e, mul, 0) end
+			if nxt ~= nil then
+				self:After(mgr, o.step or 0.12, function() go(nxt, k + 1, mul * (o.keepPct or 100) / 100) end)
+			end
+		end
+		self:After(mgr, math.max(0.05, o.delay or 0), function()
+			local e = o.first
+			if e == nil or not isvalid(e) or (not o.skipFirst and not self:Live(mgr, e)) then
+				-- 첫 대상이 이미 사라졌으면 지금 맨 앞부터 (건너뛰기였으면 그 적부터 친다)
+				o.skipFirst = false
+				e = self:Targets(mgr, 1)[1]
+			end
+			if e ~= nil then
+				self:Note(mgr, o.no or "", 0)
+				self:Snd(mgr, o.sound)
+				go(e, 0, 1)
+			end
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void KillRule(Component mgr, string key, any fn)
+		-- 묶음 K 죽음 반응 등록: 몬스터가 쓰러질 때마다 fn(e) 를 부른다 (상태이상·표식이 아직 남아 있을 때). 같은 key 는 바꿔 끼운다. fn = nil 이면 지운다. 판이 새로 시작되면 모두 사라진다.
+		-- fn 안에서 바로 피해를 주지 말고 Drop·Chain(둘 다 잠시 뒤 실행)으로 준다: 처치 처리 도중 다시 처치가 일어나지 않게.
+		self:St(mgr).kill[key] = fn
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnKill(Component mgr, Entity e)
+		-- 몬스터가 쓰러짐 (TowerRunManager.PassiveOnKill 맨 앞).
+		if not isvalid(e) then return end
+		for _, fn in pairs(self:St(mgr).kill) do fn(e) end
+		_BreakNewLogic:OnKill(mgr, e)
+		self:KillPassive(mgr, e)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Tick(Component mgr, number delta)
+		-- 매 프레임 (TowerRunManager.OnUpdate, 상태와 상관없이): 날아가는 것·남긴 것·주기 효과. 처치 직후 대기(CLEAR)에도 움직이고, 스테이지가 끝나거나 패배하면 한 번 모두 지운다.
+		local st = mgr._T.bkx
+		self:FlushNote(mgr, false)
+		if not self:Go(mgr) then
+			if mgr._T.bkxLive then
+				mgr._T.bkxLive = false
+				self:StopAll(mgr)
+				self:FlushNote(mgr, true)
+			end
+			return
+		end
+		mgr._T.bkxLive = true
+		if st ~= nil then
+			if #st.flys > 0 then
+				local cur = st.flys
+				for _, f in ipairs(cur) do
+					if not f.done then self:TickFly(f, delta) end
+				end
+				local keep = {}
+				for _, f in ipairs(st.flys) do if not f.done then table.insert(keep, f) end end
+				st.flys = keep
+			end
+			local keys = {}
+			for k, _ in pairs(st.fields) do table.insert(keys, k) end
+			for _, k in ipairs(keys) do
+				local f = st.fields[k]
+				if f ~= nil then
+					self:TickField(f, delta)
+					if f.left <= 0 then
+						self:EndField(f)
+						if st.fields[k] == f then st.fields[k] = nil end
+					end
+				end
+			end
+		end
+		if mgr.RunState == "FIGHT" then self:TickPassive(mgr, delta) end
+		_BreakNewLogic:Tick(mgr, delta)
+	end
+
+	-- ========== 전용 패시브 돌파 ==========
+	-- 돌려받거나 즉시 얻은 콤보·성수·화살·에너지는 획득 함수(AddCombo·GainHoly·ArrowGain·AddEnergy)를 거치지 않고 값만 바꾼다: 같은 돌파가 다시 발동하지 않게.
+
+	@ExecSpace("ServerOnly")
+	method void TickPassive(Component mgr, number delta)
+		-- 주기 효과: 콤보 폭풍(히어로 1) · 성수 축제(비숍 4) · 맹독 표식·사신의 표식(나이트로드 3·4).
+		local taken = mgr._T.breakTaken or {}
+		for _, h in ipairs(mgr:Heroes()) do
+			local job = h.JobId
+			if taken["PS_" .. job] ~= nil and isvalid(h.Entity) and not mgr:IsDown(h.Entity) then
+				local ps = self:Ps(mgr, job)
+				if job == "Hero" and self:PHas(mgr, job, 1) then
+					ps.storm = math.max(0, (ps.storm or 0) - delta)
+					if ps.storm <= 0 and h.ComboLv > 0 and h.Combo >= h:ComboCap() and #self:Targets(mgr, 1) > 0 then
+						ps.storm = self.StormEvery
+						self:Drop({ c = h, id = "", pct = self.StormPct, targets = self.StormTargets, wait = 0.35, castFx = self.StormFx, hitFx = self.StormHitFx, sound = self.StormSound })
+						self:Say(mgr, "PS_Hero_B1", "storm combo=" .. tostring(h.Combo))
+					end
+				elseif job == "Bishop" and (ps.festLeft or 0) > 0 then
+					ps.festLeft = ps.festLeft - delta
+					ps.festNext = (ps.festNext or 1) - delta
+					if ps.festNext <= 0 then
+						ps.festNext = ps.festNext + 1
+						h.HolyWater = math.min(h:HolyMax(), h.HolyWater + 1)
+						self:Say(mgr, "PS_Bishop_B4", "fest water=" .. tostring(h.HolyWater))
+					end
+				elseif job == "NightLord" and (self:PHas(mgr, job, 3) or self:PHas(mgr, job, 4)) then
+					ps.scan = (ps.scan or 0) - delta
+					if ps.scan <= 0 then
+						ps.scan = 0.2
+						self:ScanMarks(mgr, h)
+					end
+				end
+			end
+		end
+	end
+
+	-- ----- 히어로 -----
+
+	@ExecSpace("ServerOnly")
+	method void OnComboGain(Component h, integer n)
+		-- 콤보 획득 (HeroCombat.AddCombo, 가득 찬 뒤 얻은 몫 포함): 피의 콤보 회복 · 검의 부름 세기.
+		local mgr = h._T.mgr
+		if mgr == nil then return end
+		if self:PHas(mgr, "Hero", 2) and not mgr:IsDown(h.Entity) then
+			mgr:HealActor(h.Entity, mgr:ActorMaxHp(h.Entity) * self.BloodHealPct / 100)
+			local ps = self:Ps(mgr, "Hero")
+			local now = _UtilLogic.ElapsedSeconds
+			if now >= (ps.bloodFx or 0) then
+				ps.bloodFx = now + 1
+				self:OnBody(h.Entity, self:Fx(self.BloodFx, self.BloodFxAlt))
+			end
+			self:Say(mgr, "PS_Hero_B2", "heal combo+" .. tostring(n) .. " low=" .. tostring(self:BloodOn(h)))
+		end
+		if self:PHas(mgr, "Hero", 4) then
+			local ps = self:Ps(mgr, "Hero")
+			ps.gain = (ps.gain or 0) + n
+			while ps.gain >= self.SwordNeed do
+				ps.gain = ps.gain - self.SwordNeed
+				self:Drop({ c = h, id = "", pct = self.SwordPct, targets = self.SwordTargets, wait = 0.1, hitFx = self:Fx(self.SwordFx, self.SwordFxAlt), jitter = 0, sound = self.SwordSound })
+				self:Say(mgr, "PS_Hero_B4", "sword left=" .. tostring(ps.gain))
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean BloodOn(Component h)
+		-- 피의 콤보: 체력 50% 이하라 콤보 공격력 효과가 1.5배인지.
+		local mgr = h._T.mgr
+		if mgr == nil or not self:PHas(mgr, "Hero", 2) then return false end
+		return mgr:ActorHp(h.Entity) <= mgr:ActorMaxHp(h.Entity) * self.BloodLine / 100
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean OnComboUsed(Component h, integer n)
+		-- 끝없는 콤보: 콤보를 쓰면 40%로 쓴 콤보를 모두 돌려받는다 (6초에 1번). 돌려받았으면 true (절반 환급은 겹치지 않는다).
+		local mgr = h._T.mgr
+		if mgr == nil or not self:PHas(mgr, "Hero", 3) then return false end
+		local ps = self:Ps(mgr, "Hero")
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (ps.endlessAt or 0) or _UtilLogic:RandomDouble() * 100 >= self.EndlessChance then return false end
+		ps.endlessAt = now + self.EndlessCd
+		h.Combo = math.min(h:ComboCap(), h.Combo + n)
+		self:OnBody(h.Entity, self:Fx(self.EndlessFx, self.EndlessFxAlt))
+		self:Say(mgr, "PS_Hero_B3", "back=" .. tostring(n) .. " combo=" .. tostring(h.Combo))
+		return true
+	end
+
+	-- ----- 비숍 -----
+
+	@ExecSpace("ServerOnly")
+	method void OnHolyUsed(Component h, integer n)
+		-- 성수를 한 번에 n개 씀 (BishopCombat.OnHolySpent): 심판의 성수 · 성스러운 분수 · 성수 축제.
+		local mgr = h._T.mgr
+		if mgr == nil or n <= 0 or mgr.RunState ~= "FIGHT" then return end
+		local ps = self:Ps(mgr, "Bishop")
+		if self:PHas(mgr, "Bishop", 1) then
+			for k = 1, n do
+				self:Drop({ c = h, id = "", pct = self.PillarPct, targets = 1, delay = 0.12 * k, wait = 0.3, fx = self.PillarFx, hitFx = self.PillarHitFx })
+			end
+			self:Say(mgr, "PS_Bishop_B1", "pillar n=" .. tostring(n))
+		end
+		if self:PHas(mgr, "Bishop", 3) then
+			ps.used = (ps.used or 0) + n
+			if ps.used >= self.FountainNeed then
+				ps.used = ps.used - self.FountainNeed
+				self:StartFountain(mgr, h)
+			end
+		end
+		if self:PHas(mgr, "Bishop", 4) and n >= self.FestNeed then
+			local now = _UtilLogic.ElapsedSeconds
+			if now >= (ps.festAt or 0) then
+				ps.festAt = now + self.FestCd
+				ps.festLeft = self.FestDur + 0.05
+				ps.festNext = 1
+				mgr:AddBuff("brkHolyFest", "Speed", self.FestSpeed, self.FestDur, 0)
+				self:OnBody(h.Entity, self:Fx(self.FestFx, self.FestFxAlt))
+				self:Say(mgr, "PS_Bishop_B4", "start used=" .. tostring(n))
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void StartFountain(Component mgr, Component h)
+		-- 성스러운 분수: 비숍 앞에 6초, 1초마다 파티 1.5% 회복 + 앞 3명 60%.
+		local heal = self.FountainHealPct
+		local ally = self.FountainAllyFx
+		self:Field({ c = h, id = "", key = "PS_Bishop_B3", pct = self.FountainPct, targets = self.FountainTargets, dur = self.FountainDur + 0.05, interval = 1, at = "self",
+			intro = self.FountainIntroFx, introSec = 0.84, loop = self.FountainLoopFx, hitFx = self.FountainHitFx,
+			onTick = function(f)
+				for _, e in ipairs(mgr:Actors()) do
+					if not mgr:IsDown(e) then
+						h:BishopHeal(e, mgr:ActorMaxHp(e) * heal / 100)
+						self:OnBody(e, ally)
+					end
+				end
+			end })
+		self:Say(mgr, "PS_Bishop_B3", "fountain")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnHolyOver(Component h)
+		-- 넘치는 성수: 가득 찬 뒤 얻은 성수 1개당 파티 전원 최대 체력 3% 보호막. 이 보호막은 캐릭터마다 최대 체력 15%까지 (깎이면 다시 채워진다).
+		local mgr = h._T.mgr
+		if mgr == nil or not self:PHas(mgr, "Bishop", 2) then return end
+		local ps = self:Ps(mgr, "Bishop")
+		if ps.over == nil then ps.over = {} end
+		local now = _UtilLogic.ElapsedSeconds
+		local show = now >= (ps.overFx or 0)
+		if show then ps.overFx = now + 1 end
+		for _, e in ipairs(mgr:Actors()) do
+			if not mgr:IsDown(e) then
+				local maxHp = mgr:ActorMaxHp(e)
+				local before = mgr:ShieldOf(e)
+				local mine = math.min(ps.over[e.Id] or 0, before)
+				local add = math.min(maxHp * self.OverShieldPct / 100, maxHp * self.OverShieldMax / 100 - mine)
+				if add > 0 then
+					h:BishopShield(e, add)
+					mine = mine + math.max(0, mgr:ShieldOf(e) - before)
+					if show then self:OnBody(e, self.OverShieldFx) end
+				end
+				ps.over[e.Id] = mine
+			end
+		end
+		self:Say(mgr, "PS_Bishop_B2", "shield self=" .. tostring(math.floor(mgr:ShieldOf(h.Entity))) .. "/" .. tostring(math.floor(mgr:ActorMaxHp(h.Entity))))
+	end
+
+	-- ----- 나이트로드 -----
+
+	@ExecSpace("ServerOnly")
+	method void OnMarkBurst(Component h, Entity e, boolean again)
+		-- 표식이 터진 순간 (JobCombat.MarkBurst): 표식 폭발 · 맹독 표식 절반 즉시 · 이중 표식(다시 떠오름). again = 이미 다시 떠오른 표식이 터진 것.
+		local mgr = h._T.mgr
+		if mgr == nil or not isvalid(e) then return end
+		if self:PHas(mgr, "NightLord", 1) then
+			local near = _StatusLogic:Nearest(mgr, e, self.MarkBoomTargets)
+			local o = { c = h, id = "", pct = self.MarkBoomPct, targets = self.MarkBoomTargets, hitFx = self.MarkBoomFx }
+			_TimerService:SetTimerOnce(function()
+				if mgr.RunState ~= "FIGHT" then return end
+				for _, q in ipairs(near) do self:Hit(o, q, 1, 0.3) end
+			end, 0.34)
+			self:Say(mgr, "PS_NightLord_B1", "boom near=" .. tostring(#near))
+		end
+		if self:PHas(mgr, "NightLord", 3) then self:VenomHalf(mgr, h, e) end
+		if self:PHas(mgr, "NightLord", 2) and not again then
+			_TimerService:SetTimerOnce(function()
+				if mgr.RunState ~= "FIGHT" or not self:Live(mgr, e) or h:Marks(e) > 0 then return end
+				local st = h:MonState(e)
+				st.noMarkTill = 0
+				h:SaveMon(e, st)
+				h:AddMarks(e, 1)
+				local s2 = h:MonState(e)
+				s2.markAgain = true
+				h:SaveMon(e, s2)
+				self:Say(mgr, "PS_NightLord_B2", "mark again " .. e.Name)
+			end, 0.4)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void VenomHalf(Component mgr, Component h, Entity e)
+		-- 맹독 표식: 남은 맹독(독 중첩) 피해 합의 절반을 바로 준다. 독 중첩은 그대로 남는다.
+		local mc = _StatusLogic:MonOf(e)
+		if mc == nil or mc._T.st == nil then return end
+		local total = 0
+		local lv = 1
+		for _, s in ipairs(mc._T.st.poison.stacks) do
+			total = total + s.dmg * math.max(0, math.ceil(s.t - 0.01))
+			lv = math.max(lv, s.lv)
+		end
+		if total <= 0 then return end
+		local dmg = math.max(1, math.floor(total * 0.5 + 0.5))
+		_TimerService:SetTimerOnce(function()
+			if mgr.RunState ~= "FIGHT" or not self:Live(mgr, e) then return end
+			_EffectService:PlayEffectAttached(self.VenomFx, e, Vector3(mgr:MonHeadX(e), mgr:MonHeadY(e, 1.1), 0), 0, Vector3(1, 1, 1), false)
+			_StatusLogic:Deal(e, "DotPoison", dmg, h.Entity, "N11", lv, " half")
+		end, 0.1)
+		self:Say(mgr, "PS_NightLord_B3", "half dmg=" .. tostring(dmg))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ScanMarks(Component mgr, Component h)
+		-- 0.2초마다: 표식 붙은 적 맹독 1초 1중첩(맹독 표식) · 체력 15% 이하 처형(사신의 표식).
+		local now = _UtilLogic.ElapsedSeconds
+		local venom = self:PHas(mgr, "NightLord", 3)
+		local reap = self:PHas(mgr, "NightLord", 4)
+		for _, e in ipairs(mgr:LiveMonsters()) do
+			if self:Live(mgr, e) and h:Marks(e) > 0 then
+				local st = h:MonState(e)
+				if venom then
+					if st.venomAt == nil or now - st.venomAt > 2 then st.venomAt = now end
+					if now - st.venomAt >= 1 then
+						st.venomAt = st.venomAt + 1
+						h:SaveMon(e, st)
+						h:AddVenom(e, 1, 0)
+						self:Say(mgr, "PS_NightLord_B3", "venom stacks=" .. tostring(_StatusLogic:PoisonStacks(e)))
+					end
+				end
+				if reap then
+					local mc = _StatusLogic:MonOf(e)
+					local hp = mc.Hp
+					local maxHp = mc.MaxHp
+					if e == mgr:HeroMonster() and not mc.IsQueued then
+						hp = mgr.MonsterHp
+						maxHp = mgr.MonsterMaxHp
+					end
+					if hp > 0 and maxHp > 0 and hp <= maxHp * self.ReapLine / 100 then
+						local fx = self:Fx(self.ReapFx, self.ReapFxAlt)
+						if _StatusLogic:IsBossLike(mgr, e) then
+							if now >= (st.reapAt or 0) then
+								st.reapAt = now + self.ReapEliteCd
+								h:SaveMon(e, st)
+								self:Hit({ c = h, id = "", pct = self.ReapElitePct, targets = 1, hitFx = fx, jitter = 0 }, e, 1, 0.5)
+								self:Say(mgr, "PS_NightLord_B4", "elite hit " .. e.Name)
+							end
+						else
+							-- 즉시 처치: 남은 체력만큼. 속성·방어로 모자라면 다음 확인(0.2초 뒤)에 다시
+							if fx ~= "" then _EffectService:PlayEffect(fx, e, mgr:MonHitPos(e, 0), 0, Vector3(1, 1, 1), false, { FlipX = true }) end
+							local prev = mgr:SetHitSrc(h.Entity, "", false)
+							mgr:ApplySplashDamage(e, math.ceil(hp * 1.5), true, 0.5)
+							mgr:ClearHitSrc(prev)
+							self:Say(mgr, "PS_NightLord_B4", "reap hp=" .. tostring(math.floor(hp)))
+						end
+					end
+				end
+				h:SaveMon(e, st)
+			end
+		end
+	end
+
+	-- ----- 보우마스터 -----
+
+	@ExecSpace("ServerOnly")
+	method boolean StormPierce(Component mgr)
+		-- 관통 폭풍을 골랐는지 (JobCombat.RollCasts 가 화살 폭풍을 Fly 로 바꾼다).
+		return self:PHas(mgr, "Bowmaster", 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method table StormEffects(Component mgr)
+		-- 화살 폭풍 타격 효과: 둔화 + 불화살 폭풍이면 화상 100%.
+		local eff = { slow = true }
+		if self:PHas(mgr, "Bowmaster", 2) then eff.burn = 100 end
+		return eff
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnArrowStorm(Component h, integer n, number pct)
+		-- 화살 폭풍을 쏘는 순간 (공격 동작 시작): 관통 폭풍의 관통 화살 · 환영 사수의 환영 둘.
+		local mgr = h._T.mgr
+		if mgr == nil then return end
+		local pierce = self:PHas(mgr, "Bowmaster", 1)
+		local ball = self:Fx(self.PierceBall, self.PierceBallAlt)
+		if pierce then
+			for k = 1, n do
+				self:Fly({ c = h, id = "", pct = pct, targets = 3, clip = ball, delay = 0.35 + 0.08 * k, fallPer = self.PierceFall, minPct = self.PierceMin, hitFx = self.PierceHitFx,
+					eff = self:StormEffects(mgr), from = Vector2(0.3, 0.3 + 0.12 * (k % 3)) })
+			end
+			self:Say(mgr, "PS_Bowmaster_B1", "pierce n=" .. tostring(n) .. " pct=" .. tostring(pct))
+		end
+		if self:PHas(mgr, "Bowmaster", 4) and isvalid(h.Entity) then
+			local wp = h.Entity.TransformComponent.WorldPosition
+			for g = 1, 2 do
+				local dx = -0.45 * g
+				local dy = 0.35 * g
+				local pos = Vector3(wp.x + dx, wp.y + dy, wp.z)
+				local opt = { FlipX = true, Alpha = 0.7 }
+				local ar = h.Entity.AvatarRendererComponent
+				if isvalid(ar) then
+					opt.SortingLayer = ar.SortingLayer
+					opt.OrderInLayer = ar.OrderInLayer - 3
+				end
+				_EffectService:PlayEffect(self.PhantomInFx, h.Entity, pos, 0, Vector3(1, 1, 1), false, opt)
+				local body = _EffectService:PlayEffect(self.PhantomBodyFx, h.Entity, pos, 0, Vector3(1, 1, 1), true, opt)
+				_TimerService:SetTimerOnce(function() if (body or 0) ~= 0 then _EffectService:RemoveEffect(body) end end, 0.6 + 0.08 * n)
+				for k = 1, n do
+					local o = { c = h, id = "", pct = pct * self.PhantomPct / 100, clip = ball, delay = 0.4 + 0.08 * k + 0.05 * g, hitFx = self.PhantomHitFx, eff = self:StormEffects(mgr), from = Vector2(0.3 + dx, 0.45 + dy) }
+					if pierce then
+						o.targets = 3
+						o.fallPer = self.PierceFall
+						o.minPct = self.PierceMin
+					else
+						o.maxHit = 1
+					end
+					self:Fly(o)
+				end
+			end
+			self:Say(mgr, "PS_Bowmaster_B4", "phantom x2 n=" .. tostring(n))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnStormEnd(Component h)
+		-- 무한 화살: 화살 폭풍 뒤 30%로 강화 화살 가득 (연속 최대 2번). 화살 획득으로 세지 않는다.
+		local mgr = h._T.mgr
+		if mgr == nil or not self:PHas(mgr, "Bowmaster", 3) then return end
+		local ps = self:Ps(mgr, "Bowmaster")
+		if (ps.again or 0) < self.EndlessArrowMax and _UtilLogic:RandomDouble() * 100 < self.EndlessArrowChance then
+			ps.again = (ps.again or 0) + 1
+			h.Res = h.ResMax
+			self:OnBody(h.Entity, self.EndlessArrowFx)
+			self:Say(mgr, "PS_Bowmaster_B3", "refill chain=" .. tostring(ps.again))
+		else
+			ps.again = 0
+		end
+	end
+
+	-- ----- 바이퍼 -----
+
+	@ExecSpace("ServerOnly")
+	method void OnEnergyFull(Component h)
+		-- 에너지가 100에 닿은 순간 (JobCombat.AddEnergy): 과부하 · 충전 주사위.
+		local mgr = h._T.mgr
+		if mgr == nil then return end
+		local ps = self:Ps(mgr, "Viper")
+		ps.engine = 0
+		if self:PHas(mgr, "Viper", 1) then
+			local now = _UtilLogic.ElapsedSeconds
+			if now >= (ps.overAt or 0) and mgr.RunState == "FIGHT" then
+				ps.overAt = now + self.OverloadCd
+				self:Drop({ c = h, id = "", pct = self.OverloadPct, all = true, wait = 0.05, hitFx = self.OverloadFx, sound = self.OverloadSound })
+				self:Say(mgr, "PS_Viper_B1", "overload")
+			end
+		end
+		if self:PHas(mgr, "Viper", 4) then
+			h:RollBonusDie(mgr, 1, self.ChargeDieDur, "PS")
+			self:Say(mgr, "PS_Viper_B4", "die")
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnSkillCast(Component h, string id)
+		-- 무한 동력: 충전 완료 중 스킬을 쓰면 충전 0.5초 연장 (충전 1번에 최대 4초).
+		local mgr = h._T.mgr
+		if mgr == nil or h.JobId ~= "Viper" or not h:On("charged") or not self:PHas(mgr, "Viper", 3) then return end
+		local ps = self:Ps(mgr, "Viper")
+		if (ps.engine or 0) >= self.EngineMax then return end
+		ps.engine = (ps.engine or 0) + self.EngineAdd
+		h:SetTill("charged", ((h._T.till or {}).charged or 0) + self.EngineAdd)
+		self:OnBody(h.Entity, self:Fx(self.EngineFx, self.EngineFxAlt))
+		self:Say(mgr, "PS_Viper_B3", "extend by " .. id .. " total=" .. tostring(ps.engine))
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer ChargeEndRes(Component h, integer res)
+		-- 충전 완료가 끝날 때 남는 에너지: 무한 동력이면 최소 40.
+		if h._T.mgr ~= nil and self:PHas(h._T.mgr, "Viper", 3) then return math.max(self.EngineKeep, res) end
+		return res
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnActorHurt(Component mgr, Entity actor)
+		-- 구성원이 맞음 (ApplyPlayerDamage·ApplyMateDamage): 바이퍼 맞불. 반격은 잠시 뒤(피해 처리 도중 다시 들어가지 않게).
+		if not self:PHas(mgr, "Viper", 2) or mgr.RunState ~= "FIGHT" then return end
+		local h = mgr:HeroOf(actor)
+		if h == nil or h.JobId ~= "Viper" then return end
+		local ps = self:Ps(mgr, "Viper")
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (ps.counterAt or 0) then return end
+		ps.counterAt = now + self.CounterCd
+		_TimerService:SetTimerOnce(function()
+			if mgr.RunState ~= "FIGHT" or not isvalid(actor) or mgr:IsDown(actor) then return end
+			h:AddEnergy(self.CounterEnergy)
+			local hit = _UtilLogic:RandomDouble() * 100 < self.CounterChance
+			if hit then self:Chain({ c = h, id = "", pct = self.CounterPct, targets = 1, jumps = 0, hitFx = self.OverloadFx }) end
+			self:Say(mgr, "PS_Viper_B2", "energy=" .. tostring(h.Res) .. " counter=" .. tostring(hit))
+		end, 0.05)
+	end
+
+	-- ----- 죽음 반응 -----
+
+	@ExecSpace("ServerOnly")
+	method void KillPassive(Component mgr, Entity e)
+		-- 전용 패시브의 죽음 반응: 사신의 표식(표식이 2명에게) · 불화살 폭풍(화상이 가까운 2명에게).
+		if self:PHas(mgr, "NightLord", 4) then
+			for _, h in ipairs(mgr:Heroes()) do
+				if h.JobId == "NightLord" and h:Marks(e) > 0 then
+					local st = h:MonState(e)
+					st.marks = 0
+					if (st.markSerial or 0) ~= 0 then _EffectService:RemoveEffect(st.markSerial) end
+					st.markSerial = 0
+					h:SaveMon(e, st)
+					local n = 0
+					for _, q in ipairs(_StatusLogic:Nearest(mgr, e, 20)) do
+						if n < self.ReapSpread and h:Marks(q) <= 0 then
+							local qs = h:MonState(q)
+							qs.noMarkTill = 0
+							h:SaveMon(q, qs)
+							h:AddMarks(q, 1)
+							if h:Marks(q) > 0 then n = n + 1 end
+						end
+					end
+					self:Say(mgr, "PS_NightLord_B4", "spread n=" .. tostring(n))
+				end
+			end
+		end
+		if self:PHas(mgr, "Bowmaster", 2) then
+			local mc = _StatusLogic:MonOf(e)
+			local d = mc ~= nil and mc._T.st ~= nil and mc._T.st.dot.DotBurn or nil
+			if d ~= nil and (d.t or 0) > 0 then
+				local list = _StatusLogic:Nearest(mgr, e, self.FireSpread)
+				for _, q in ipairs(list) do
+					_StatusLogic:Apply(d.actor, "DotBurn", 0, q, { fixedLv = d.lv, mul = d.mul, skill = d.skill })
+					_EffectService:PlayEffect(self.FireFx, q, mgr:MonHitPos(q, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
+				end
+				self:Say(mgr, "PS_Bowmaster_B2", "burn spread n=" .. tostring(#list))
+			end
+		end
+	end
+
+	-- ========== 시험 함수 (로그 꼬리표 [BKX]) ==========
+
+	@ExecSpace("ServerOnly")
+	method Component TestMgr()
+		-- 시험용: 지금 판을 도는 첫 사용자의 판 매니저.
+		for _, u in ipairs(_UserService.UserEntities.Values) do
+			if isvalid(u) and isvalid(u.CurrentMap) then
+				local list = u.CurrentMap:GetChildComponentsByTypeName("script.TowerRunManager", true)
+				for _, m in ipairs(list) do
+					if #m:Heroes() > 0 then return m end
+				end
+				local own = u.CurrentMap:GetComponent("script.TowerRunManager")
+				if own ~= nil then return own end
+			end
+		end
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestRoll()
+		-- 시험: 편성 캐릭터의 판 스킬과 전용 패시브마다 선택지를 3장·4장으로 100번씩 뽑아 공통 최대 장 수와 돌파별 나온 횟수를 로그로. 판 상태는 바꾸지 않는다.
+		-- 전용 패시브는 카드 3장을 모은 것으로 치고 레벨 해금만 본다.
+		local mgr = self:TestMgr()
+		if mgr == nil then
+			log("[BKX] roll no run")
+			return
+		end
+		local worst = 0
+		for _, h in ipairs(mgr:Heroes()) do
+			local ids = {}
+			for _, id in ipairs(h._T.equip or {}) do table.insert(ids, id) end
+			table.insert(ids, "PS_" .. h.JobId)
+			for _, id in ipairs(ids) do
+				local sk = mgr._T.skillById[id]
+				if sk ~= nil then
+					local own = mgr.ShopOwned[id] or 0
+					if sk.passiveBreak then mgr.ShopOwned[id] = mgr.ShopPassiveMaxStar end
+					local pool = mgr:BreakChoicePool(sk)
+					if sk.passiveBreak then mgr.ShopOwned[id] = own end
+					local taste = 0
+					local com = 0
+					for _, b in ipairs(pool) do
+						if b.taste then taste = taste + 1 end
+						if b.kind == "common" then com = com + 1 end
+					end
+					for want = 3, 4 do
+						if #pool > 0 and not (sk.passiveBreak and want == 4) then
+							local cnt = {}
+							local maxC = 0
+							local dup = false
+							local shown = 0
+							for t = 1, 100 do
+								local set = mgr:PickBreakSet(pool, want, {})
+								local c = 0
+								local seen = {}
+								shown = math.max(shown, #set)
+								for _, b in ipairs(set) do
+									if seen[b.id] then dup = true end
+									seen[b.id] = true
+									if b.kind == "common" then c = c + 1 end
+									cnt[b.id] = (cnt[b.id] or 0) + 1
+								end
+								maxC = math.max(maxC, c)
+							end
+							worst = math.max(worst, maxC)
+							local parts = {}
+							for _, b in ipairs(pool) do table.insert(parts, "B" .. tostring(mgr:BreakNo(b.id)) .. (b.taste and "t" or "") .. "=" .. tostring(cnt[b.id] or 0)) end
+							log("[BKX] roll " .. id .. " want=" .. tostring(want) .. " shown=" .. tostring(shown) .. " pool=" .. tostring(#pool) .. " common=" .. tostring(com) .. " taste=" .. tostring(taste) .. " maxCommon=" .. tostring(maxC) .. " dup=" .. tostring(dup) .. " | " .. table.concat(parts, " "))
+						end
+					end
+					if #pool == 0 then log("[BKX] roll " .. id .. " pool=0") end
+				end
+			end
+		end
+		log("[BKX] roll done maxCommon=" .. tostring(worst) .. " (2 이하면 정상)")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestGive(string ids)
+		-- 시험: 돌파 Id 목록(쉼표)을 바로 얻는다. 예) "H08_B11,PS_Hero_B1". 개수·해금 제한은 보지 않는다. 스킬을 안 배웠으면 1장 산 것으로, 전용 패시브는 카드 3장으로 만든다(돌파 선택창은 열지 않는다).
+		local mgr = self:TestMgr()
+		if mgr == nil then
+			log("[BKX] give no run")
+			return
+		end
+		for id in string.gmatch(ids, "[^,%s]+") do
+			local b = mgr._T.breakById[id]
+			if b == nil then
+				log("[BKX] give unknown " .. id)
+			elseif mgr:CombatForSkill(b.skill) == nil then
+				log("[BKX] give not in party " .. id)
+			else
+				mgr:TestGiveBreak(b)
+				log("[BKX] give ok " .. id .. " " .. b.name .. " taken=" .. tostring(mgr:BreakTakenFor(b.skill, id)) .. " list=" .. tostring(mgr.SkillBreaks[b.skill]))
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestNew(string id)
+		-- 시험: 2차 돌파 하나("H08_B8" 등)를 주고 조건을 만들어 바로 발동. 결과는 로그 [BK2] 번호 hit= dmg=.
+		_BreakNewLogic:TestNew(id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestNewAll(string job)
+		-- 시험: 직업 하나(Hero·Bishop·NightLord·Bowmaster·Viper)의 2차 돌파를 2초 간격으로 차례로 발동.
+		_BreakNewLogic:TestNewAll(job)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string TestLine(Component mgr, Component h, string id)
+		-- 시험: 스킬 한 개의 지금 수치 한 줄 (평균 피해 400타 · 치명 비율 · 치명 평균/일반 평균 · 쿨타임 · 마나 · 대상 · 지속 · 정예 배율).
+		local sk = h._T.skills[id]
+		local n = 400
+		local sum = 0
+		local cr = 0
+		local cs = 0
+		for i = 1, n do
+			local s = self:StrikeOf(h, id, 100)
+			sum = sum + s.dmg
+			if s.crit then
+				cr = cr + 1
+				cs = cs + s.dmg
+			end
+		end
+		local non = n > cr and (sum - cs) / (n - cr) or 0
+		local cavg = cr > 0 and cs / cr or 0
+		local tg = 0
+		local dur = 0
+		local mana = 0
+		if h.JobId == "Hero" then
+			tg = (sk.proc.targets or 1) + self:Wider(mgr, id)
+			dur = (sk.buffTime or 0) * self:DurMul(mgr, id)
+			mana = h:CastCost(sk)
+		elseif h.JobId == "Bishop" then
+			tg = (sk.a.targets or 1) + self:Wider(mgr, id)
+			dur = (sk.buffTime or 0) * self:DurMul(mgr, id)
+			mana = h:ManaCost(sk)
+		else
+			local p = h:Params(sk)
+			tg = p.targets or 1
+			dur = p.dur or 0
+			mana = h:ManaCost(sk)
+		end
+		local own = self:Com(mgr, id, 18)
+		return "avg=" .. string.format("%.1f", sum / n) .. " crit%=" .. string.format("%.1f", cr / n * 100) .. " critAvg/nonAvg=" .. string.format("%.2f", non > 0 and cavg / non or 0)
+			.. " cd=" .. string.format("%.2f", h:Cooldown(sk)) .. " mana=" .. tostring(mana) .. " tg=" .. tostring(tg) .. " dur=" .. string.format("%.1f", dur) .. " elite x" .. tostring(own and (1 + self.HuntPct / 100) or 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestCommon(string skillId)
+		-- 시험: 그 스킬에 공통 돌파 8종을 하나씩 잠깐 붙여 적용 전·후 수치를 로그로 (끝나면 원래대로). skillId 를 빈칸("")으로 부르면 편성 캐릭터마다 첫 스킬. 같은 캐릭터의 다른 스킬 1개도 함께 찍어 번지지 않는지 본다.
+		local mgr = self:TestMgr()
+		if mgr == nil then
+			log("[BKX] common no run")
+			return
+		end
+		for _, h in ipairs(mgr:Heroes()) do
+			local ids = {}
+			for _, id in ipairs(h._T.equip or {}) do
+				if h._T.skills[id] ~= nil then table.insert(ids, id) end
+			end
+			local pick = nil
+			local other = nil
+			for _, id in ipairs(ids) do
+				if pick == nil and (skillId == "" or id == skillId) then pick = id elseif other == nil then other = id end
+			end
+			if pick ~= nil then
+				local key = mgr:BreakKey(pick)
+				if mgr._T.breakTaken[key] == nil then mgr._T.breakTaken[key] = {} end
+				local t = mgr._T.breakTaken[key]
+				local keep = {}
+				for n = 11, 18 do
+					keep[n] = t[n]
+					t[n] = nil
+				end
+				log("[BKX] common " .. pick .. " before " .. self:TestLine(mgr, h, pick))
+				local names = { "위력", "신속", "절약", "확장", "예리", "치명", "지속", "사냥" }
+				for n = 11, 18 do
+					t[n] = true
+					local has = mgr._T.breakById[pick .. "_B" .. tostring(n)] ~= nil
+					log("[BKX] common " .. pick .. " +" .. names[n - 10] .. (has and "" or "(표에 없음)") .. " " .. self:TestLine(mgr, h, pick))
+					t[n] = nil
+				end
+				if other ~= nil then
+					for n = 11, 18 do t[n] = true end
+					log("[BKX] common other " .. other .. " with " .. pick .. " all: " .. self:TestLine(mgr, h, other))
+				end
+				for n = 11, 18 do t[n] = keep[n] end
+				if other ~= nil then log("[BKX] common other " .. other .. " before: " .. self:TestLine(mgr, h, other)) end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TestPassive(string job)
+		-- 시험: 전용 패시브 돌파의 조건을 바로 만들어 준다 (job = Hero·Bishop·NightLord·Bowmaster·Viper). 콤보 10 획득·성수 5 소모 등.
+		local mgr = self:TestMgr()
+		if mgr == nil then return end
+		for _, h in ipairs(mgr:Heroes()) do
+			if h.JobId == job then
+				if job == "Hero" then
+					h:AddCombo(10)
+					log("[BKX] test hero combo=" .. tostring(h.Combo) .. "/" .. tostring(h:ComboCap()) .. " perStack=" .. tostring(h:ComboAtkPerStack()) .. " blood=" .. tostring(self:BloodOn(h)))
+				elseif job == "Bishop" then
+					h.HolyWater = h:HolyMax()
+					h:GainHoly(2, mgr:HeroMonster())
+					log("[BKX] test bishop used=" .. tostring(h:UseHoly(5)) .. " left=" .. tostring(h.HolyWater))
+				elseif job == "NightLord" then
+					local e = mgr:HeroMonster()
+					if isvalid(e) then
+						local st = h:MonState(e)
+						st.noMarkTill = 0
+						h:SaveMon(e, st)
+						h:AddMarks(e, 1)
+						h:MarkBurst(e)
+					end
+				elseif job == "Bowmaster" then
+					h.Res = h.ResMax
+				elseif job == "Viper" then
+					h.Res = 0
+					h:AddEnergy(100)
+				end
+				log("[BKX] test passive " .. job)
+			end
+		end
+	end
+end

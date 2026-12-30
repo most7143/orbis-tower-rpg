@@ -165,8 +165,8 @@ script CharacterUILogic extends Logic
 				table.insert(self._T.tipTargets, chip)
 			end
 		end
-		-- 돌파 목록 6줄 (2026-12-07): 올리면 효과·강화 툴팁
-		for k = 1, 6 do
+		-- 돌파 목록 8줄 (2026-12-30): 올리면 효과 툴팁
+		for k = 1, 8 do
 			local idx = k
 			local row = self:E("Detail/BList/BRow" .. tostring(k))
 			if isvalid(row) then
@@ -785,7 +785,10 @@ script CharacterUILogic extends Logic
 		if isvalid(gfill) then
 			local ratio = 1
 			if needBooks > 0 and not maxed then ratio = math.min(1, have / needBooks) end
-			gfill.UITransformComponent.RectSize = Vector2(math.max(24, math.floor(364 * ratio)), 34)
+			-- 다른 캐릭터를 고르면 즉시 맞추고, 같은 캐릭터의 비약 수가 바뀌면 부드럽게 움직인다
+			_GaugeLogic:Owner(gfill, tostring(c.id))
+			_GaugeLogic:Height(gfill, 34)
+			_GaugeLogic:Width(gfill, 364, ratio, 24)
 			if maxed or have >= needBooks then gfill.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1) else gfill.SpriteGUIRendererComponent.Color = Color(1, 0.55, 0.45, 1) end
 		end
 		if maxed then
@@ -1094,17 +1097,16 @@ script CharacterUILogic extends Logic
 		if bt ~= nil then
 			for i = 1, bt:GetRowCount() do
 				local sid = bt:GetCell(i, "SkillId") or ""
-				if sid ~= "" then
+				-- 공통 돌파는 목록에 넣지 않는다 (사용자 확정 2026-12-30)
+				if sid ~= "" and (bt:GetCell(i, "Kind") or "") ~= "common" then
 					self._T.breaks[sid] = self._T.breaks[sid] or {}
 					local oid = bt:GetCell(i, "OptionId") or ""
-					local pp = string.find(oid, "_B", 1, true)
-					local no = 0
-					if pp ~= nil then no = math.floor(tonumber(string.sub(oid, pp + 2)) or 0) end
+					local no = math.floor(tonumber(string.match(oid, "_B(%d+)$") or "0") or 0)
 					table.insert(self._T.breaks[sid], { name = bt:GetCell(i, "Name") or "", desc = bt:GetCell(i, "Desc") or "", no = no, ul = math.max(1, math.floor(tonumber(bt:GetCell(i, "UnlockLv")) or 1)) })
 				end
 			end
 		end
-		-- 2026-12-07: 열리는 스킬 레벨 순(기본 3개 → Lv.3 → Lv.5 → Lv.7). 앞에서부터 BreakOpen 개가 열린 돌파.
+		-- 열리는 스킬 레벨 순(1·1·2·3·4·5·6·7). 앞에서부터 BreakOpen 개가 열린 돌파.
 		for _, list in pairs(self._T.breaks) do
 			table.sort(list, function(a, b)
 				if a.ul ~= b.ul then return a.ul < b.ul end
@@ -1497,7 +1499,7 @@ script CharacterUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshBreakList(table info, integer i)
-		-- 스킬 탭 아래 목록. 스킬: 돌파 1~6 (잠김 = 회색·자물쇠·열리는 Lv / 열림 = 흰 줄·체크·강화 Lv / 강화 = 연두 줄·초록 체크·'강화').
+		-- 스킬 탭 아래 목록. 스킬: 고유 돌파 1~8 (잠김 = 회색·자물쇠·열리는 Lv / 열림 = 흰 줄·체크·강화 Lv / 강화 = 연두 줄·초록 체크·'강화').
 		-- 고유 패시브: 단계 1~6 (그 단계가 되는 캐릭터 레벨 · 효과 줄).
 		local rows = {}
 		local deck = self:Deck()
@@ -1505,18 +1507,20 @@ script CharacterUILogic extends Logic
 			local job = self._T.skillJob or ""
 			local pr = self._T.passiveRows[job] or {}
 			local lvs = self:PassiveStepLevels(job)
+			-- 단계 줄 툴팁 = 전용 패시브 돌파 4개 (판에서 카드 3장째에 고른다)
+			local ptip = self:PassiveBreakTip(job)
 			for k = 1, 6 do
 				local r = pr[k]
 				if r ~= nil then
 					local on = k <= (info.step or 1)
 					-- 2026-12-25: 단계마다 핵심 수치 한 줄 + 그 단계에 열리는 효과. 안 열린 단계는 돌파 잠금 줄과 같은 모양(자물쇠 + 열리는 레벨)
-					table.insert(rows, { name = "Lv." .. tostring(k), desc = self:PassiveLine(r, pr[k - 1], true), state = on and "open" or "lock", need = on and "" or ("캐릭터 Lv." .. tostring(lvs[k] or 99)) })
+					table.insert(rows, { name = "Lv." .. tostring(k), desc = self:PassiveLine(r, pr[k - 1], true), state = on and "open" or "lock", need = on and "" or ("캐릭터 Lv." .. tostring(lvs[k] or 99)), tip = ptip, full = true })
 				end
 			end
 		elseif (info.id or "") ~= "" then
 			local list = self._T.breaks[info.id] or {}
 			local open = info.breakOpen or 0
-			for k = 1, math.min(6, #list) do
+			for k = 1, math.min(8, #list) do
 				local b = list[k]
 				local st = "lock"
 				local need = ""
@@ -1531,11 +1535,23 @@ script CharacterUILogic extends Logic
 			end
 		end
 		self._T.bRows = rows
-		for k = 1, 6 do
+		-- 6줄까지는 50px 줄, 7~8줄이면 38px 줄로 좁혀 같은 칸(창 안쪽 아래 여백 29px)에 넣는다
+		local tight = #rows > 6
+		local rowH = tight and 38 or 50
+		local step = tight and 41 or 54
+		local top = tight and 141 or 135
+		for k = 1, 8 do
 			local rel = "Detail/BList/BRow" .. tostring(k)
 			local r = rows[k]
 			self:SetShown(rel, r ~= nil)
 			if r ~= nil then
+				local re = self:E(rel)
+				if isvalid(re) then
+					re.UITransformComponent.RectSize = Vector2(872, rowH)
+					re.UITransformComponent.anchoredPosition = Vector2(0, top - step * (k - 1))
+				end
+				local ne = self:E(rel .. "/NameBg")
+				if isvalid(ne) then ne.UITransformComponent.RectSize = Vector2(196, rowH - 6) end
 				local on = r.state ~= "lock"
 				local bgc = Color(0.80, 0.81, 0.83, 1)
 				if r.state == "open" then bgc = Color(1, 1, 1, 1) elseif r.state == "strong" then bgc = Color(0.88, 0.97, 0.84, 1) end
@@ -1553,8 +1569,13 @@ script CharacterUILogic extends Logic
 				-- 열린 줄은 오른쪽 표시가 없으니 글자 칸을 끝까지 넓혀 한 줄에 들어가게 한다
 				local de = self:E(rel .. "/Desc")
 				if isvalid(de) then
-					local w = on and 640 or 503
-					de.UITransformComponent.RectSize = Vector2(w, 46)
+					local w = on and 640 or ((r.full or r.need == "") and 503 or 535)
+					de.UITransformComponent.RectSize = Vector2(w, rowH - 4)
+					-- 좁은 줄은 한 줄만 들어간다: 긴 설명은 글자를 16까지 줄이고, 그래도 길면 말줄임(전체는 툴팁)
+					local dt = de.TextGUIRendererComponent
+					local fs = 18
+					if tight and _TarotLogic:TextWidthGuess(r.desc or "", 18) > w then fs = 16 end
+					if isvalid(dt) and dt.FontSize ~= fs then dt.FontSize = fs end
 					de.UITransformComponent.anchoredPosition = Vector2(-220 + w / 2, 0)
 				end
 				local nc = Color(0.40, 0.42, 0.46, 1)
@@ -1574,13 +1595,27 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method table PassiveBreakTip(string job)
+		-- 전용 패시브 돌파 목록 툴팁: { name, desc }. 해금 = 캐릭터 레벨(1 = 처음, 7 = 2차 전직, 13 = 3차 전직). 없으면 nil.
+		local list = self._T.breaks["PS_" .. job]
+		if list == nil or #list == 0 then return nil end
+		local lines = {}
+		for _, b in ipairs(list) do
+			local head = "<b>" .. b.name .. "</b>"
+			if b.ul > 1 then head = head .. " (캐릭터 Lv." .. tostring(b.ul) .. ")" end
+			table.insert(lines, head .. " — " .. b.desc)
+		end
+		return { name = "전용 패시브 돌파", desc = table.concat(lines, "\n") }
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ShowBRowTip(integer k)
 		-- 돌파 줄 툴팁: 강화된 돌파는 추가 피해, 열린 돌파는 강화 레벨 안내.
 		local r = (self._T.bRows or {})[k]
 		local row = self:E("Detail/BList/BRow" .. tostring(k))
 		if r == nil or r.tip == nil or not isvalid(row) then return end
 		local line = r.tip.desc
-		if r.state == "lock" and r.need ~= "" then line = line .. "\n스킬 " .. r.need .. "에 열림" end
+		if r.state == "lock" and r.need ~= "" and not r.full then line = line .. "\n스킬 " .. r.need .. "에 열림" end
 		_TooltipLogic:ShowText(row, r.tip.name, line)
 	end
 
@@ -2649,7 +2684,7 @@ script CharacterUILogic extends Logic
 		elseif code == "err_books" then
 			msg = "성장의 비약이 부족합니다"
 		elseif code == "err_meso" then
-			msg = "금색 메소가 부족합니다"
+			msg = "메소가 부족합니다"
 		elseif code == "err_level" then
 			if action == "promote" then
 				local c = self:CharOf(roster:ParseCharData(roster.CharData), job)

@@ -1,0 +1,278 @@
+@Logic
+script GaugeLogic extends Logic
+
+	-- 공용 게이지 표시 (2026-12-28 사용자 확정 "모든 게이지 적용해"): 게이지 값은 반드시 이 함수로 넣는다.
+	-- FillAmount·폭(RectSize.x)을 직접 대입하면 값이 바뀔 때 뚝뚝 끊겨 보인다. 여기서는 목표값만 받아 두고 OnUpdate 에서 부드럽게 다가간다.
+	--   Fill(e, 비율)                        채움형(Filled) 그림의 FillAmount
+	--   Width(e, 전체 폭, 비율, 최소 폭)       폭을 줄이는 게이지 (높이는 그대로)
+	--   WidthHide(e, 전체 폭, 비율, 숨김 폭)   폭이 숨김 폭보다 좁으면 엔티티를 끈다 (좌우 조각 그림이 겹쳐 튀는 게이지)
+	--   FillFlow / WidthFlow                 남은 시간·쿨타임처럼 계속 흐르는 값 (서버 값이 계단식으로 와도 화면에서 매 프레임 흐른다)
+	--   Height(e, 높이)                      폭 게이지의 높이를 고정한다(안 부르면 지금 높이 그대로)
+	--   Owner(e, 키)                         같은 엔티티가 다른 대상을 가리키게 되면(풀 재사용·다른 캐릭터 선택) 다음 값은 즉시 맞춤
+	--   Snap(e)                              다음 값은 즉시 맞춤
+	-- 즉시 맞춤: 처음 넣는 값 · 부모가 꺼져(안 보여) 있던 동안과 다시 켜진 직후 · Owner 키가 바뀜 · Snap 호출.
+	-- 클라이언트 전용. 서버에서 부르지 않는다.
+
+	@Description("일반 게이지가 목표로 다가가는 빠르기(지수 감쇠, 1/초). 16 = 약 0.2초에 도달")
+	property number Rate = 16
+	@Description("최소 속도(전체 대비 비율/초). 끝에서 한없이 느려지지 않게 한다")
+	property number MinSpeed = 0.6
+	@Description("흐르는 게이지(남은 시간·쿨타임)가 예상 값으로 다가가는 빠르기(1/초)")
+	property number FlowRate = 10
+	@Description("흐르는 게이지: 한 번에 이 비율보다 크게 바뀌면 흐름이 아니라 점프로 본다")
+	property number FlowJump = 0.15
+	@Description("흐르는 게이지: 값이 이 시간(초) 넘게 안 바뀌면 멈춘 것으로 본다")
+	property number FlowStop = 0.6
+	@Description("부모가 꺼졌는지·엔티티가 없어졌는지 살피는 주기(초)")
+	property number StaleCheck = 0.25
+	@Description("움직임 확인 로그([VRF] gauge move)를 남길 횟수")
+	property integer LogMoves = 4
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 표를 비우고 시작한다 (Maker 에서 다시 실행해도 예전 엔티티가 남지 않게).
+		self._T.recs = {}
+		self._T.act = {}
+		self._T.now = 0
+		self._T.sweep = 0
+		self._T.logged = 0
+		log("[VRF] gauge logic ready rate=" .. tostring(self.Rate) .. " min=" .. tostring(self.MinSpeed) .. " flow=" .. tostring(self.FlowRate))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Fill(Entity e, number ratio)
+		-- 채움형 게이지(FillAmount)를 목표 비율로 부드럽게.
+		self:Put(e, "f", ratio, 0, 0, 0, false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillFlow(Entity e, number ratio)
+		-- 채움형 게이지 중 남은 시간·쿨타임처럼 계속 흐르는 값.
+		self:Put(e, "f", ratio, 0, 0, 0, true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Width(Entity e, number fullW, number ratio, number minW)
+		-- 폭 게이지를 목표 폭(fullW × 비율, 최소 minW)으로 부드럽게. 높이는 그대로 둔다.
+		self:Put(e, "w", ratio, fullW, minW, 0, false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void WidthFlow(Entity e, number fullW, number ratio, number minW)
+		-- 폭 게이지 중 남은 시간처럼 계속 흐르는 값.
+		self:Put(e, "w", ratio, fullW, minW, 0, true)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void WidthHide(Entity e, number fullW, number ratio, number hideBelow)
+		-- 폭 게이지. 폭이 hideBelow 보다 좁아지면 엔티티를 끄고, 넓어지면 다시 켠다(켜고 끄기를 여기서 맡는다).
+		self:Put(e, "w", ratio, fullW, 0, hideBelow, false)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Owner(Entity e, string key)
+		-- 이 게이지가 지금 가리키는 대상. 키가 바뀌면 다음 값은 즉시 맞춘다(다른 대상의 값에서 미끄러지지 않게).
+		if not isvalid(e) then return end
+		local T = self._T
+		if T.recs == nil then return end
+		local id = e.Id
+		local rec = T.recs[id]
+		if rec == nil then
+			rec = { e = e, id = id, key = key, force = true, hidden = false, active = false }
+			T.recs[id] = rec
+			return
+		end
+		if rec.key ~= key then
+			rec.key = key
+			rec.force = true
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Height(Entity e, number h)
+		-- 폭 게이지의 높이를 고정한다. Width 계열을 부르기 전에 부른다(안 부르면 지금 높이를 그대로 둔다).
+		if not isvalid(e) then return end
+		local T = self._T
+		if T.recs == nil then return end
+		local id = e.Id
+		local rec = T.recs[id]
+		if rec == nil then
+			rec = { e = e, id = id, force = true, hidden = false, active = false }
+			T.recs[id] = rec
+		end
+		rec.h = h
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Snap(Entity e)
+		-- 다음에 넣는 값은 즉시 맞춘다. 움직이는 중이면 지금 목표에 바로 맞춘다.
+		if not isvalid(e) then return end
+		local T = self._T
+		if T.recs == nil then return end
+		local rec = T.recs[e.Id]
+		if rec == nil then return end
+		rec.force = true
+		if rec.cur ~= nil and rec.cur ~= rec.target then
+			rec.cur = rec.target
+			rec.vel = 0
+			self:Apply(rec)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Put(Entity e, string mode, number ratio, number fullW, number minW, number hideBelow, boolean flow)
+		-- 공용 처리: 목표값을 기록하고, 즉시 맞출 경우가 아니면 OnUpdate 가 움직이게 등록한다.
+		if not isvalid(e) then return end
+		local T = self._T
+		if T.recs == nil then
+			T.recs = {}
+			T.act = {}
+			T.now = 0
+			T.sweep = 0
+			T.logged = 0
+		end
+		local r = ratio
+		if r ~= r or r < 0 then r = 0 elseif r > 1 then r = 1 end
+		local id = e.Id
+		local rec = T.recs[id]
+		if rec == nil then
+			rec = { e = e, id = id, force = true, hidden = false, active = false }
+			T.recs[id] = rec
+		end
+		rec.mode = mode
+		rec.full = fullW
+		rec.minW = minW
+		rec.hide = hideBelow
+		rec.flow = flow
+		local snap = rec.force or rec.cur == nil
+		if not snap and rec.hidden then
+			-- 부모가 꺼져 있던 게이지: 지금도 꺼져 있거나 방금 켜졌다 → 즉시 맞춘다. 켜진 것을 확인하면 그 뒤로는 부드럽게.
+			snap = true
+			if self:ParentShown(e) then rec.hidden = false end
+		end
+		if snap then
+			rec.force = false
+			rec.cur = r
+			rec.target = r
+			rec.vel = 0
+			rec.gap = 0
+			rec.chgT = T.now
+			self:Apply(rec)
+			return
+		end
+		if r == rec.target then return end
+		if flow then
+			local dt = T.now - rec.chgT
+			local d = r - rec.target
+			if dt > 0.001 and dt < self.FlowStop and math.abs(d) < self.FlowJump then
+				local v = d / dt
+				if rec.vel ~= 0 and (rec.vel > 0) == (v > 0) then v = (rec.vel + v) * 0.5 end
+				rec.vel = v
+				rec.gap = dt
+			else
+				rec.vel = 0
+				rec.gap = 0
+			end
+			rec.chgT = T.now
+		end
+		if T.logged < self.LogMoves then
+			T.logged = T.logged + 1
+			log("[VRF] gauge move " .. e.Name .. " " .. string.format("%.3f", rec.cur) .. "->" .. string.format("%.3f", r) .. " mode=" .. mode .. (flow and " flow" or ""))
+		end
+		rec.target = r
+		if not rec.active then
+			rec.active = true
+			table.insert(T.act, rec)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean ParentShown(Entity e)
+		-- 게이지의 부모(창·줄)가 켜져서 보이는지. 게이지 자신의 켜짐은 보지 않는다(값 0 이면 스스로 꺼지는 게이지가 많다).
+		local p = e.Parent
+		if not isvalid(p) then return true end
+		return p.EnabledInHierarchy and p.VisibleInHierarchy
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Apply(table rec)
+		-- 지금 값(rec.cur)을 화면에 쓴다.
+		local e = rec.e
+		if rec.mode == "f" then
+			local spr = e.SpriteGUIRendererComponent
+			if spr ~= nil then spr.FillAmount = rec.cur end
+			return
+		end
+		local rt = e.UITransformComponent
+		if rt == nil then return end
+		local w = rec.full * rec.cur
+		if rec.hide > 0 then
+			local on = w >= rec.hide
+			if e.Enable ~= on then e:SetEnable(on) end
+			if not on then return end
+		elseif w < rec.minW then
+			w = rec.minW
+		end
+		rt.RectSize = Vector2(w, rec.h or rt.RectSize.y)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 움직이는 게이지를 목표로 다가가게 하고, 도달하면 목록에서 뺀다. 주기적으로 없어진 엔티티를 지우고 꺼진 부모를 표시한다.
+		local T = self._T
+		if T.recs == nil then return end
+		T.now = T.now + delta
+		local act = T.act
+		for i = #act, 1, -1 do
+			local rec = act[i]
+			if not isvalid(rec.e) then
+				T.recs[rec.id] = nil
+				table.remove(act, i)
+			else
+				local goal = rec.target
+				local k = self.Rate
+				if rec.flow then
+					k = self.FlowRate
+					if rec.vel ~= 0 then
+						local since = T.now - rec.chgT
+						if since > self.FlowStop then
+							rec.vel = 0
+						else
+							-- 다음 서버 값이 올 때까지 같은 빠르기로 흐른다고 보고 미리 간다 (한 주기의 1.5배까지만)
+							goal = goal + rec.vel * math.min(since, rec.gap * 1.5)
+							if goal < 0 then goal = 0 elseif goal > 1 then goal = 1 end
+						end
+					end
+				end
+				local diff = goal - rec.cur
+				local step = diff * math.min(1, k * delta)
+				local least = self.MinSpeed * delta
+				if math.abs(step) < least then
+					if math.abs(diff) <= least then step = diff elseif diff > 0 then step = least else step = -least end
+				end
+				rec.cur = rec.cur + step
+				local done = false
+				if math.abs(rec.target - rec.cur) < 0.0005 and (not rec.flow or rec.vel == 0) then
+					rec.cur = rec.target
+					done = true
+				end
+				self:Apply(rec)
+				if done then
+					rec.active = false
+					table.remove(act, i)
+				end
+			end
+		end
+		T.sweep = T.sweep + delta
+		if T.sweep < self.StaleCheck then return end
+		T.sweep = 0
+		for id, rec in pairs(T.recs) do
+			if not isvalid(rec.e) then
+				T.recs[id] = nil
+			else
+				rec.hidden = not self:ParentShown(rec.e)
+			end
+		end
+	end
+
+end

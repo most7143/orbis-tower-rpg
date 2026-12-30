@@ -10,7 +10,7 @@
 | 문서 | 내용 |
 |---|---|
 | ★ [Agents/Team-Handbook.md](Agents/Team-Handbook.md) | 기획자·개발자·테스트 에이전트 공용 인계서(규칙·흐름·MSW 함정) |
-| [Agents/Planner.md](Agents/Planner.md) · [Developer.md](Agents/Developer.md) · [Tester.md](Agents/Tester.md) | 역할별 할 일·산출물. 설계 문서는 `Plans/` |
+| [Agents/Planner.md](Agents/Planner.md) · [Developer.md](Agents/Developer.md) · [Tester.md](Agents/Tester.md) · [Economist.md](Agents/Economist.md)(재화 밸런스 점검) | 역할별 할 일·산출물. 설계 문서는 `Plans/` |
 
 ### 설계·구현 기록 (`Plans/`) — **이력 문서**
 `Plans/<날짜>-<주제>.md`는 기획 → 구현 기록 → 테스트 결과를 남긴 **이력**이다. 본문 수치는 계획 당시 값이라 최종 구현과 다를 수 있다. **현재 규칙은 ★ 기준 문서**(판 안 경제 = [Run-Shop-Redesign.md](Run-Shop-Redesign.md) 2-1절)를 본다. 디버그 방법·주의점을 찾을 때 쓴다.
@@ -18,8 +18,8 @@
 | 문서 | 내용 | 상태 |
 |---|---|---|
 | [Plans/20261210-Save-Spend-Jackpot.md](Plans/20261210-Save-Spend-Jackpot.md) | 1단계: 이자 보이기 + 황금 진열(행운 리롤)·행운 막대·금테 연출 | 구현·테스트 완료 |
-| [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 (저금통은 2026-12-27 삭제) |
-| [Plans/20261210-Save-Spend-Jackpot-P3.md](Plans/20261210-Save-Spend-Jackpot-P3.md) | 3단계: 각인 재물 길 → 판 안 경제, 도박꾼 안전/대박, 레벨업 기다림 할인, 황금 소모품 등급 보장, 툴팁 갱신, 도박꾼 창 여백 | 구현·테스트 완료 |
+| [Plans/20261210-Save-Spend-Jackpot-P2.md](Plans/20261210-Save-Spend-Jackpot-P2.md) | 2단계: 돼지 저금통·탐욕 카드·황금 결과 3갈래(삼연·메소 비)·각인 '대박' | 구현·테스트 완료 (저금통은 2026-12-27, 탐욕 카드는 2026-12-28 삭제) |
+| [Plans/20261210-Save-Spend-Jackpot-P3.md](Plans/20261210-Save-Spend-Jackpot-P3.md) | 3단계: 각인 재물 길 → 판 안 경제, 도박꾼 안전/대박(2026-12-28 슬롯머신으로 개편 — 같은 문서 8절), 레벨업 기다림 할인, 황금 소모품 등급 보장, 툴팁 갱신, 도박꾼 창 여백 | 구현·테스트 완료 |
 | [Plans/20261210-Dead-Effects-Cleanup.md](Plans/20261210-Dead-Effects-Cleanup.md) | 상점 판에서 0이던 영구 효과 정리(메소 획득 %·무료 리롤·높은 등급·돌파 상점·돌발 미션, 각인·계정·은총·유물·펫 표) + 2차(슬롯 단계 보상 17줄·카드 글자 두 줄·리롤 비활성 색) | 구현·테스트 완료. 마법의 서·거래 정리는 결정 필요 |
 | [Plans/20261210-Simplicity-Review.md](Plans/20261210-Simplicity-Review.md) | "안은 깊게, 겉은 단순하게" 점검 + 다듬기: 머리 위 알림·배너, 무료 리롤 초록 0, 오토 황금 연출 대기, 자연 레벨업 할인 초기화, 붉은 길 포탈 수정본, `patch_gold.cjs` 멱등 | 구현·확인 완료 |
 | [Plans/20261210-Integrated-Test.md](Plans/20261210-Integrated-Test.md) | 위 4개를 디버그 값 없이 실제 판 22스테이지로 통합 테스트(이상 A~F) | 테스트 결과(A·B·E는 Simplicity-Review에서 해결) |
@@ -39,13 +39,14 @@
 ## 2. 판(런)·전투·층
 | 문서 | 내용 |
 |---|---|
-| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·탐욕·도박꾼·무료 리롤·레벨업 기다림·돌파 상점·오토·알림 배너), 장비 드롭 |
+| ★ [Run-Shop-Redesign.md](Run-Shop-Redesign.md) | 판 구조(층당 스테이지 30, 스테이지당 몬스터 10, 정예 5배수·30 보스), **판 종류**(보통·보스전·심연), 하단 상점(롤토체스), **2-1절 판 안 경제**(이자·황금 진열·특수 카드·슬롯머신·판 안 미션·무료 리롤·레벨업 기다림·돌파·오토·알림 배너), 장비 드롭 |
 | ★ [Floor/Region-Floor-Redesign.md](Floor/Region-Floor-Redesign.md) | 층 = 지역, 층별 맵 선택 |
-| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 돌발 미션·보물 방·미스터리(도박꾼 두 갈래)·연출 (갈림길 포탈은 2026-12-26 폐지 → `Stage-Route-Portal-Design.md`, 4절 스킬 뽑기는 폐지) |
-| [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 층 안 스테이지 진행(갈림길 포탈 폐지): 정예 뒤 일정(5·15·25 축복, 10·20·25 돌파 상점), 돌파석·하단 띠 돌파 상점, 돌발 사건(물음표·여신의 제안·붉은 길) 확률, 디버그·로그 |
+| [Run-Variety-Plan.md](Run-Variety-Plan.md) | 보물 방·연출, 꺼 둔 돌발 미션·미스터리 기록 (2026-12-28 판 안 미션·특수 카드로 대체 → `Run-Shop-Redesign.md` 2-1절. 갈림길 포탈은 2026-12-26 폐지 → `Stage-Route-Portal-Design.md`, 4절 스킬 뽑기는 폐지) |
+| [Stage-Route-Portal-Design.md](Stage-Route-Portal-Design.md) | 층 안 스테이지 진행(갈림길 포탈 폐지): 정예 뒤 일정(정예 5곳 모두 축복 3택 — 정예 뒤 돌파 상점과 돌파석은 2026-12-28 꺼 둠, 2절은 그 기록과 되살리는 방법), 꺼 둔 돌발 사건(물음표·여신의 제안·붉은 길) 기록, 디버그·로그 |
 | ★ [Combat-NoCell-Plan.md](Combat-NoCell-Plan.md) | 몬스터 칸 없는 전투 배치·대상·피해 구역 |
 | ★ [Combat/Difficulty-Floor1.md](Combat/Difficulty-Floor1.md) | 1층 난이도: 몬스터 체력 ×4·공격력, 스테이지당 몬스터 10마리, 빈 계정이 쓰러지는 지점·한 판 시간 |
 | [Combat/Stat-Redesign-Spec.md](Combat/Stat-Redesign-Spec.md) | 물리/마법·속성·명중/회피 능력치 |
+| [Combat/Monster-Attack-Feedback.md](Combat/Monster-Attack-Feedback.md) | 몬스터 공격 연출: 근접 몬스터 짧은 돌진 + 캐릭터 피격 반응(히트 이펙트·붉은 깜빡임·밀림), 화면 전용, RunConfig `MobLunge*`·`Hurt*` (2026-12-28, Maker 실측 전) |
 | [Boss/Boss-Stage-Spec.md](Boss/Boss-Stage-Spec.md) | 보스 탭 보스전(보스 도전권)·필드보스 규칙 |
 | [Boss/Field-Boss-Map.md](Boss/Field-Boss-Map.md) · `Boss/field_boss_map.csv` | 원본 필드보스 표(참고) |
 | [Monster/Frame-Data.md](Monster/Frame-Data.md) | 몬스터 프레임 피격 범위·머리 위치(참고) |
@@ -62,8 +63,8 @@
 ## 4. 캐릭터·스킬
 | 문서 | 내용 |
 |---|---|
-| ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +5%p), 스킬 레벨 위력 표 `LvDmgList`(Lv3·5·7에 몰림), 돌파 해금 Lv 1·3·5·7, 캐릭터 공격력·전직 점프 |
-| ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 5개, 돌파 빌드 태그·빌드 가중치·카드 빌드 색 (2026-12-09) |
+| ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +5%p), 스킬 레벨 위력 표 `LvDmgList`(Lv3·5·7에 몰림), 고유 돌파 8개 해금 Lv 1·1·2·3·4·5·6·7, 공통·전용 패시브 돌파, 캐릭터 공격력·전직 점프 |
+| ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 5개, 직업별 현재 돌파 목록·카드 빌드 색 (2026-12-30) |
 | [Skills/V2/Jobs-Hero-Bishop-NightLord.md](Skills/V2/Jobs-Hero-Bishop-NightLord.md) · [Jobs-Bowmaster-Viper.md](Skills/V2/Jobs-Bowmaster-Viper.md) | 직업별 스킬 효과·원본 근거(참고) |
 | [Skills/V2/Skill-FX-Tech.md](Skills/V2/Skill-FX-Tech.md) | 스킬 이펙트 기술(참고) |
 | [Skills/V2/Orig/Field-Meaning.md](Skills/V2/Orig/Field-Meaning.md) · [Resources.md](Skills/V2/Orig/Resources.md) · [Apply-Plan.md](Skills/V2/Orig/Apply-Plan.md) | 원본 스킬 데이터 뜻·그림·적용 규칙(참고). 도구는 `Skills/V2/Orig/tools/` |
@@ -78,10 +79,10 @@
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
 | [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 현재 기준: 탭 3 × 길 2(공격 상태이상·전투, 방어 생존·회복, 특수 재물·운명) × 4단 × 2칸 = 48칸, 길 안 왼쪽·오른쪽 = 상반되는 두 갈래, 4단 핵심은 같은 갈래 아래 2칸 이상, 계정 2레벨마다 1점, 저장 `OrbisTalentV4`, 규칙 칸(`TalentTable`) |
 | [Plans/20261225-Combat-Tempo.md](Plans/20261225-Combat-Tempo.md) | 전투 템포 개편: 기본 공격 1초, 몬스터 모두 맨 앞 칸(사거리는 대상 선택만), 캐릭터 체력 −30%, 1·2층 몬스터 체력 ×0.5·×0.75, 휴식 3초·걷는 속도 3.5, 직업별 기본 공격 동작(나이트로드 표창 던지기) — 구현 완료, Maker 확인 전 |
-| [Plans/20261225-Book-Shop.md](Plans/20261225-Book-Shop.md) | 돌파 상점 = 하단 띠 "LIMIT BREAK": 10·20·25 정예를 깬 그 자리에서 띠가 금색 상점으로 바뀐다(포탈 선택 폐지). 캐릭터 카드 3장 중 하나를 고르면 그 캐릭터로 고정(2026-12-28, 옛 초상 버튼 전환 폐지), 돌파석으로 구매(값 4 → 6 → 8 …), 돌파석 1개로 다시 뽑기, [출발], 거래·물음표·붉은 길은 일반 스테이지 뒤 돌발 사건 | 구현 완료 · Maker 확인 전 |
+| [Plans/20261225-Book-Shop.md](Plans/20261225-Book-Shop.md) | **(2026-12-28 꺼 둠 — 이력)** 돌파 상점 = 하단 띠 "LIMIT BREAK": 10·20·25 정예를 깬 그 자리에서 띠가 금색 상점으로 바뀐다(포탈 선택 폐지). 캐릭터 카드 3장 중 하나를 고르면 그 캐릭터로 고정(2026-12-28, 옛 초상 버튼 전환 폐지), 돌파석으로 구매(값 4 → 6 → 8 …), 돌파석 1개로 다시 뽑기, [출발], 거래·물음표·붉은 길은 일반 스테이지 뒤 돌발 사건 | 구현 완료 · Maker 확인 전 |
 | [Plans/20261227-Star-Checkpoints.md](Plans/20261227-Star-Checkpoints.md) | **별 = 구간 도달**: ★1·★2·★3 = 10·20·30 스테이지 클리어(깬 순간 기록), 구간 계단 난이도, 별 첫 달성 보상(다이아만, 층 첫 클리어 보상 폐지), 누적 별 상자(다이아 600 + 상자별 추가 보상 1종, 안 열린 콘텐츠면 열쇠), 옛 기록 변환, 다음 층은 ★3 — 구현 기록·디버그 방법 |
 | [Plans/20261228-Result-Party-Stats.md](Plans/20261228-Result-Party-Stats.md) | **결과 화면 3차(현재)**: 창 1080×1000·별 48·캐릭터 줄 3개(게이지 3줄 + 올린 스킬·찍은 능력치)·판 안 장비 줄·가운데 정렬 보상 판·같은 폭 버튼, 누적 별 줄 없음. 서버 집계 `ResultPartyStats`·`ResultExtras`. §6 확정안·§7 구현 기록(§2·§5는 2차 이력) |
-| [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md) | 판 안 축복 20종(공격 8·방어 6·특수 6)과 받는 시점(5·15·25 정예 클리어 직후): 효과 키·발동 위치·디버그 방법 — 구현 완료, Maker 확인 전 |
+| [Plans/20261225-Bless-20.md](Plans/20261225-Bless-20.md) | 판 안 축복 20종(공격 8·방어 6·특수 6)과 받는 시점(정예 5·10·15·20·25 클리어 직후, 2026-12-28~): 효과 키·발동 위치·디버그 방법 — 구현 완료, Maker 확인 전 |
 | [Plans/20261215-Talent-Build.md](Plans/20261215-Talent-Build.md) | 특성 빌드 개편 1차(축복 다시 뽑기·덤·축복의 손·아슬아슬·복리·금빛 축복 등 14칸) — 구현·확인 완료 |
 | [Plans/20261216-Status-Talent-V3.md](Plans/20261216-Status-Talent-V3.md) | 상태이상 시스템(화상·독·출혈 / 둔화·약화·취약·기절, 레벨제) + 특성 3차(계정 2레벨마다 1점, 12길×4단×2칸, 맞수 길 — **B절은 V4로 대체됨**) — 구현·Maker 통합 테스트 완료(결과 [Plans/20261216-Integrated-Test.md](Plans/20261216-Integrated-Test.md)) |
 | [Plans/20261216-Talent-V4-Branch.md](Plans/20261216-Talent-V4-Branch.md) | 특성 4차 설계: 탭마다 3길(9길) × 4단 × 2칸 = 72칸, 길 안 상반되는 두 갈래(왼쪽 A·오른쪽 B, 예 상태이상 = 지속 피해 / 디버프), 4단 핵심은 같은 갈래 아래 2칸 이상, 맞수 규칙 없음, 저장 `OrbisTalentV3` — 구현·Maker 확인 완료. 끝 변경 기록에 2026-12-17 6길로 줄이기(현재 기준) |

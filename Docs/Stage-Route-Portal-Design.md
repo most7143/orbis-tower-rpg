@@ -1,6 +1,6 @@
-> 최신 기준: 2026-12-26 · 상태: 현재 구현 기준. **갈림길 포탈(스테이지를 골라 가는 단계)은 2026-12-26 사용자 확정(A안)으로 폐지했다.** 이 문서는 그 뒤의 스테이지 진행·클리어 뒤 보상(축복·돌파 상점·돌발 사건)을 적는다. 하단 상점 띠 자체는 `Run-Shop-Redesign.md`, 돌파 상점 구현 기록·확인 방법은 `Plans/20261225-Book-Shop.md`.
+> 최신 기준: 2026-12-28 · 상태: 현재 구현 기준. **갈림길 포탈은 2026-12-26 폐지, 정예 뒤 돌파 상점과 돌파석(판 안 재화)은 2026-12-28 사용자 확정으로 꺼 두었다**(코드·화면은 남김, 설정 `BookEnabled`·`StoneEnabled` 0). 지금 정예 뒤에는 **축복 3택만** 나온다. 이 문서는 스테이지 진행·클리어 뒤 보상(축복·돌발 사건)을 적고, 2절은 꺼 둔 돌파 상점의 기록이다. 하단 상점 띠 자체는 `Run-Shop-Redesign.md`.
 
-# 층 안 스테이지 진행 · 클리어 뒤 보상 (돌파 상점 · 돌발 사건)
+# 층 안 스테이지 진행 · 클리어 뒤 보상 (축복 · 돌발 사건)
 
 ## 1. 한 판의 진행
 
@@ -12,35 +12,39 @@
 | 5의 배수(5·10·15·20·25) | 정예 | 아래 일정표 |
 | 9·16 중 하나(층마다 무작위, `TreasureStages`) | 보물 방(상자 3개 중 1개) | 바로 다음 스테이지 |
 | 30 | 보스 | 층 클리어(결과 화면) |
-| 나머지 | 일반 | 낮은 확률로 돌발 사건 → 상점 정비 → 다음 스테이지 |
+| 나머지 | 일반 | (예약한 돌파 선택·슬롯머신) → 상점 정비 → 다음 스테이지 |
 
 ### 정예 뒤 일정 (포탈 선택 대신 정해진 보상이 자동으로 이어진다)
 
 | 정예 | 보상 |
 |---|---|
-| 5 | 축복 3택 |
-| 10 | 돌파 상점 |
-| 15 | 축복 3택 |
-| 20 | 돌파 상점 (특성 '축복 한 번 더'가 당첨되면 축복 먼저) |
-| 25 | 축복 3택 → 돌파 상점 |
+| 5 · 10 · 15 · 25 | 축복 3택 |
+| 20 | 축복 3택 (특성 '한 번 더 축복'이 당첨되면 고른 직후 3택을 한 번 더) |
 
-- 축복 스테이지 = RunConfig `BlessAfterStages`(`5|15|25`) · `BlessExtraStageNo`(20), 돌파 상점 스테이지 = `BookAfterStages`(`10|20|25`). 보스전·심연 판에는 둘 다 없다.
+- "정예를 잡으면 축복" 한 줄 규칙(2026-12-28 사용자 확정). 한 판 축복 5개(특성 당첨 시 6개). 이미 고른 축복은 다시 나오지 않는다(20종 중 5~6개라 후보는 모자라지 않는다).
+- 축복 스테이지 = RunConfig `BlessAfterStages`(`5|10|15|20|25`) · `BlessExtraStageNo`(20). 보스전·심연 판에는 없다.
+- **돌파 상점은 열리지 않는다**: RunConfig `BookEnabled` 0 (`BookAfterHere` 가 늘 false). `BookAfterStages`(`10|20|25`) 값은 되살릴 때를 위해 남겨 두었다.
+- 돌파는 **상점에서 같은 스킬 카드 3장을 모았을 때의 돌파 선택**(무료, `Run-Shop-Redesign.md` "돌파 상점 (같은 스킬 3장마다)")과 돌발 사건(저주받은 제단·여신의 제안)의 돌파 선택으로만 얻는다.
 
 ### 상태 순서 (서버 `TowerRunManager.RunState`)
 
 ```
-FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·상점 메소와 이자, PlanAfterStage 가 일정 판정)
+FIGHT → (스테이지 끝 정산: 회복·스테이지 보상·상점 메소와 이자, PlanAfterStage 가 일정 판정)
       → [BLESS 축복 3택] → [CHOICE/BREAK 쌓인 카드 선택]
-      → [BOOK 돌파 상점: 그 자리에서 하단 띠가 바뀜, [출발]을 누를 때까지 멈춤]
-      → [MYSTERY 물음표 창 / DEAL 여신의 제안: 돌발 사건]
+      → [미션 보상 축복 → 돌파 선택 → MYSTERY 슬롯머신 → 폭탄 뒤집기(특수 카드)]
       → SHOPREST 상점 정비(ShopRestSec 3초) → WALK 화면 오른쪽 밖으로 걸어 나감 → FADE → (LoadNextStage) ENTER → FIGHT
 ```
 
-- 대괄호는 해당할 때만. 순서는 `AfterRewards` 한 곳에서 정한다: 돌파 상점(`_T.bookPending`) → 돌발 사건(`_T.eventPending`) → 상점 정비 → `GoNextStage`.
-- 맵 이동·방 입장은 없다. 돌파 상점과 돌발 사건 모두 전투가 끝난 그 자리에서 열린다.
+- 대괄호는 해당할 때만. 순서는 `AfterRewards` 한 곳에서 정한다: (꺼 둔 돌파 상점 `_T.bookPending` — 지금은 늘 false) → (꺼 둔 돌발 사건 `_T.eventPending`) → 슬롯머신(`_T.slotPending`) → 폭탄 뒤집기(`_T.bombPending`) → 상점 정비 → `GoNextStage`. `BOOK` 상태는 지금 나오지 않는다.
+- 맵 이동·방 입장은 없다. 축복과 돌발 사건 모두 전투가 끝난 그 자리에서 열린다.
 - `ROUTE`·`NONCOMBAT` 상태, 포탈 오브젝트, 포탈로 걸어가 고르는 연출, 마법의 서 방(책 오브젝트 앞으로 걸어가기)은 없다.
 
-## 2. 돌파 상점 (마법의 서 · 하단 띠 "LIMIT BREAK")
+## 2. (꺼 둠 · 2026-12-28) 돌파 상점 (마법의 서 · 하단 띠 "LIMIT BREAK")
+
+> **지금은 쓰지 않는다.** 사용자 확정(2026-12-28): "정예 뒤 돌파 상점도 단순하게 — 돌파석은 인게임에서 제거, 정예 처치 = 축복". 코드·화면(`OpenBook`·`BookShop*`·`DoBookPick`·`Root/BookTag`·`Root/BookNav`·캐릭터 고르기 카드)은 지우지 않고 설정으로 껐다.
+> - 끈 값: RunConfig `BookEnabled` 0(정예 뒤에 열리지 않음) · `StoneEnabled` 0(돌파석을 주지 않음: 판 시작 `StartStone`, 처치 `DropSkillStone`, 스테이지 클리어 +1 — 보통 판·심연 판) · 화면의 돌파석 칸(`RunShopUI/Root/Left/Mp/Sep`·`SIcon`·`SText`·`SHit`)은 `.builder-work/shop_layout/build.cjs` 의 `STONE = false` 로 꺼 둠, 전투 HUD `Wallet/Stone` 도 `StoneEnabled` 0 이면 숨김.
+> - 되살리기: `BookEnabled` 1 · `StoneEnabled` 1(RunConfig 와 `TowerRunManager` 속성 기본값 둘 다) + `build.cjs` 의 `STONE = true` 로 다시 돌리기 + `BlessAfterStages` 를 원하는 값으로.
+> - 아래는 꺼 두기 직전 규칙의 기록이다(현행 아님).
 
 - **돌파석**(내부 키 `SkillStone`): 판 안 재화(판이 끝나면 사라짐). 전투 스테이지 클리어마다 1개(보스 포함), 처치 시 일반 3% · 정예 15% · 보스 100% 확률로 1개(`StoneDropNormal/Elite/Boss`). 쓰는 곳은 돌파 상점 하나뿐이다. 보유 수는 하단 상점 띠의 메소 판 안(`RunShopUI/Root/Left/Mp/SIcon`·`SText`, 메소·이자 오른쪽)에 아이콘 + 숫자로 늘 보인다(2026-12-27. 상점 띠가 없는 판에서만 전투 HUD `Wallet/Stone`).
 - **열리는 때**: 10·20·25 정예를 깬 직후(축복이 있으면 축복 뒤). 한 판 3번. 파티에 살 수 있는 돌파가 하나도 없으면 열지 않고 넘어간다.
@@ -66,6 +70,8 @@ FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·�
 
 ## 3. 돌발 사건 (물음표 · 여신의 제안 · 붉은 길)
 
+> **돌발 사건 꺼 둠(2026-12-28 사용자 확정)**: 특수 카드(`Run-Shop-Redesign.md` 2-1절)로 대체했다. `RunConfig StageEventEnabled` 0. 코드·화면·표는 남아 있어 1로 바꾸면 아래 규칙대로 되살아난다. 슬롯머신(과 새 창 폭탄 뒤집기)만 특수 카드로 열린다.
+
 - 방으로 들어가지 않는다. **일반 스테이지(정예·보스·보물 아님)를 클리어하면** `StageEventChance`(10)% 로 그 자리에서 창이 뜬다(`RollStageEvent` → `OpenStageEvent`).
 - 제한: 한 판 `StageEventMax`(2)번, 사건 사이 `StageEventGap`(3) 스테이지 이상, `StageEventMinStage`(3) 스테이지부터. 직전 사건은 다시 나오지 않는다.
 - 기대 횟수(굴릴 수 있는 일반 스테이지 21개 기준 모의 20만 판): 한 판 평균 **1.49번**, 한 번도 안 나올 확률 11%, 두 번 나올 확률 60%.
@@ -74,7 +80,7 @@ FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·�
 | Id | 이름 | 내용 | 창 | 오토 |
 |---|---|---|---|---|
 | chest | 보물 상자 | 메소 또는 여신의 깃털 | 물음표 창(받기/지나치기) | 받는다 |
-| gamble | 도박꾼 | 보유 절반(상한 `GambleBetCap`)을 걸고 안전(두 배)·대박(다섯 배) | 물음표 창(3버튼) | 지나친다 |
+| gamble | 도박꾼 | 슬롯머신: 보유 절반(상한 `GambleBetCap`)을 걸고 한 번 돌린다. 잭팟 ×5·대박 ×3·성공 ×2·본전·꽝(확률 `GambleSlotChances`, 규칙은 `Run-Shop-Redesign.md` 2-1절) | 슬롯 창(`MysteryUI/Slot`, [동전 넣기]·[닫기]) | 지나친다 |
 | altar | 저주받은 제단 | 최대 체력 −10% 대신 돌파 1번 고르기 | 물음표 창 | 지나친다 |
 | fountain | 회복의 샘 | 파티 체력 모두 회복 + 최대 체력 +5% | 물음표 창 | 받는다 |
 | merchant | 떠돌이 상인 | 메소를 내고 축복 3장 중 1장 | 물음표 창 | 받는다 |
@@ -85,7 +91,7 @@ FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·�
 | trial | 붉은 길 | 받으면 **다음 스테이지 하나**가 붉은 길: 몬스터 체력·공격 ×`TrialMul`(1.5), 클리어 메소 2배(특성 `TrialMesoUp` 로 증가), 장비 드롭 2배. 다음이 일반 스테이지일 때만 나온다 | 물음표 창 | 맨 앞 구성원 체력 70% 이상이면 받는다 |
 
 - 끝나면 `AfterEvent` → (제단이면 돌파 선택 →) 상점 정비 → 다음 스테이지.
-- 돌파 상점이 열리는 스테이지·축복 스테이지·보물 방·보스에서는 굴리지 않는다. 보스전·심연 판에도 없다.
+- 정예(축복 스테이지)·보물 방·보스에서는 굴리지 않는다. 보스전·심연 판에도 없다.
 
 ## 4. 스테이지 전환 연출
 
@@ -94,8 +100,8 @@ FIGHT → (스테이지 끝 정산: 회복·돌파석 +1·스테이지 보상·�
 
 ## 5. 디버그 · 확인 로그
 
-- `DebugOpenBook(돌파석 수)`: 돌파석을 맞추고(음수면 그대로) **지금 자리에서** 돌파 상점 띠를 연다. 상점 정비 중(`SHOPREST`)이면 바로 열리고, 그 밖(전투 중 등)에는 이번 스테이지를 클리어한 뒤 열리게 예약된다(보스 스테이지 제외).
-- `DebugStageEvent("id")`(옛 이름 `DebugOpenMystery` 도 같음): 돌발 사건을 띄운다. 상점 정비 중이면 바로, 아니면 이번 스테이지 클리어 뒤(정예 뒤에도 뜬다. 돌파 상점이 열리는 스테이지 제외).
+- `DebugOpenBook(돌파석 수)`(꺼 둔 돌파 상점 확인용 — `BookEnabled` 0 이어도 열린다): 돌파석을 맞추고(음수면 그대로) **지금 자리에서** 돌파 상점 띠를 연다. 상점 정비 중(`SHOPREST`)이면 바로 열리고, 그 밖(전투 중 등)에는 이번 스테이지를 클리어한 뒤 열리게 예약된다(보스 스테이지 제외).
+- `DebugStageEvent("id")`(옛 이름 `DebugOpenMystery` 도 같음): 돌발 사건을 띄운다. 상점 정비 중이면 바로, 아니면 이번 스테이지 클리어 뒤(정예 뒤에도 뜬다).
 - 서버 로그: `[VRF] after stage plan stage=… kind=… bless=… book=… event=…`, `[VRF] stage event roll stage=… roll=… chance=… hit=…`(건너뜀은 `skip count=…`), `[VRF] stage event open id=…`, `[VRF] book open stage=… who=… job=…`, `[VRF] book skip (no break left)`, `[VRF] book strip open who=…`, `[VRF] book shelf new|kept who=… ids=…`, `[VRF] book who=… job=… shown=…`, `[VRF] book buy ok who=… <스킬> <돌파> paid=… stone=… next=…`, `[VRF] book buy fail <돌파> reason=…`, `[VRF] book reroll ok who=… paid=…`, `[VRF] book depart who=… stone=… bought=…`, `[VRF] book strip close why=… back=…`, `[VRF] auto book buy …`·`auto book done bought=… -> depart`, `[VRF] auto mystery id=… take=…`, `[VRF] next stage walk-off next=… done=… trial=…`, `[VRF] stage load <종류> stage=… trial=…`.
 - 화면 로그: `[VRF] book strip ui open who=…`, `[VRF] book strip who ui sel=… <직업>:selected|normal|disabled:<남은 수>`, `[VRF] book strip who click n from=…`, `[VRF] book strip depart click …`, `[VRF] book strip ui transition done book=true|false`, `[VRF] book strip ui close`.
 

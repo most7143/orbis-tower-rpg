@@ -74,6 +74,22 @@ script TowerPlayer extends AttackComponent
 	-- 원본 4111002 special/<몸 동작> 클립 (MSW 원본 팩 skill/411.img/skill/4111002)
 	property string PartnerClips = "alert:07002b4e493048e9a5f857b02e3ba51c,dead:55b24d5e74074e638770aa5266190028,shoot1:f72d242125aa40f09bce04b9881b1423,shoot2:05969cc0bb60409ebb4c1b4ef059eb0a,shootF:1760108d7e904933a91168b568f91a9d,stabO1:8736f22509854a2a873a12da0bdea57a,stabO2:087ddd3b2038432d8477a9ce1d2a4977,stabOF:087d665af45a4c7994fe652eb0ad16a1,stabT1:df7c1492de864fea852ce8f4aa45de58,stabT2:2fdbfcd7056d45fb80009e1f79d3f404,stabTF:86a6af2b709245e7a6da1ec30ce67ff3,stand1:f4aba8c33f204125a231595006d84b4a,swingO1:edfb3dd0204f49e1a5dfac95520439b8,swingO2:07531c9679d44f7992d7c66871b5f551,swingO3:fc164d4b226e4a22bab992992cdfdd4c,swingOF:1e8698fd912644f28458031b25a62827,swingP1:115a328173d840c2ab3757c6816eae78,swingP2:e2d1a0a592ec485c8af9cf82e8bdf9ca,swingPF:8d3c203a44b4486aae2b19133ca794ab,swingT1:04fec532f4f74ffb9741ebafe2526201,swingT2:af61463a604f437bb9e5c782992622fb,swingT3:15a76a6ee450459a97fe44e3ad9283d0,swingTF:9212c14c063e4d4ca27dc1cb1dfc5edf,walk1:74c3a6b4f33e481ebdd241d1cd92370e"
 
+	-- 피격 반응(2026-12-28): 몬스터에게 맞으면 몸 위치에 공용 히트 이펙트 + 붉은 깜빡임 + 왼쪽으로 살짝 밀렸다 복귀 (+ 소리, RUID 가 있을 때만).
+	-- 전부 화면 연출이다(위치·대열·아바타 상태는 그대로). 리더·구성원 모두. RunConfig 의 HurtFxOn·HurtMinGap·HurtFlashSec·HurtFlashTint·HurtPushDist·HurtPushSec·HurtSoundRUID·HurtSoundVolume 가 있으면 그 값을 쓴다.
+	property boolean HurtOn = true
+	property number HurtMinGap = 0.15
+	property number HurtFlashSec = 0.1
+	property number HurtFlashTint = 0.45
+	property number HurtPushDist = 0
+	property number HurtPushSec = 0.12
+	property string HurtSoundRUID = ""
+	property number HurtSoundVolume = 0.6
+	property Vector2 HurtFxOffset = Vector2(0.05, 0.4)
+	property string RunConfigTableName = "RunConfig"
+	-- 판 안 장비 '역전'이 입힌 붉은 정도(1 = 원래 색). 깜빡임이 끝나면 이 색으로 돌아간다 (TowerRunManager.FloorGearTintTick 이 넣는다)
+	@Sync
+	property number TintC = 1
+
 	method string Uid()
 		-- 이 캐릭터의 클라이언트 통신 대상: 플레이어면 자기 UserId, 동료면 주인 플레이어 UserId.
 		local pc = self.Entity.PlayerComponent
@@ -1056,6 +1072,93 @@ script TowerPlayer extends AttackComponent
 		-- 파티원이 받은 피해 숫자 (보라색 받는 피해 스킨). 몬스터에게 준 피해 숫자와 색으로 구분한다.
 		if not isvalid(target) then return end
 		_DamageSkinService:Play(target, self.TakenSkinRUID, 0, { amount }, DamageSkinTweenType.Default, false, Vector2(0, 0.8), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+		-- 구성원(2·3번)의 피격 반응은 여기서 (리더는 HandleHitEvent → HurtFx)
+		---@type TowerPlayer
+		local tp = target:GetComponent("script.TowerPlayer")
+		if tp ~= nil then tp:HurtReact() end
+	end
+
+	@ExecSpace("Client")
+	method void HurtFx()
+		-- 서버 → 화면: 이 캐릭터가 몬스터에게 맞았다 (리더용).
+		self:HurtReact()
+	end
+
+	@ExecSpace("ClientOnly")
+	method any HurtCfg(string key, any def)
+		-- RunConfig(Key, Value)에서 피격 반응 설정을 읽는다 (캐릭터마다 한 번, 표에 없으면 속성 기본값). def 가 숫자면 숫자로, 글자면 글자로.
+		local c = self._T.hurtCfg
+		if c == nil then
+			c = {}
+			self._T.hurtCfg = c
+		end
+		if c[key] ~= nil then return c[key] end
+		local v = def
+		local ds = _DataService:GetTable(self.RunConfigTableName)
+		if ds ~= nil then
+			local row = ds:FindRow("Key", key)
+			if row ~= nil then
+				local raw = row:GetItem("Value")
+				if type(def) == "number" then
+					local n = tonumber(raw)
+					if n ~= nil then v = n end
+				elseif raw ~= nil then
+					v = raw
+				end
+			end
+		end
+		c[key] = v
+		return v
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HurtReact()
+		-- 화면: 피격 반응 1회. 여러 몬스터가 한꺼번에 때려도 캐릭터마다 HurtMinGap 초에 한 번까지. 아바타 상태(StateComponent)는 건드리지 않는다.
+		local on = 0
+		if self.HurtOn then on = 1 end
+		if self:HurtCfg("HurtFxOn", on) <= 0 then return end
+		local now = _UtilLogic.ElapsedSeconds
+		if now < (self._T.hurtAt or -100) + self:HurtCfg("HurtMinGap", self.HurtMinGap) then return end
+		if self._T.downPose == true or not self.Entity.Visible then return end
+		self._T.hurtAt = now
+		local ar = self.Entity.AvatarRendererComponent
+		-- 1) 몸 위치에 원본 공용 히트 이펙트 (기본 공격이 몬스터를 때릴 때 쓰는 그림 두 장을 번갈아. 몬스터가 오른쪽에서 때리므로 뒤집지 않는다)
+		local clips = string.match("," .. self.MeleeHitClips, ",Viper=([^,]+)")
+		local list = {}
+		for r in string.gmatch(clips or "", "[^|]+") do table.insert(list, r) end
+		self._T.hurtN = (self._T.hurtN or 0) + 1
+		if #list >= 2 then
+			local wp = self.Entity.TransformComponent.WorldPosition
+			local opts = { FlipX = false }
+			if isvalid(ar) then
+				opts.SortingLayer = ar.SortingLayer
+				opts.OrderInLayer = ar.OrderInLayer + 2
+			end
+			local jx = (_UtilLogic:RandomDouble() - 0.5) * 0.16
+			local jy = (_UtilLogic:RandomDouble() - 0.5) * 0.16
+			_EffectService:PlayEffect(list[self._T.hurtN % 2 + 1], self.Entity, Vector3(wp.x + self.HurtFxOffset.x + jx, wp.y + self.HurtFxOffset.y + jy, wp.z), 0, Vector3(1, 1, 1), false, opts)
+		end
+		-- 2) 붉은 깜빡임: 잠깐 붉게 했다가 원래 색(역전 장비가 입힌 색이 있으면 그 색)으로
+		local flash = self:HurtCfg("HurtFlashSec", self.HurtFlashSec)
+		if flash > 0 and isvalid(ar) then
+			local t = math.max(0, math.min(1, self:HurtCfg("HurtFlashTint", self.HurtFlashTint)))
+			ar:SetColor(1, t, t, 1)
+			self._T.hurtFlashSeq = (self._T.hurtFlashSeq or 0) + 1
+			local seq = self._T.hurtFlashSeq
+			_TimerService:SetTimerOnce(function()
+				if not isvalid(self.Entity) or self._T.hurtFlashSeq ~= seq then return end
+				local cur = self.Entity.AvatarRendererComponent
+				if isvalid(cur) then cur:SetColor(1, self.TintC, self.TintC, 1) end
+			end, flash)
+		end
+		-- 3) 살짝 밀렸다 복귀: 아바타 몸 그림만 왼쪽으로 (스킬 돌진 연출 중이면 건너뜀)
+		local push = self:HurtCfg("HurtPushDist", self.HurtPushDist)
+		local pushSec = self:HurtCfg("HurtPushSec", self.HurtPushSec)
+		if push > 0 and pushSec > 0 and self._T.dashTimer == nil then self:DashVisual(-push, pushSec * 0.25, pushSec * 0.75, true) end
+		-- 4) 피격음 (RUID 가 설정돼 있을 때만. 화면 쪽에서 재생)
+		local snd = self:HurtCfg("HurtSoundRUID", self.HurtSoundRUID)
+		if snd ~= nil and snd ~= "" then _SoundService:PlaySound(snd, self:HurtCfg("HurtSoundVolume", self.HurtSoundVolume)) end
+		if self._T.hurtN <= 3 then log("[VRF] hurt fx " .. self.Entity.Name .. " n=" .. tostring(self._T.hurtN) .. " flash=" .. string.format("%.2f", flash) .. " push=" .. string.format("%.2f", push) .. " sound=" .. tostring(snd ~= nil and snd ~= "")) end
 	end
 
 	@ExecSpace("Client")
@@ -1100,7 +1203,7 @@ script TowerPlayer extends AttackComponent
 			local ox, oy = string.match(off or "", "^([^,]*),?(.*)$")
 			local x = tonumber(ox) or 0
 			local y = tonumber(oy) or 0
-			_EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(x * self.Entity.TransformComponent.Scale.x, y, 0), 0, Vector3(s, s, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+			_EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), y, 0), 0, Vector3(s, s, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
 		end
 		-- C7: 지금 동작이 끝나는 시각 (자동 발동 동작이 이 동작을 끊지 않게)
 		-- 2026-12-13: 기본 공격은 basicRate(공격 속도) 배로 재생 → 동작 길이도 그만큼 짧아진다 (0 = 원래 속도)
@@ -1232,7 +1335,7 @@ script TowerPlayer extends AttackComponent
 		if face < 0 then dx = -dx end
 		if ev.kind == "dash" then
 			-- 스킬 V2 돌진(바이퍼): 아바타 몸만 앞으로 Offset x만큼 DurMs 동안 나갔다가 0.3초 안에 원위치 (편성 위치는 그대로)
-			self:DashVisual(dx, math.max(0.05, ev.dur / rate), 0.3)
+			self:DashVisual(dx, math.max(0.05, ev.dur / rate), 0.3, false)
 			return
 		end
 		if ev.kind == "shake" then
@@ -1286,9 +1389,16 @@ script TowerPlayer extends AttackComponent
 		end
 	end
 
+	@ExecSpace("Multicast")
+	method void DashPulse(number dist, number outSec, number backSec)
+		-- 돌파 확장 2차: 서버가 시키는 돌진 그림 (몸만 앞으로 나갔다 돌아온다, 판정·위치는 그대로).
+		self:DashVisual(dist, outSec, backSec, true)
+	end
+
 	@ExecSpace("ClientOnly")
-	method void DashVisual(number dist, number outSec, number backSec)
+	method void DashVisual(number dist, number outSec, number backSec, boolean quiet)
 		-- 아바타 몸 엔티티의 로컬 위치를 dist(월드 단위)까지 outSec 동안 밀었다가 backSec 동안 0으로 되돌린다 (보이는 것만, 판정·위치 영향 없음).
+		-- quiet = 로그 없이 (피격 밀림처럼 자주 부르는 경우).
 		local ar = self.Entity.AvatarRendererComponent
 		if not isvalid(ar) then return end
 		local body = ar:GetBodyEntity()
@@ -1316,7 +1426,7 @@ script TowerPlayer extends AttackComponent
 			end
 			body.TransformComponent.Position = Vector3(base.x + x, base.y, base.z)
 		end, 1 / 60)
-		log("[VRF] v2 dash visual dist=" .. string.format("%.2f", dist) .. " out=" .. string.format("%.2f", outSec))
+		if not quiet then log("[VRF] v2 dash visual dist=" .. string.format("%.2f", dist) .. " out=" .. string.format("%.2f", outSec)) end
 	end
 
 	method number HitTimeOf(string frames)
@@ -1527,6 +1637,8 @@ script TowerPlayer extends AttackComponent
 		local map = self.Entity.CurrentMap
 		local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
 		if mgr ~= nil then mgr:ApplyPlayerDamage(event.TotalDamage) end
+		-- 피격 반응 (화면 연출만)
+		self:HurtFx(self:Uid())
 		local pc = self.Entity.PlayerComponent
 		if isvalid(pc) then
 			-- 심연(공격 배율 3배 이상)에서는 한 방이 엔진 최대 체력 1000을 넘어 엔진이 먼저 사망 처리한다

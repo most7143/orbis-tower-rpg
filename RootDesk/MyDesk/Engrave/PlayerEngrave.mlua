@@ -2290,16 +2290,19 @@ script PlayerEngrave extends Component
 
 	@ExecSpace("ServerOnly")
 	method void LoadStars()
-		-- 별·구간 수령 기록을 불러온다. 저장 형식 {"v":버전,"s":{"층":별 값 1·3·7},"c":{"구간":비트}}.
+		-- 별·구간 수령 기록을 불러온다. 저장 형식 {"v":버전,"s":{"층":별 값 1·3·7},"c":{"구간":비트},"n":"새로 열린 특수 카드 Id|…"}.
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		local errorCode, raw = ds:GetAndWait(self.StarKey)
 		self._T.stars = {}
 		self._T.claims = {}
+		self._T.newCards = ""
 		local ver = self.StarVersion
 		if errorCode == 0 and raw ~= nil and raw ~= "" then
 			local t = _HttpService:JSONDecode(raw)
 			if t ~= nil then
 				ver = math.floor(tonumber(t["v"]) or 1)
+				-- 새로 열려 아직 판에 안 나온 특수 카드 "Id|Id" (없던 저장은 빈 목록)
+				self._T.newCards = tostring(t["n"] or "")
 				for k, v in pairs(t["s"] or {}) do self._T.stars[math.floor(tonumber(k) or 0)] = math.floor(v) end
 				for k, v in pairs(t["c"] or {}) do self._T.claims[math.floor(tonumber(k) or 0)] = math.floor(v) end
 			end
@@ -2378,7 +2381,7 @@ script PlayerEngrave extends Component
 		for k, v in pairs(self._T.claims or {}) do if v > 0 then c[tostring(k)] = v end end
 		if self:CountKeys(s) == 0 then s["0"] = 0 end
 		if self:CountKeys(c) == 0 then c["0"] = 0 end
-		return _HttpService:JSONEncode({ v = self.StarVersion, s = s, c = c })
+		return _HttpService:JSONEncode({ v = self.StarVersion, s = s, c = c, n = self._T.newCards or "" })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2436,6 +2439,34 @@ script PlayerEngrave extends Component
 		end
 		log("[VRF] stars floor=" .. tostring(floor) .. " prev=" .. tostring(prev) .. " now=" .. tostring(math.max(prev, s)))
 		return prev
+	end
+
+	@ExecSpace("ServerOnly")
+	method string SurpriseNewList()
+		-- 새로 열려 아직 판에 안 나온 특수 카드 "Id|Id" (다음 특수 카드 자리에 차례로 먼저 나온다).
+		return self._T.newCards or ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SurpriseNewAdd(string ids)
+		-- 새로 열린 특수 카드를 첫 등장 예약에 더하고 저장한다.
+		if not self.StarLoaded or ids == "" then return end
+		local cur = self._T.newCards or ""
+		self._T.newCards = cur == "" and ids or (cur .. "|" .. ids)
+		self:SaveStars()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SurpriseNewDrop(string id)
+		-- 첫 등장을 마친 카드를 예약에서 빼고 저장한다.
+		local keep = {}
+		local hit = false
+		for x in string.gmatch(self._T.newCards or "", "[^|]+") do
+			if x == id then hit = true else table.insert(keep, x) end
+		end
+		if not hit then return end
+		self._T.newCards = table.concat(keep, "|")
+		self:SaveStars()
 	end
 
 	@ExecSpace("ServerOnly")

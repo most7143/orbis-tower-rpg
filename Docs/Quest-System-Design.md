@@ -45,7 +45,7 @@
   - 진행: 설명만 한다(구매 강제 없음). 화면 아무 곳이나 누르면 다음 걸음, 마지막 걸음에서 누르면 전투 시작. 걸음이 뜬 뒤 0.5초(`ShopTapGuard`)는 누름을 받지 않는다. 그동안 화면 전체 입력 판 `Root/TapAll`(빌드 `.builder-work/shop_tutorial/build.cjs --write`, 멱등)이 아래 화면 입력을 막고 상점 단축키(F·D)도 받지 않는다.
   - 서버(`TowerRunManager`): 입장 걷기가 끝난 자리(`AfterPartyWalk`)에서 `ShopTutNeed`면 몬스터 등장을 미루고 `ShopTutOn`(Sync)을 켠다. `RunState`는 `ENTER` 그대로라 전투·쿨타임이 돌지 않는다. 클라이언트가 `RequestShopTutDone`을 보내면 `ShopTutEnd` → `SpawnMonster`. 응답이 없으면 `ShopTutTimeout`(RunConfig, 60초) 뒤 스스로 전투를 시작한다. 멈춘 시간은 판 시간(별 미션)에서 뺀다.
   - 한 번만: 끝까지 본 계정은 `PlayerQuest.TutShop`(저장 `OrbisQuestV1`의 `ts`)이 켜진다. 제한 시간으로 넘어갔거나 중간에 나갔으면 저장하지 않아 다음 판에 다시 나온다. 조건 = 상점 판 1스테이지 첫 웨이브, 디버그 판·오토·보스전·심연이 아님. 이 기능 전 저장(`ts` 없음)은 첫 퀘스트를 아직 못 끝낸 유저만 대상이다.
-  - 첫 판의 다른 안내와 겹치지 않는다: 축복 3택은 5스테이지 정예 뒤, 돌파 상점은 10스테이지 뒤다.
+  - 첫 판의 다른 안내와 겹치지 않는다: 축복 3택은 5스테이지 정예 뒤부터다(정예 뒤 돌파 상점은 2026-12-28 꺼 둠).
   - 확인: 탑 맵 `TowerRunManager:DebugShopTut()`(1층 디버그 판을 다시 시작하고 강제로 띄움, 저장 없음) 또는 로비에서 `PlayerQuest:DebugTutShop(false)` 뒤 입장. 로그 `[VRF] shop tutorial begin` · `show step=1` · `tap -> step=N` · `done -> request fight` · `end seen=` · `timeout -> fight`.
 - **이름 창 소리(2026-12-27)**: 이름 확정 순간의 성공음(`success`)은 뺐다. 창 열림음과 버튼 클릭음만 난다.
 - **파견 시간**: 첫 접속부터 쌓이고 버튼은 해금 뒤 보인다. 1층을 못 깼으면 1층 기준.
