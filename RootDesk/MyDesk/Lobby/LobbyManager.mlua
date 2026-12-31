@@ -142,6 +142,36 @@ script LobbyManager extends Component
 	end
 
 	@ExecSpace("Server")
+	method void RequestSimPlay()
+		-- 로비 왼쪽 '스킬 시뮬레이션' 칸: 시험장 판을 예약하고 탑 맵으로 보낸다. 에너지·기록 없음.
+		local player = _UserService:GetUserEntityByUserId(senderUserId)
+		if not isvalid(player) then return end
+		self:DoSimPlay(player)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DoSimPlay(Entity player)
+		-- 시뮬레이션 입장 실제 처리 (버튼·시험 함수 _SimLogic:SimEnter 공통).
+		if not isvalid(player) or player.CurrentMap ~= self.Entity then return end
+		if not _SimLogic:Enabled() then
+			log("[SIM] enter refused: SimEnabled=0")
+			return
+		end
+		if self:NickMissing(player) then return end
+		local uid = player.PlayerComponent.UserId
+		local requests = self._T.entryRequests or {}
+		self._T.entryRequests = requests
+		local now = math.floor(DateTime.UtcNow.Elapsed / 1000)
+		if (requests[uid] or 0) > now then return end
+		requests[uid] = now + 10
+		_SimLogic:Reserve(uid)
+		local engrave = player:GetComponent("script.PlayerEngrave")
+		if engrave ~= nil and engrave.Loaded then engrave:Flush() end
+		_TeleportService:TeleportToMapPosition(player, self.TowerPos, self.TowerMapName)
+		log("[SIM] enter -> teleport")
+	end
+
+	@ExecSpace("Server")
 	method void RequestSkillTest()
 		-- 테스트용 '스킬 테스트' 버튼: 요청한 플레이어를 스킬 이펙트 테스트 맵으로 보낸다.
 		local player = _UserService:GetUserEntityByUserId(senderUserId)

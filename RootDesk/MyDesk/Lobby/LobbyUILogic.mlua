@@ -9,6 +9,8 @@ script LobbyUILogic extends Logic
 	property ButtonComponent btnAchieve = "84cac690-1c03-4705-9def-ab603706aab0"
 	-- 테스트용: 스킬 이펙트 테스트 맵 입장
 	property ButtonComponent btnSkillTest = "7b5ace19-dcae-41ea-9748-ae12ee4e3205"
+	-- 스킬 시뮬레이션(시험장) 입장: RunConfig.SimEnabled = 1 일 때만 보인다
+	property ButtonComponent btnSim = "8df39185-f0b7-4284-993a-72dcd91d387c"
 	-- 캐릭터 뽑기 화면 (3단계, 옛 스킬 뽑기 진입은 끊음 — 스킬 뽑기 삭제는 6단계)
 	property ButtonComponent btnGacha = "e5b66d96-8849-405a-9d82-a3656a2f7e30"
 	property TextGUIRendererComponent noticeText = "d93951f9-f2bd-464b-a3a1-97ca120a9d6c"
@@ -81,11 +83,12 @@ script LobbyUILogic extends Logic
 		self:Bind(self.btnGacha, function() _MainNavUILogic:SelectTab(4) end)
 		self:Bind(self.btnAchieve, function() _MainNavUILogic:SelectTab(2) end)
 		self:Bind(self.btnSkillTest, function() self:OnSkillTest() end)
+		self:Bind(self.btnSim, function() self:OnSim() end)
 		-- 재화 줄 툴팁 (2026-12-13 사용자 요청): 메소·다이아·레드 다이아 칸, 번개 아이콘(번개 칸 나머지는 에너지 상점)을 누르면 공용 재화 툴팁
 		self:BindWalletTips()
 		-- 버튼 상태 연출 (호버·눌림·비활성: 글자색, 눌림 시 아이콘·글자 2px 아래로)
 		self._T.menu = {}
-		for _, b in ipairs({ self.btnPlay, self.btnGrowth, self.btnAchieve, self.btnGacha, self.btnSkillTest }) do self:SetupMenuButton(b) end
+		for _, b in ipairs({ self.btnPlay, self.btnGrowth, self.btnAchieve, self.btnGacha, self.btnSkillTest, self.btnSim }) do self:SetupMenuButton(b) end
 		-- 2026-12-02: 로비 스킬 테스트 버튼 없앰 (메이커 플레이에서도 숨김)
 		local devTools = false
 		if isvalid(self.btnSkillTest) then self.btnSkillTest.Entity:SetEnable(false) end
@@ -501,6 +504,25 @@ script LobbyUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void RefreshSim()
+		-- 스킬 시뮬레이션 칸: 켜져 있고 시작 구간(튜토리얼)이 아닐 때만 보인다.
+		if not isvalid(self.btnSim) then return end
+		local show = _SimLogic:Enabled() and not _UnlockRules:LobbyBareLocal()
+		if self.btnSim.Entity.Enable ~= show then self.btnSim.Entity:SetEnable(show) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnSim()
+		-- 스킬 시뮬레이션 입장 요청.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) or not isvalid(player.CurrentMap) then return end
+		local lobby = player.CurrentMap:GetComponent("script.LobbyManager")
+		if lobby == nil then return end
+		_ScreenFadeLogic:FadeOut(function() lobby:RequestSimPlay() end)
+		log("[SIM] lobby button")
+	end
+
+	@ExecSpace("ClientOnly")
 	method void OnSkillTest()
 		-- 테스트용: 스킬 이펙트 테스트 맵으로 이동 요청.
 		local player = _UserService.LocalPlayer
@@ -780,6 +802,7 @@ script LobbyUILogic extends Logic
 				self:RefreshEnergy()
 				self:RefreshWallet()
 				self:RefreshLocks()
+				self:RefreshSim()
 			end
 		end
 		if isvalid(self.lobbyRoot) and self.lobbyRoot.Enable ~= inLobby then

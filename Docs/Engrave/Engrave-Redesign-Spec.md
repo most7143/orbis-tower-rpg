@@ -50,16 +50,18 @@
 | 한 장 바꾸기 `RerollOne` | `Rerolls` += v, 그리고 v > 0 이면(`RerollOneOn`) 축복 카드마다 오른쪽 아래에 작은 리롤 버튼(`CardN/Swap`). 누르면 다시 뽑기 1회로 그 카드만 새 축복(보인 카드·고른 축복 제외, `RequestRerollOne`), 그 카드만 위로 사라졌다 다시 올라온다. 횟수 0이면 비활성 그림 + 입력 차단 | — |
 | 넓은 축복 `BlessFour` | 축복 카드를 낼 때마다 v% 확률로 4장(100 이상 확정, `OfferBless`). 4장이면 카드 간격 380 + 오른쪽으로 115 밀기(3장 이하는 463 그대로). 다시 뽑기는 장 수 유지 | `BlessFourCards` 4 |
 | 덤 `FreeReroll` | 상점 판 시작에 무료 리롤 n회(`ShopFreeLeft`). 남아 있으면 리롤 가격 칸이 초록 0, 메소가 모자라도 리롤 가능. 황금 진열 k에 센다 | — |
-| 깨달음 `BreakBoth` | 돌파 상점에서 확률로 두 장 모두(기존 키) | — |
+| 깨달음 `BreakBoth` | 돌파 카드를 고를 때 확률로 다른 카드 한 장 더(기존 키) | — |
 | 축복 한 번 더 `BlessExtraStage` | 판마다 한 번 굴려 당첨이면 20스테이지(정예)를 클리어한 직후 축복 3택(100 이상 확정. 2026-12-25: 축복 시점이 정예 클리어 뒤로 바뀌며 21 시작 전 → 20 클리어 뒤) | `BlessExtraStageNo` 20 |
-| 금빛 축복 `BlessGold` | 축복을 고를 때마다 확률로 다음 스테이지 클리어 진열이 황금(돌파 상점 중이면 그다음) | — |
+| 운명 길 보너스 `BlessMeso` | 축복을 고를 때마다 34% 확률로 은메소 +5 (2026-12-31, 꺼진 황금 진열 효과 `BlessGold` 대신) | `BlessMesoGain` 5 |
 | 축복 강화 `BlessPower` | 고른 축복 수치 × (1 + v/100). 제외(`BlessNoPowerKeys`): 가격 감소 `RerollCut`·지속 초 `OpenAtkSec`·스테이지 수 `NoInterestStages`·대가(`DmgTaken`·`CoinAtkDown`) | — |
 | 축복의 손 `BlessDouble` | 축복 3택에서 한 장 고르면 남은 카드로 한 장 더(사이에 다시 뽑기 가능), 배너 두 번. 물음표(우물) 축복에는 적용 안 함 | — |
 | 복리 `Compound` | 이자 상한 × 2(`TalentInterestCap`), 클리어 기본 메소 −2 | `CompoundCapMul` 2 · `CompoundMesoCut` 2 |
 | 피의 대가 `BloodPrice` | 클리어 메소 +v, 클리어 회복 −v×5%p | `BloodHealPer` 5 |
 | 치명 회복 `CritHeal` | 치명타마다 최대 체력 v% 회복(`OnPlayerCrit`, 돌파 '치명 회복'과 같은 이름·키) | — |
 | 가시 `Thorns` | 받은 피해의 v% 반사(피격 처리, 옛 각인 '가시'와 같은 이름·키·아이콘) | — |
-| 아슬아슬 `EdgeGold` | 메인 캐릭터가 쓰러지지 않은 채 체력 30% 이하로 스테이지를 깨면 그 클리어 진열 황금 + 낮은 배너 "아슬아슬" | `EdgeHpPct` 30 |
+| 벼랑 끝 광기 `EdgeMeso` | 메인 캐릭터가 쓰러지지 않은 채 체력 30% 이하로 스테이지를 깨면 은메소 +5 (2026-12-31, 옛 `EdgeGold`) | `EdgeHpPct` 30 |
+| 운명의 카드 `SpecialSooner` | 특수 카드가 진열 교체 v번 빨리 나온다(10 → 최소 7, `TowerRunManager.SurpriseEvery`). 리롤 버튼의 진행 표시도 같이 바뀐다 | `SurpriseRollEvery` 10 |
+| 세 장의 행운 `TwinSkill` | 스킬 카드를 살 때 2/4/6% 확률로 같은 카드 한 장 더(`TalentTwinSkill`). 덤 카드에는 다시 굴리지 않고, 최대인 전용 패시브는 넘어간다 | — |
 | 전투 길 `NormalDmg`·`EliteDmg`·`ExtraTargets`·`FewTargetDmg` | 일반 몬스터 피해 % / 정예·보스 피해 % / 범위 대상 +N마리(`TalentAoeCount`) / 맞은 적 1마리면 +v%, 2마리면 절반(`RelicDamageBonus`) | — |
 | 회오리 일격 `BasicAoe` · 반토막 범위 `HalfTargets` | 기본 공격이 주변 v마리에게도 같은 피해(`BasicSplash`, 총 1+v마리) / 범위 대상 수 절반(올림) + 범위 피해 +v% | — |
 | 되감기 `CastRefund` · 넘치는 급소 `CritOverflow` | 스킬 시전 뒤 v% 확률로 그 스킬 재사용 대기 절반·쓴 마나 절반 환급(`TryCastRefund`, 우선 시전 제외) / 100% 넘은 치명타 확률 1%p마다 치명타 피해 +1%p(`ActorCritRaw`) | — |
@@ -68,7 +70,7 @@
 4차 개편부터 Id는 `길_단_칸`(예 `Status_1_1`, `Combat_4_2`)이고 6길 개편 때 저장 키도 새것(`OrbisTalentV4`)이라 3차 Id(`Dot_1_1` 등)·2차 Id(`Destroy11`·`Break5R` 등)는 새 저장에 나오지 않는다. 같은 V4 저장 안에서 칸의 효과를 크게 바꾸면 옛 레벨이 되살아나니, 그럴 때는 새 Id를 쓴다.
 
 ### 그 밖의 효과 연결
-- 재물·운명 길의 숫자 칸은 하단 상점 판 경제 효과다(이자·개업 할인·보물 방·황금 진열·축복·다시 뽑기).
+- 재물·운명 길의 숫자 칸은 하단 상점 판 경제 효과다(이자·개업 할인·보물 방·특수 카드·축복·다시 뽑기).
 - 금색 메소(아웃게임 재화)는 재물 길 10점 보너스 `GoldMesoPct`로 늘린다(`TowerRunManager.GiveGoldMeso`).
 - 지속 피해·디버프 갈래는 상태이상을 걸지 않고 레벨·시간·피해만 올린다(부여는 스킬·돌파).
 

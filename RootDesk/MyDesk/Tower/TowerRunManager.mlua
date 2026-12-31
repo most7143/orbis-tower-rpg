@@ -115,6 +115,24 @@ script TowerRunManager extends Component
 	-- 보스 개편 (Docs/Boss/Boss-Stage-Spec.md): 판 종류 normal / boss(보스 탭 보스전), 보스전 보스·단계, 보스전 정산 결과
 	@Sync
 	property string RunMode = "normal"
+	-- 스킬 시뮬레이션(RunMode "sim", SimLogic): 직업·켠 스킬·고른 스킬·켠 돌파·"자동|기본 공격|몬스터 수|보스|속도"·통계·돌파 발동 횟수
+	@Sync
+	property string SimJob = ""
+	@Sync
+	property string SimOn = ""
+	@Sync
+	property string SimSel = ""
+	@Sync
+	property string SimBreaks = ""
+	@Sync
+	property string SimOpt = ""
+	@Sync
+	property string SimStat = ""
+	@Sync
+	property string SimProc = ""
+	-- 스킬 시뮬레이션 파티 표시: "직업,체력%,보호막,쓰러짐,공격력,치명,피해,치명 피해,속도,받는 피해,오르내림 6자;..."
+	@Sync
+	property string SimParty = ""
 	-- 심연 판 (Docs/Plans/20261212-Abyss-Accessory-Set.md 6절, RunMode "abyss"): 깊이(0 = 심연 아님)·구역 이름·적 체력 배율(툴팁)·판 끝 드롭 "Id:새로:코인,..."·클리어 코인
 	@Sync
 	property integer AbyssDepth = 0
@@ -700,10 +718,11 @@ script TowerRunManager extends Component
 	property integer CompoundMesoCut = 2
 	-- 피의 대가(BloodPrice): 1당 클리어 회복 감소 %p
 	property number BloodHealPer = 5
-	-- 아슬아슬(EdgeGold): 메인 캐릭터 체력이 이 % 이하로 클리어하면 진열 황금
+	-- 벼랑 끝 광기(EdgeMeso): 메인 캐릭터 체력이 이 % 이하로 클리어하면 은메소
 	property number EdgeHpPct = 30
 	-- 아슬아슬 배너 아이콘 (특성 칸 아이콘과 같음, 블러드 피스트)
-	property string TalentEdgeIcon = "098f5dc1113c4f159c2015a312217d92"
+	-- 특성 운명 길 보너스(BlessMeso)가 당첨됐을 때 은메소
+	property integer BlessMesoGain = 5
 	-- 특성 2차(2026-12-15): 연계(LinkDmg) 시간(초) · 선봉/후열 근거리 기준 사거리 · 삼위일체 배너 아이콘(트리니티 퓨전)
 	property number TalentLinkSec = 2
 	property integer TalentMeleeRange = 1
@@ -1179,6 +1198,10 @@ script TowerRunManager extends Component
 	method void LoadFormation()
 		-- 저장된 편성(메인·동료 직업)을 읽는다. 없으면 히어로 + 비숍.
 		-- 3인 파티: 구성원 1(직접 조작) · 2 · 3. 같은 직업은 한 번만.
+		if self._T.sim ~= nil then
+			_SimLogic:LoadParty(self)
+			return
+		end
 		local want = { "Hero", "Bishop", "NightLord" }
 		local rp = self._T.runParty
 		if rp ~= nil and #rp >= 3 then
@@ -1224,6 +1247,10 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void LoadRunParty()
 		-- 판 시작 편성: 로스터의 RunPartyData(잠김·중복 보정, 저장 없음)를 읽는다. 로스터가 없거나 불러오기 전이면 예전 편성 경로.
+		if self._T.sim ~= nil then
+			_SimLogic:LoadParty(self)
+			return
+		end
 		self._T.runParty = nil
 		self._T.runData = {}
 		local player = self._T.player
@@ -1781,6 +1808,7 @@ script TowerRunManager extends Component
 			if hs ~= nil then actor = hs.actor end
 		end
 		self:PartyStatAdd(actor, 1, amount)
+		if self._T.sim ~= nil then _SimLogic:Dealt(self, amount, actor) end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1923,6 +1951,11 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void SpawnCompanion()
 		-- 동료 캐릭터를 메인 뒤에 세운다 (이미 있으면 자리만 맞춘다). 2인 편성 테스트 동안은 히어로 2명.
+		if self._T.sim ~= nil and self._T.sim.party ~= true then
+			self:LoadFormation()
+			self:DestroyCompanion()
+			return
+		end
 		if not self.DuoTest then return end
 		local player = self._T.player
 		if not isvalid(player) then return end
@@ -2091,6 +2124,8 @@ script TowerRunManager extends Component
 		_BreakLogic:OnActorHurt(self, comp)
 		self:PartyStatAdd(comp, 3, math.min(self:MateHp(i), damage))
 		self:SetMateHp(i, math.max(0, self:MateHp(i) - damage))
+		-- 스킬 시뮬레이션: 파티원도 1 아래로 내려가지 않는다 ([쓰러뜨리기]만 예외)
+		if self._T.sim ~= nil and self._T.sim.letDie ~= true then self:SetMateHp(i, math.max(1, self:MateHp(i))) end
 		local tp = comp:GetComponent("script.TowerPlayer")
 		if tp ~= nil and damage > 0 then tp:ShowTakenDamage(comp, damage, tp:Uid()) end
 		if self:MateHp(i) > 0 then
@@ -3271,8 +3306,8 @@ script TowerRunManager extends Component
 		if effType == "MesoPct" then total = total + self:PetEffect("MesoPct") end
 		-- 효과 키 통일(2026-12-12): 세레나(클리어 회복)도 유물·각인과 같은 ClearHeal(최대 체력 %)로 합산
 		if effType == "ClearHeal" then total = total + self:PetEffect("ClearHeal") end
-		-- 죽은 효과 정리: 마족 메투스(GoldStageUp) = 스테이지 클리어 진열 황금 확률
-		if effType == "GoldStageUp" then total = total + self:PetEffect("GoldStageUp") end
+		-- 마족 메투스(StartMeso) = 판 시작 은메소 (2026-12-31, 옛 진열 황금 확률)
+		if effType == "StartMeso" then total = total + self:PetEffect("StartMeso") end
 		-- 층의 기운(판 규칙)
 		total = total + self:RuleVal(effType)
 		-- 테스트: DebugSetBonus 값 (판 시작에도 지우지 않음)
@@ -3667,7 +3702,11 @@ script TowerRunManager extends Component
 				self:BossMaxSkills()
 			end
 			-- 3단계: 3인 파티 판은 하단 상점으로 성장 (전용 패시브만 들고 시작, 선행 학습은 시작 은메소로)
-			if self.RunMode ~= "boss" then
+			if self.RunMode == "sim" then
+				self.PendingPicks = 0
+				_SimLogic:BuildParty(self)
+				_SimLogic:ResetStat(self)
+			elseif self.RunMode ~= "boss" then
 				self:ShopBeginRun()
 				if self:ShopOn() then self.PendingPicks = 0 end
 			end
@@ -3899,6 +3938,7 @@ script TowerRunManager extends Component
 			elseif k == "RunMissionCommonStages" then self.RunMissionCommonStages = v
 			elseif k == "RunMissionJobStages" then self.RunMissionJobStages = v
 			elseif k == "StageEventPool" then self.StageEventPool = v
+			elseif k == "BlessMesoGain" and num ~= nil then self.BlessMesoGain = math.max(0, math.floor(num))
 			elseif k == "EdgeHpPct" and num ~= nil then self.EdgeHpPct = math.max(0, math.min(100, num))
 			elseif k == "TalentLinkSec" and num ~= nil then self.TalentLinkSec = math.max(0, num)
 			elseif k == "TalentMeleeRange" and num ~= nil then self.TalentMeleeRange = math.floor(num)
@@ -3912,7 +3952,6 @@ script TowerRunManager extends Component
 		-- 판 시작: 특성 빌드 판 상태 비우기 (축복 두 장·금빛 축복·아슬아슬·덤·개업 할인).
 		self._T.blessSecond = nil
 		self._T.blessExtraRolled = nil
-		self._T.goldNext = nil
 		self._T.edgeClear = nil
 		self._T.shopRefresh = nil
 		self.ShopFreeLeft = 0
@@ -3930,7 +3969,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method boolean TalentTreasureMap(integer n)
 		-- 보물 지도(TreasureExtra): 층마다 한 번 굴려 당첨이면 TreasureStages 중 이번 층 보물 방이 아닌 값도 보물 방. n 이 그 스테이지면 true.
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return false end
 		local p = self:Bonus("TreasureExtra")
 		if p <= 0 then return false end
 		if self._T.treasureMapFloor ~= self.Floor then
@@ -4146,34 +4185,14 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void TalentEdgeCheck()
-		-- 아슬아슬: 스테이지 끝(부활·회복 전)에 메인 캐릭터가 서 있고 체력 EdgeHpPct% 이하면 이번 클리어 진열 황금 예약.
+		-- 아슬아슬: 스테이지 끝(부활·회복 전)에 메인 캐릭터가 서 있고 체력 EdgeHpPct% 이하면 이번 클리어 은메소 +EdgeMeso 예약 (ShopStageClear 가 준다).
 		self._T.edgeClear = nil
-		if self:Bonus("EdgeGold") <= 0 then return end
+		if self:Bonus("EdgeMeso") <= 0 then return end
 		local player = self._T.player
 		if not isvalid(player) or self:IsDown(player) or self.PlayerMaxHp <= 0 then return end
 		local hit = self.PlayerHp <= self.PlayerMaxHp * self.EdgeHpPct / 100
 		if hit then self._T.edgeClear = true end
 		log("[VRF] talent edge check hp=" .. tostring(math.floor(self.PlayerHp)) .. "/" .. tostring(math.floor(self.PlayerMaxHp)) .. " pct=" .. tostring(self.EdgeHpPct) .. " hit=" .. tostring(hit))
-	end
-
-	@ExecSpace("ServerOnly")
-	method boolean TalentGoldClaim()
-		-- 클리어 무료 진열 황금 추가 조건: 아슬아슬(이번 클리어) 또는 금빛 축복(다음 클리어 예약). 돌파 상점 중이면 금빛 축복은 다음으로 미룬다.
-		local edge = self._T.edgeClear == true
-		self._T.edgeClear = nil
-		if self.GoldEnabled <= 0 or self.ShopBreakSkill ~= "" then return false end
-		if edge then
-			self._T.accBannerSeq = (self._T.accBannerSeq or 0) + 1
-			self.AccBannerMsg = tostring(self._T.accBannerSeq) .. "|" .. self.TalentEdgeIcon .. "|아슬아슬"
-			log("[VRF] talent edge gold")
-			return true
-		end
-		if self._T.goldNext == true then
-			self._T.goldNext = nil
-			log("[VRF] talent bless gold used")
-			return true
-		end
-		return false
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4222,13 +4241,39 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method void TalentBlessGold()
-		-- 금빛 축복: 축복을 고를 때 확률로 다음 클리어 진열 황금 예약.
-		local p = self:Bonus("BlessGold")
+	method void TalentBlessMeso()
+		-- 특성 운명 길 보너스: 축복을 고를 때마다 확률로 은메소 +BlessMesoGain (2026-12-31, 옛 금빛 축복 자리).
+		local p = self:Bonus("BlessMeso")
 		if p <= 0 then return end
 		local hit = p >= 100 or _UtilLogic:RandomDouble() * 100 < p
-		if hit then self._T.goldNext = true end
-		log("[VRF] talent bless gold p=" .. tostring(p) .. " hit=" .. tostring(hit))
+		if hit then self:TalentGiveMeso(self.BlessMesoGain) end
+		log("[VRF] talent bless meso p=" .. tostring(p) .. " hit=" .. tostring(hit) .. " meso=" .. tostring(self.Meso))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalentGiveMeso(integer n)
+		-- 특성으로 받는 은메소: 보유·판 누적에 더하고 획득 연출을 띄운다.
+		if n <= 0 then return end
+		self.Meso = self.Meso + n
+		self.RunMeso = self.RunMeso + n
+		self.MesoProcSeq = self.MesoProcSeq + 1
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer SurpriseEvery()
+		-- 특수 카드가 나오는 진열 교체 횟수: 기본 SurpriseRollEvery − 특성 '운명의 카드'(SpecialSooner), 최소 1.
+		return math.max(1, self.SurpriseRollEvery - math.max(0, math.floor(self:Bonus("SpecialSooner"))))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalentTwinSkill(string id)
+		-- 특성 '세 장의 행운'(TwinSkill): 스킬 카드를 산 뒤 확률로 같은 카드 한 장 더. 전용 패시브가 최대면 넘어간다. 덤으로 받은 카드에는 다시 굴리지 않는다.
+		local p = self:Bonus("TwinSkill")
+		if p <= 0 then return end
+		if string.sub(id, 1, 3) == "PS_" and (self.ShopOwned[id] or 0) >= self.ShopPassiveMaxStar then return end
+		local hit = p >= 100 or _UtilLogic:RandomDouble() * 100 < p
+		if hit then self:ShopBuySkill(id) end
+		log("[VRF] talent twin skill " .. id .. " p=" .. tostring(p) .. " hit=" .. tostring(hit) .. " owned=" .. tostring(self.ShopOwned[id] or 0))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4312,6 +4357,11 @@ script TowerRunManager extends Component
 		local d = pet:PetRunData()
 		if d == nil then return end
 		self._T.petRun = { atkPct = tonumber(d.atkPct) or 0, eff = d.eff or {}, pets = d.pets or {} }
+		if self._T.sim ~= nil then
+			-- 스킬 시뮬레이션: 펫 능력치는 그대로, 따라다니는 펫과 펫 스킬은 없음(고른 직업의 이펙트만 보이게)
+			self._T.petRun.pets = {}
+			return
+		end
 		local es = {}
 		for k, v in pairs(self._T.petRun.eff) do table.insert(es, k .. ":" .. tostring(v)) end
 		local ids = {}
@@ -5202,6 +5252,7 @@ script TowerRunManager extends Component
 		self:MissionNote("crit", 1)
 		self:RunMisNote("crit", self:RunMisOwner(), 1)
 		_BreakNewLogic:OnCrit(self, self:HeroMonster())
+		if self._T.sim ~= nil then _SimLogic:Crit(self) end
 		self:GoldHandCrit()
 		local src = self._T.hitSrc
 		if src ~= nil and isvalid(src.actor) then self:AccOnCrit(src.actor) end
@@ -6059,10 +6110,11 @@ script TowerRunManager extends Component
 		elseif runUid ~= "" then
 			paidMul = _AutoRunLogic:TakePaidMul(runUid)
 		end
-		if self.RunMode == "boss" or self.RunMode == "abyss" or (paidMul ~= 3 and paidMul ~= 5) then paidMul = 1 end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" or (paidMul ~= 3 and paidMul ~= 5) then paidMul = 1 end
 		self.RewardMul = paidMul
 		-- 오토 켜짐은 캐시 값만 읽는다(여기서 저장소를 기다리지 않게). 플레이어가 맵에 들어올 때 미리 불러 둔다 (OnUpdate)
 		if isvalid(self._T.player) then self.AutoMode = _AutoRunLogic:ServerAutoCached(self._T.player) end
+		if self.RunMode == "sim" then self.AutoMode = false end
 		self._T.autoKey = nil
 		log("[VRF] run reward mul=" .. tostring(self.RewardMul) .. " auto=" .. tostring(self.AutoMode) .. " mode=" .. self.RunMode)
 		-- 4단계: 판 안 레벨 없음. Level = 메인 캐릭터 레벨(표시용, 판 중 고정)
@@ -6086,6 +6138,8 @@ script TowerRunManager extends Component
 		end
 		-- 심연 판: 그 깊이 해금 층을 기준 층으로 (몬스터 레벨·층 표 값). 층 기록은 AbyssClear·Defeat에서 남기지 않는다
 		if self.RunMode == "abyss" and self._T.abyss ~= nil then self._T.debugFloor = self._T.abyss.row.unlockFloor end
+		-- 스킬 시뮬레이션: 1층에서, 디버그 판과 같은 취급(기록·재화·퀘스트 없음)
+		if self.RunMode == "sim" then self._T.debugFloor = 1 end
 		self._T.debugRun = self._T.debugFloor ~= nil
 		if self.RunMode == "boss" then self._T.debugRun = bossDebug end
 		if self.RunMode == "abyss" then self._T.debugRun = self._T.abyss ~= nil and self._T.abyss.debug == true end
@@ -6302,7 +6356,7 @@ script TowerRunManager extends Component
 		-- 돌발 미션: 일반 스테이지 첫 웨이브 전투 중 스테이지마다 한 번만 굴린다 (한 판 최대 MissionMaxPerRun, 연속 스테이지 금지).
 		if self._T.mission ~= nil and not self._T.mission.done then return end
 		if self._T.missionRolled == self.Stage then return end
-		if self.RunMode == "boss" or self.RunMode == "abyss" or self.StageKind ~= "normal" then return end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" or self.StageKind ~= "normal" then return end
 		if (self._T.waveNo or 1) > 1 then return end
 		self._T.missionRolled = self.Stage
 		local forced = self._T.missionForce or ""
@@ -6621,7 +6675,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method boolean MaybeOfferBless()
 		-- 옛 방식(스테이지 시작 전 축복): BlessStages 스테이지의 첫 몬스터 전에 한 번 카드 3장. 2026-12-25부터 목록이 비어 있어 아무것도 하지 않는다(시점은 MaybeOfferBlessAfter).
-		if self.RunMode == "boss" or self.RunMode == "abyss" or (self._T.waveLeft or 0) > 0 then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" or (self._T.waveLeft or 0) > 0 then return false end
 		if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
 		local hit = false
 		for x in string.gmatch(self.BlessStages or "", "[^,|]+") do
@@ -6635,7 +6689,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method boolean BlessAfterHere()
 		-- 지금 스테이지가 클리어 뒤 축복을 주는 스테이지(BlessAfterStages)인지.
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return false end
 		for x in string.gmatch(self.BlessAfterStages or "", "[^,|]+") do
 			if tonumber(x) == self.Stage then return true end
 		end
@@ -6646,7 +6700,7 @@ script TowerRunManager extends Component
 	method boolean MaybeOfferBlessAfter()
 		-- 축복 3택(2026-12-25 A안 · 2026-12-28 정예 5곳 모두): BlessAfterStages(5·10·15·20·25 정예) 스테이지를 클리어한 직후(클리어 은메소·이자 정산 뒤, 상점 정비 전) 한 번 카드 3장. 보여 줬으면 true.
 		-- 특성 '축복 한 번 더'(BlessExtraStage)는 BlessExtraStageNo(20 정예)의 축복을 고른 직후 확률로 한 번 더(PickBless). 그 스테이지가 목록에 없으면 여기서 확률로. 보스전·심연은 축복 없음.
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return false end
 		if self._T.bless == nil then self._T.bless = { eff = {}, taken = {}, offered = {} } end
 		local key = "after" .. tostring(self.Stage)
 		if self._T.bless.offered[key] then return false end
@@ -6782,8 +6836,8 @@ script TowerRunManager extends Component
 		end
 		-- 스테이지마다 변하는 축복(선제공격·연승·동전 던지기·뒷심) 상태 칸: 다음 스테이지 시작(BlessStageStart)부터 돈다
 		self:BlessDynEnsure()
-		-- 특성 '금빛 축복'(BlessGold) / '축복의 손'(BlessDouble: 남은 카드로 한 장 더)
-		self:TalentBlessGold()
+		-- 특성 운명 길 보너스(BlessMeso) / '축복의 손'(BlessDouble: 남은 카드로 한 장 더)
+		self:TalentBlessMeso()
 		if self:TalentBlessAgain(slot, t:GetCell(row, "Name") or id) then
 			log("[VRF] bless taken " .. id)
 			return
@@ -7110,7 +7164,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method integer TreasureStage()
 		-- 이번 층의 보물 방 스테이지 번호 (층마다 TreasureStages 중 하나를 한 번 굴림). 보스 모드면 0.
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return 0 end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return 0 end
 		if self._T.treasureFloor ~= self.Floor then
 			self._T.treasureFloor = self.Floor
 			local list = {}
@@ -7702,6 +7756,10 @@ script TowerRunManager extends Component
 				willBoss = last and (self._T.waveNo or 1) >= self.WavesPerStage
 				self.MonsterElite = willBoss
 			end
+			if self._T.sim ~= nil then
+				willBoss = _SimLogic:WantBoss(self)
+				self.MonsterElite = willBoss
+			end
 		end
 		self.MonsterBoss = willBoss
 		if willBoss then self:PetSkillBoss(monster) end
@@ -7823,7 +7881,7 @@ script TowerRunManager extends Component
 		self._T.pendingPrefix = nil
 		-- 전투 개편(칸 없애기): 정예·보스는 상단 큰 체력바 (이름 = 접두사 붙은 이름 / 보스 이름)
 		if mc ~= nil then
-			mc.BigBar = willBoss or self.MonsterElite
+			mc.BigBar = (willBoss or self.MonsterElite) and self._T.sim == nil
 			if mc.BigBar then mc.BarLabel = self.MonsterLabel end
 		end
 		-- 남은 웨이브 몬스터로 대기열을 채우고 한 칸씩 앞으로
@@ -7881,6 +7939,7 @@ script TowerRunManager extends Component
 		local size = math.max(1, math.floor(self.WaveSizeBase + self.WaveSizePerSection * (self:SectionNo() - 1) + 0.5))
 		-- 보스 개편 B5: 보스전은 보스 1마리 (소환물은 웨이브 수에 넣지 않음)
 		if self.RunMode == "boss" then size = 1 end
+		if self._T.sim ~= nil then size = self._T.sim.count end
 		-- 특수 카드 '난입': 산 다음의 첫 일반 스테이지 첫 웨이브에 1마리 더, 그 마지막 1마리가 정예급
 		self._T.intrudeWave = false
 		self._T.intrudeOf = {}
@@ -7908,6 +7967,7 @@ script TowerRunManager extends Component
 		if sum < size then
 			if #groups == 0 then table.insert(groups, size - sum) else groups[#groups] = groups[#groups] + size - sum end
 		end
+		if self._T.sim ~= nil then groups = { size } end
 		self._T.groups = groups
 		if (self._T.waveNo or 1) <= 1 then self._T.stageAt = _UtilLogic.ElapsedSeconds end
 		-- 축복 20종: 스테이지마다 변하는 축복(선제공격·연승·동전 던지기) 시작·초기화 (같은 스테이지의 다음 웨이브에서는 다시 하지 않음)
@@ -7963,6 +8023,12 @@ script TowerRunManager extends Component
 				if self._T.intrudeWave == true then self._T.intrudeOf[monster] = true end
 			end
 		end
+		if self._T.sim ~= nil and _SimLogic:WantBoss(self) then
+			if self._T.bossOf == nil then self._T.bossOf = {} end
+			self._T.eliteOf[monster] = true
+			self._T.bossOf[monster] = true
+			monster.TransformComponent.Scale = Vector3(self.BossScale * ls, self.BossScale * ls, 1)
+		end
 		local mc = monster:GetComponent("script.TowerMonster")
 		if mc ~= nil then
 			mc.MoveRUID = info.move or ""
@@ -7974,7 +8040,7 @@ script TowerRunManager extends Component
 			-- 정예·보스 = 상단 큰 체력바 (머리 위 얇은 바는 일반 몬스터만)
 			local isBoss = self._T.bossOf ~= nil and self._T.bossOf[monster] == true
 			local isElite = self._T.eliteOf ~= nil and self._T.eliteOf[monster] == true
-			mc.BigBar = isBoss or isElite
+			mc.BigBar = (isBoss or isElite) and self._T.sim == nil
 			if isBoss then
 				mc.BarLabel = "보스 " .. tostring(info.name)
 			elseif isElite then
@@ -8056,6 +8122,10 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method table PickWaveInfo(table fallback, integer idx)
 		-- 보스 개편 B2: 웨이브 idx번째 몬스터. 보스 스테이지 마지막 웨이브 마지막 1마리 = 층 FieldBossId (보스전 = BossTable MonsterId), 나머지는 층 몬스터 무작위.
+		if self._T.sim ~= nil then
+			local bossInfo = _SimLogic:WantBoss(self) and _SimLogic:BossInfo(self) or nil
+			return bossInfo or self:PickFloorInfo(fallback)
+		end
 		local lastOfBoss = self.StageKind == "boss" and (self._T.waveNo or 1) >= self.WavesPerStage and idx >= (self._T.waveSize or 1)
 		if lastOfBoss then
 			local id = ""
@@ -8564,6 +8634,7 @@ script TowerRunManager extends Component
 			self:RunMisNote("crit", self:RunMisOwner(), 1)
 			self:GoldHandCrit()
 			_BreakNewLogic:OnCrit(self, e)
+			if self._T.sim ~= nil then _SimLogic:Crit(self) end
 		end
 		-- 그사이 맨 앞으로 나온 몬스터면 매니저 체력으로 피해
 		if not mc.IsQueued then
@@ -8593,6 +8664,8 @@ script TowerRunManager extends Component
 		self._T.cmTarget = e
 		dmg = self:FinalDouble(dmg)
 		self._T.cmTarget = nil
+		-- 스킬 시뮬레이션: 바닥나기 전에 채워서 죽지 않는다 (맞고 나면 가득)
+		if self._T.sim ~= nil and mc.Hp <= dmg then mc.Hp = dmg + mc.MaxHp end
 		if self._T.probe ~= nil then self._T.probe.dealt = self._T.probe.dealt + math.max(0, math.min(mc.Hp, dmg)) end
 		self:PartyStatDealt(math.max(0, math.min(mc.Hp, dmg)))
 		self:RunMisNote("hit", self:RunMisOwner(), 1)
@@ -8682,6 +8755,11 @@ script TowerRunManager extends Component
 		_TimerService:SetTimerOnce(function()
 			if isvalid(corpse) then corpse:Destroy() end
 		end, math.max(0.1, dieDur))
+		if self._T.sim ~= nil then
+			self._T.waveSpawned = math.max(0, (self._T.waveSpawned or 1) - 1)
+			self:LayoutWave()
+			return
+		end
 		self._T.waveLeft = math.max(0, (self._T.waveLeft or 1) - 1)
 		self:BlessOnKill()
 		self:SnowballKill()
@@ -9085,6 +9163,11 @@ script TowerRunManager extends Component
 	method integer FinalDouble(integer damage)
 		-- 각인 핵심 '섬멸': 확률로 최종 피해 2배. 피해 숫자를 띄우기 전에 불러 뜨는 숫자도 2배가 되게 한다.
 		-- 전투 개편: 숫자를 띄우기 직전 관문이므로 속성·공격 타입 배율(CombatMul)도 여기서 한 번 곱한다.
+		if self._T.sim ~= nil then
+			self._T.simLast = self._T.hitSrc
+			-- 예약 타격(파이널 어택·공간의 상처·분신검)은 hitSrc 스킬이 비어 있고 brkSrc 에 주인 스킬이 있다
+			self._T.simBrk = self._T.brkSrc
+		end
 		if damage > 0 then
 			local cmul = self:CombatMul(self._T.cmTarget or self._T.monster)
 			-- 스킬 V2: 파티 피해 증가 버프(PartyDmg) × 대상이 받는 피해 증가(흉터·표식·쇼다운 곱, 최대 V2VulnCap배)
@@ -9157,6 +9240,8 @@ script TowerRunManager extends Component
 		-- 숫자 없이 들어오는 피해(가시·폭발 등)만 여기서 '섬멸'을 판정한다 (숫자를 띄우는 피해는 FinalDouble → ApplyRolledDamage).
 		local preRolled = self._T.preRolled == true
 		self._T.preRolled = nil
+		local simKill = self._T.simKill == true
+		self._T.simKill = nil
 		if self.RunState ~= "FIGHT" then return end
 		-- 3칸 안에 들어오기 전 몬스터는 무적
 		if not self:InHitZone(self._T.monster) then
@@ -9210,6 +9295,7 @@ script TowerRunManager extends Component
 				log("[VRF] elite shield broken")
 			end
 		end
+		if self._T.sim ~= nil and not simKill and self.MonsterHp <= damage then self.MonsterHp = damage + self.MonsterMaxHp end
 		local dealt = math.min(self.MonsterHp, damage)
 		if self._T.probe ~= nil then self._T.probe.dealt = self._T.probe.dealt + dealt end
 		self:PartyStatDealt(dealt)
@@ -9265,6 +9351,12 @@ script TowerRunManager extends Component
 		-- 특수 카드 '난입' 몬스터는 정예급이지만 계정 정예 보상(깃털·큐브·장비)은 주지 않는다
 		if monster ~= nil and (self._T.intrudeOf or {})[monster] then self.MonsterElite = false end
 		local bossKilled = self.MonsterElite
+		if self._T.sim ~= nil then
+			-- 스킬 시뮬레이션 [처치]: 보상·기록 없이 잠시 뒤 새로 세운다
+			self._T.waveSpawned = math.max(0, (self._T.waveSpawned or 1) - 1)
+			self.StateTimer = _SimLogic.RespawnSec
+			return
+		end
 		self._T.waveLeft = math.max(0, (self._T.waveLeft or 1) - 1)
 		self:BlessOnKill()
 		self:SnowballKill()
@@ -9344,6 +9436,7 @@ script TowerRunManager extends Component
 		_BreakLogic:OnActorHurt(self, self._T.player)
 		self:PartyStatAdd(self._T.player, 3, math.min(self.PlayerHp, damage))
 		self.PlayerHp = math.max(0, self.PlayerHp - damage)
+		if self._T.sim ~= nil then self.PlayerHp = math.max(1, self.PlayerHp) end
 		if self.PlayerHp > 0 then
 			-- 장신구 3세트: 다크 사이트 · 수호 보호막
 			local accSh = self:AccOnHurt(self._T.player, self.PlayerHp, self.PlayerMaxHp)
@@ -9497,6 +9590,10 @@ script TowerRunManager extends Component
 		-- [중단하기] 확인: 불사·최후의 저항 등 부활 효과 없이 바로 패배 처리 → 결과 팝업.
 		local player = self._T.player
 		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId then return end
+		if self._T.sim ~= nil then
+			self:SimLeaveDo()
+			return
+		end
 		local s = self.RunState
 		if s ~= "FIGHT" and s ~= "CLEAR" and s ~= "SHOPREST" and s ~= "CHOICE" and s ~= "BREAK" and s ~= "DEAL" and s ~= "BLESS" and s ~= "TREASURE" then return end
 		self.RestLeft = 0
@@ -11142,7 +11239,7 @@ script TowerRunManager extends Component
 	method boolean BookAfterHere()
 		-- 지금 스테이지가 클리어 뒤 돌파 상점을 여는 스테이지(BookAfterStages)인지. 보스전·심연은 없음.
 		if self.BookEnabled <= 0 then return false end
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return false end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return false end
 		for x in string.gmatch(self.BookAfterStages or "", "[^,|]+") do
 			if tonumber(x) == self.Stage then return true end
 		end
@@ -11175,7 +11272,7 @@ script TowerRunManager extends Component
 			return forced
 		end
 		if self.StageEventEnabled <= 0 then return "" end
-		if self.RunMode == "boss" or self.RunMode == "abyss" then return "" end
+		if self.RunMode == "boss" or self.RunMode == "abyss" or self.RunMode == "sim" then return "" end
 		if self.StageKind ~= "normal" or self.StageEventChance <= 0 then return "" end
 		local count = self._T.eventCount or 0
 		local last = self._T.eventLastStage or -99
@@ -12230,6 +12327,33 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("Server")
+	method void SimCmd(string cmd, string arg)
+		-- 스킬 시뮬레이션 화면 버튼 (SimUILogic → SimLogic.Run). 이 판의 주인만.
+		local player = self._T.player
+		if not isvalid(player) or player.PlayerComponent.UserId ~= senderUserId or self._T.sim == nil then return end
+		_SimLogic:Run(self, cmd, arg)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimLeaveDo()
+		-- 스킬 시뮬레이션 나가기: 결과·정산 없이 정리하고 로비로.
+		local player = self._T.player
+		if not isvalid(player) or self._T.sim == nil then return end
+		self.RunState = "WAIT"
+		self:DestroyMonster()
+		self:DestroyCompanion()
+		self:BossClearSummons()
+		self.EntryHold = false
+		self._T.enter = nil
+		_SimLogic:Finish(self)
+		self._T.player = nil
+		self.PlayerDown = false
+		self:RevivePlayer(player)
+		_TeleportService:TeleportToMapPosition(player, self.LobbyPos, self.LobbyMapName)
+		log("[SIM] leave -> lobby")
+	end
+
+	@ExecSpace("Server")
 	method void RequestLobby()
 		-- 결과 팝업 '로비로': 판을 정리하고 플레이어를 로비 맵으로 보낸다.
 		if self._T.retryEntering or not self.ResultAccountSaved then return end
@@ -12303,6 +12427,7 @@ script TowerRunManager extends Component
 		-- 판 상태 머신: WAIT → FIGHT ⇄ CLEAR, FIGHT → DEFEAT → RESULT(팝업 대기)
 		local player = self._T.player
 		if isvalid(player) and player.CurrentMap ~= self.Entity then
+			_SimLogic:Finish(self)
 			self:DestroyMonster()
 			self:GiantRestore()
 			self:SpRunClear()
@@ -12329,6 +12454,11 @@ script TowerRunManager extends Component
 			return
 		end
 
+		-- 스킬 시뮬레이션: 느린 속도는 서버 진행도 같이 늦춘다
+		if self._T.sim ~= nil then
+			delta = delta * self._T.sim.speed
+			_SimLogic:Tick(self, delta)
+		end
 		-- 펫 P-C: 장착 펫이 파티 맨 뒤를 따라간다 (전투 중엔 뒤에 서 있음)
 		self:TickPets(delta)
 		-- 돌파가 날리고 남긴 것(발사체·장판·소환): 처치 직후 대기에도 움직이고, 스테이지가 끝나거나 패배하면 한 번 모두 정리
@@ -12450,6 +12580,10 @@ script TowerRunManager extends Component
 			end
 			self.StateTimer = self.StateTimer - delta
 			if self.StateTimer <= 0 then
+				if self._T.sim ~= nil then
+					self:SpawnMonster()
+					return
+				end
 				-- 보스 개편 B5: 보스전은 보스 처치 = 클리어 (다음 웨이브·층 없음)
 				if self.RunMode == "boss" then
 					self:BossModeClear()
@@ -12476,7 +12610,7 @@ script TowerRunManager extends Component
 				self:RunMisStageEnd()
 				local stNow = _UtilLogic.ElapsedSeconds
 				log("[VRF] stage time n=" .. tostring(self.Stage) .. " kind=" .. tostring(self.StageKind) .. " trial=" .. tostring(self.TrialStage) .. " sec=" .. string.format("%.1f", stNow - (self._T.stageAt or stNow)) .. " total=" .. string.format("%.1f", stNow - (self._T.runStartAt or stNow)))
-				-- 특성 '아슬아슬'(EdgeGold): 부활·회복 전에 메인 캐릭터 체력 판정
+				-- 특성 '벼랑 끝 광기'(EdgeMeso): 부활·회복 전에 메인 캐릭터 체력 판정
 				self:TalentEdgeCheck()
 				-- 스테이지를 끝내면 쓰러진 구성원이 일어난다
 				self:ReviveDowned()
@@ -12899,6 +13033,7 @@ script TowerRunManager extends Component
 	method void SetBusy(Entity actor, number sec)
 		-- 동작 시간 기록 (그동안 다른 공격·스킬을 시작하지 않는다).
 		if self._T.busy == nil then self._T.busy = {} end
+		if self._T.sim ~= nil then sec = sec / self._T.sim.speed end
 		self._T.busy[actor] = _UtilLogic.ElapsedSeconds + sec
 	end
 
@@ -12907,13 +13042,15 @@ script TowerRunManager extends Component
 		-- 캐릭터 1명의 공격 차례 (2026-12-13 개편): 동작 중이면 기다리고, 끝났으면 시전할 스킬이 있으면 스킬 먼저, 없으면 기본 공격.
 		-- 기본 공격 자체 쿨타임은 없다 — 기본 공격 동작 길이(ActorInterval)가 곧 다음 행동까지의 시간. 돌려주는 값은 쓰지 않는 옛 타이머(항상 0).
 		if self:ActorBusy(actor) then return 0 end
+		-- 스킬 시뮬레이션: [자동]을 끄면 스킬을, [기본 공격]을 끄면 기본 공격을 쉰다
+		local sim = self._T.sim
 		-- 4-D 보완(C안): 사거리에 닿지 않아도 가득 찬 궁극기·쿨타임형(자기 버프·하이퍼)은 시전한다. 칸 전투 규칙(사거리·당기기)은 그대로.
 		if not self:CanReach(actor, monster) then
-			self:TryFreeCasts(actor, monster)
+			if sim == nil or sim.auto then self:TryFreeCasts(actor, monster) end
 			return 0
 		end
 		-- 스킬 우선: 마나·쿨타임·사거리가 되는 스킬이 있으면 기본 공격 대신 시전
-		if self:IsHeroRun() then
+		if self:IsHeroRun() and (sim == nil or sim.auto) then
 			local hero = self:HeroOf(actor)
 			local pc = actor:GetComponent("script.TowerPlayer")
 			if hero ~= nil and pc ~= nil then
@@ -12929,6 +13066,7 @@ script TowerRunManager extends Component
 			end
 		end
 		-- 기본 공격: 동작 길이 = 기본 동작 ÷ 공격 속도 배율. 직업 스킬 동작이 더 길면 그만큼 기다린다.
+		if sim ~= nil and not sim.basic then return 0 end
 		local t = self:ActorInterval(actor)
 		local wait = self:ActorAttack(actor, monster, main)
 		self:SetBusy(actor, math.max(t, wait))
@@ -13199,6 +13337,14 @@ script TowerRunManager extends Component
 		self._T.abyss = nil
 		if self._T.baseStages ~= nil then self.StagesPerFloor = self._T.baseStages end
 		local spec = nil
+		-- 스킬 시뮬레이션 예약 (로비 버튼)
+		_SimLogic:Finish(self)
+		if _SimLogic:TakePending(self) then
+			self.RunMode = "sim"
+			self._T.retryBoss = nil
+			_SimLogic:Begin(self)
+			return
+		end
 		if self._T.retryBoss ~= nil then
 			spec = self._T.retryBoss
 			self._T.retryBoss = nil
@@ -13244,6 +13390,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void OnBossFront(Entity monster, table info)
 		-- 보스가 맨 앞에 섰을 때: 보스전이면 단계 배율·BossTable 방어·회피·속성·크기로 덮어쓰고 기믹 시작, 필드보스면 예고 강타만.
+		if self._T.sim ~= nil then return end
 		local mech = self:GetMech()
 		if self.RunMode == "boss" and self._T.bossRow ~= nil then
 			local row = self._T.bossRow
@@ -16290,6 +16437,7 @@ script TowerRunManager extends Component
 			self:SurpriseUse(c.ref)
 		elseif c.kind == "skill" then
 			self:ShopBuySkill(c.ref)
+			self:TalentTwinSkill(c.ref)
 		elseif c.kind == "stat" then
 			self:ShopGiveStat(c)
 		elseif c.kind == "item" then
@@ -16765,7 +16913,12 @@ script TowerRunManager extends Component
 		end
 		-- 붉은 길: 클리어 은메소 2배 (특성 '붉은 전리품' TrialMesoUp: 2 + v/100, 내림)
 		if self.TrialStage then base = math.floor(base * self:TalentTrialMul()) end
-		local income = base + interest
+		-- 특성 '벼랑 끝 광기'(EdgeMeso): 메인 캐릭터 체력이 낮은 채로 깨면 추가 은메소 (TalentEdgeCheck 가 예약)
+		local edge = 0
+		if self._T.edgeClear == true then edge = math.max(0, math.floor(self:Bonus("EdgeMeso"))) end
+		self._T.edgeClear = nil
+		if edge > 0 then log("[VRF] talent edge meso +" .. tostring(edge)) end
+		local income = base + interest + edge
 		self.Meso = self.Meso + income
 		self.RunMeso = self.RunMeso + income
 		if income > 0 then self.MesoProcSeq = self.MesoProcSeq + 1 end
@@ -16775,8 +16928,7 @@ script TowerRunManager extends Component
 		self:RunMisMeso()
 		-- 2026-12-23 사용자 요청: 진열 새로 굴리기는 다음 스테이지 화면이 다 밝아진 뒤 (ShopStageRefresh). 여기서는 예약만
 		self:ShopStageRefresh("next clear")
-		self._T.shopRefresh = { boss = isBoss, kind = self.StageKind, edge = self._T.edgeClear }
-		self._T.edgeClear = nil
+		self._T.shopRefresh = { boss = isBoss, kind = self.StageKind }
 	end
 
 	@ExecSpace("Server")
@@ -16795,14 +16947,11 @@ script TowerRunManager extends Component
 		self._T.shopRefresh = nil
 		if not self:ShopOn() or self.RunState == "RESULT" or self.RunState == "DEFEAT" or self.RunState == "WAIT" or self.RunState == "READY" then return end
 		local isBoss = rf.boss
-		self._T.edgeClear = rf.edge
 		-- 스테이지가 끝나면 리롤 행운은 처음부터. 무료 진열도 GoldStageChance% 로 황금
 		self._T.rerollsThisStage = 0
 		self._T.goldThisStage = false
 		-- 3단계 A6: 각인 '눈썰미'(GoldStageUp) 가 클리어 무료 진열 황금 확률에 더해진다
 		local gold = self.GoldEnabled > 0 and self.ShopBreakSkill == "" and _UtilLogic:RandomDouble() * 100 < self.GoldStageChance + self:Bonus("GoldStageUp")
-		-- 특성 '아슬아슬'(EdgeGold)·'금빛 축복'(BlessGold) 황금 확정
-		if self:TalentGoldClaim() then gold = true end
 		if gold then self:ShopGoldResult() end
 		local held = self:LegendHoldBegin()
 		self:SurpriseCountRoll("stage")
@@ -17280,7 +17429,7 @@ script TowerRunManager extends Component
 		local free = 0
 		for k = 1, 5 do if not self:ShopSlotLocked(k) then free = free + 1 end end
 		if free == 0 then return end
-		self._T.spRolls = math.min(self.SurpriseRollEvery, (self._T.spRolls or 0) + 1)
+		self._T.spRolls = math.min(self:SurpriseEvery(), (self._T.spRolls or 0) + 1)
 		self:SurpriseRollSync()
 		log("[VRF] surprise count " .. self.ShopRollProg .. " by=" .. why .. " stage=" .. tostring(self.Stage))
 	end
@@ -17289,7 +17438,7 @@ script TowerRunManager extends Component
 	method void SurpriseRollSync()
 		-- 리롤 버튼의 진행 표시 "7/10" (특수 카드가 없는 판은 "").
 		local s = ""
-		if self.SurpriseEnabled > 0 and self.RunMode == "normal" then s = tostring(self._T.spRolls or 0) .. "/" .. tostring(self.SurpriseRollEvery) end
+		if self.SurpriseEnabled > 0 and self.RunMode == "normal" then s = tostring(self._T.spRolls or 0) .. "/" .. tostring(self:SurpriseEvery()) end
 		if self.ShopRollProg ~= s then self.ShopRollProg = s end
 	end
 
@@ -17297,7 +17446,7 @@ script TowerRunManager extends Component
 	method boolean SurpriseTryPlace()
 		-- 새 진열이 깔린 뒤: 횟수가 찼으면 특수 카드를 놓고 0 부터 다시 센다. 보스 스테이지·돌파 상점 중·놓을 칸이나 쓸 카드가 없으면 횟수를 그대로 두고 다음 진열에서 다시 본다.
 		if self.SurpriseEnabled <= 0 or self.RunMode ~= "normal" or not self:ShopOn() then return false end
-		if (self._T.spRolls or 0) < self.SurpriseRollEvery or self.ShopBreakSkill ~= "" then return false end
+		if (self._T.spRolls or 0) < self:SurpriseEvery() or self.ShopBreakSkill ~= "" then return false end
 		if self.StageKind == "boss" or self.Stage >= self.StagesPerFloor then return false end
 		local pick = self:SurpriseNewRow()
 		local fresh = pick ~= nil
@@ -18418,7 +18567,7 @@ script TowerRunManager extends Component
 		-- 테스트(Maker 전용): 특수 카드까지의 진열 교체 횟수를 n 으로 정한다 (9 로 두고 리롤하면 바로 나온다).
 		_TimerService:SetTimerOnce(function()
 			if not Environment:IsMakerPlay() then return end
-			self._T.spRolls = math.max(0, math.min(self.SurpriseRollEvery, n))
+			self._T.spRolls = math.max(0, math.min(self:SurpriseEvery(), n))
 			self:SurpriseRollSync()
 			log("[VRF] debug roll count " .. self.ShopRollProg)
 		end, 0)

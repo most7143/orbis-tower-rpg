@@ -498,6 +498,9 @@ script BishopCombat extends Component
 	@ExecSpace("ServerOnly")
 	method boolean Equipped(string id)
 		-- 이번 판에 장착한 스킬인지.
+		-- 스킬 시뮬레이션: 꺼 둔 스킬은 장착하지 않은 것으로
+		local sm = self._T.mgr
+		if sm ~= nil and sm._T.sim ~= nil and self.Active and (sm.SkillLv[id] or 0) <= 0 then return false end
 		for _, e in ipairs(self._T.equip or {}) do
 			if e == id then return true end
 		end
@@ -1027,7 +1030,9 @@ script BishopCombat extends Component
 		local mon = mgr:HeroMonster()
 		if not isvalid(mon) or mgr.RunState ~= "FIGHT" then return end
 		local s = self:Strike("", self.HolyOrbDmgPct, 0)
+		mgr._T.simOwn = "PS_Bishop"
 		self:DealTo(mon, s.dmg, s.crit, self.OrbHitRUID, 1, 0)
+		mgr._T.simOwn = nil
 		log("[VRF] bishop holy orb dmg=" .. tostring(s.dmg))
 	end
 
@@ -1364,6 +1369,7 @@ script BishopCombat extends Component
 	method void PickActed(Component mgr, table skills, table list)
 		-- 동작(액션)이 있는 스킬 1개를 골라 list에 넣는다: 궁극기(게이지 가득) → 우선 시전 → 쿨타임형 → 마나형(비용 큰 것).
 		-- 4-D: 궁극기 게이지가 가득이면 이번 차례 동작 스킬은 궁극기 1개 (마나 소모·쿨타임 기록 없음)
+		if mgr._T.sim ~= nil and not mgr._T.sim.auto then return end
 		if self:TryUltCast(list, false) then return end
 		local uid = self._T.ultId
 		local n0 = #list
@@ -1553,7 +1559,7 @@ script BishopCombat extends Component
 			local info = r
 			local d = r.delay
 			info.delay = 0
-			_TimerService:SetTimerOnce(function() self:ApplyCast(mgr, info, target) end, d)
+			_SimLogic:Once(self, function() self:ApplyCast(mgr, info, target) end, d)
 			return
 		end
 		if r.feather then
@@ -1606,10 +1612,13 @@ script BishopCombat extends Component
 			mgr:AddBuff("bishopAim", "AtkPct", st * 2, 8, 0)
 		end
 		if (r.echo or 0) > 0 and #r.hitDmg > 0 then
-			local dmg = math.floor(r.hitDmg[1] * r.echo / 100 + 0.5)
+			-- "60%로 한 번 더" = 이번 시전 전체 피해의 60% (2026-12-31: 첫 타 1개의 60%만 들어가던 것을 고침)
+			local sum = 0
+			for _, v in ipairs(r.hitDmg) do sum = sum + v end
+			local dmg = math.floor(sum * r.echo / 100 + 0.5)
 			local fx = r.fx
 			local tg = r.targets or 1
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mon = mgr:HeroMonster()
 				if mgr.RunState == "FIGHT" and isvalid(mon) then _BreakLogic:Under(mgr, r.id, function() self:DealTo(mon, dmg, false, fx, tg, 0.5) end) end
 			end, 0.35)
@@ -1644,14 +1653,14 @@ script BishopCombat extends Component
 			if d <= 0 then
 				fn()
 			else
-				_TimerService:SetTimerOnce(fn, d)
+				_SimLogic:Once(self, fn, d)
 			end
 		end
 		if r.finisher ~= nil then
 			local fin = r.finisher
 			local fx = r.fx
 			local shield = r.angelShield
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				-- 돌파 5 '수호 천사': 천사가 사라질 때 가장 다친 파티원에게 보호막 15%
 				if shield then
 					local low = mgr:LowestAlly()
@@ -1674,7 +1683,7 @@ script BishopCombat extends Component
 		end
 		if r.recast then
 			local sk = r.sk
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				local again = self:MakeCast(sk)
 				again.recast = false
@@ -1957,7 +1966,8 @@ script BishopCombat extends Component
 		mgr:AddBuff("bishopB12", "HealRecv", self.PrayHealPct * self:BuffPower(sk.id), dur, 0)
 		-- 전투 개편 B3: 원본 repeat(앞)·repeat0(뒤) = 기도 지속 동안 캐릭터에 반복
 		local rs = _EffectService:PlayEffectAttached(self.PrayRepeatRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
-		_TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(rs) end, dur)
+		_SimLogic:Fx(self._T.mgr, rs)
+		_SimLogic:Once(self, function() _EffectService:RemoveEffect(rs) end, dur)
 		self:PlayBack(self.PrayRepeat0RUID, self.Entity, true, dur)
 		if (sk.a.casterFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.casterFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 }) end
 		for _, e in ipairs(mgr:Actors()) do
@@ -2044,8 +2054,8 @@ script BishopCombat extends Component
 				local small = math.max(1, math.floor(hit.dmg * 0.3 + 0.5))
 				local m0 = mon
 				local fx = sk.a.fx
-				_TimerService:SetTimerOnce(function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.4) end end, 0.2)
-				_TimerService:SetTimerOnce(function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.6) end end, 0.35)
+				_SimLogic:Once(self, function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.4) end end, 0.2)
+				_SimLogic:Once(self, function() if isvalid(m0) and m0 == mgr:HeroMonster() then self:DealTo(m0, small, false, fx, 1, 0.6) end end, 0.35)
 			end
 			_EffectService:PlayEffectAttached(self.BahamutAttackRUID, self.Entity, Vector3(self.BahamutOffset.x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), self.BahamutOffset.y, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
 			self:Sfx(sk.a.hitSound)
@@ -2112,7 +2122,7 @@ script BishopCombat extends Component
 			_EffectService:PlayEffectAttached(self.HealCastRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, face)
 			self:PlayBack(self.HealCast0RUID, self.Entity, false, 0)
 			local pct = self.HealPct
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				for _, e in ipairs(alive) do
 					if isvalid(e) and not mgr:IsDown(e) then
 						self:BishopHeal(e, mgr:ActorMaxHp(e) * pct / 100)
@@ -2150,7 +2160,7 @@ script BishopCombat extends Component
 		self._T.shellTok = (self._T.shellTok or 0) + 1
 		local tok = self._T.shellTok
 		-- 원본 적용 시각 300ms (holyshield 음수 합)
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if mgr.RunState ~= "FIGHT" then return end
 			for _, e in ipairs(alive) do
 				if isvalid(e) and not mgr:IsDown(e) then
@@ -2166,7 +2176,7 @@ script BishopCombat extends Component
 						if old ~= nil and old ~= loopSerial then _EffectService:RemoveEffect(old) end
 						self._T.shellLoop[e] = loopSerial
 						local who = e
-						_TimerService:SetTimerOnce(function()
+						_SimLogic:Once(self, function()
 							if self._T.shellLoop ~= nil and self._T.shellLoop[who] == loopSerial then self._T.shellLoop[who] = nil end
 							log("[VRF] v2 bishop shell repeat0 off (time) serial=" .. tostring(loopSerial))
 						end, dur)
@@ -2174,7 +2184,7 @@ script BishopCombat extends Component
 					log("[VRF] v2 bishop shell repeat0 on serial=" .. tostring(loopSerial) .. " dur=" .. tostring(dur))
 					if enh then
 						local who = e
-						_TimerService:SetTimerOnce(function()
+						_SimLogic:Once(self, function()
 							if self._T.shellTok ~= tok then
 								log("[VRF] v2 bishop shell old end timer skipped tok=" .. tostring(tok))
 								return
@@ -2259,12 +2269,14 @@ script BishopCombat extends Component
 		end
 		if castFx ~= "" then _EffectService:PlayEffectAttached(castFx, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, face) end
 		local serial = _EffectService:PlayEffect(tile, self.Entity, Vector3(wp.x, wp.y, wp.z), 0, Vector3(1, 1, 1), false)
+		_SimLogic:Fx(self._T.mgr, serial)
 		local loopSerial = 0
 		local pos = Vector3(wp.x, wp.y, wp.z)
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if #loops > 0 then loopSerial = _EffectService:PlayEffect(loops[_UtilLogic:RandomIntegerRange(1, #loops)], self.Entity, pos, 0, Vector3(1, 1, 1), true) end
+			_SimLogic:Fx(self._T.mgr, loopSerial)
 		end, math.min(introSec, dur))
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if serial ~= 0 then _EffectService:RemoveEffect(serial) end
 			if loopSerial ~= 0 then _EffectService:RemoveEffect(loopSerial) end
 		end, dur)
@@ -2292,7 +2304,9 @@ script BishopCombat extends Component
 				if mgr.RunState ~= "FIGHT" or not isvalid(mon) then return end
 				tickN = tickN + 1
 				local s = self:Strike("B31", 80, 0)
+				mgr._T.simOwn = "B31"
 				self:DealTo(mon, s.dmg, s.crit, self.OrbHitRUID, 1, 0)
+				mgr._T.simOwn = nil
 				log("[VRF] bishop chalice judge dmg=" .. tostring(s.dmg) .. " tick=" .. tostring(tickN))
 			end
 		end
@@ -2303,7 +2317,7 @@ script BishopCombat extends Component
 			isGuard = true
 		end
 		if id == "B31" and not judge then
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if isvalid(low) and not mgr:IsDown(low) then
 					self:BishopHeal(low, mgr:ActorMaxHp(low) * first / 100)
 					_EffectService:PlayEffectAttached(ally, low, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
@@ -2312,7 +2326,7 @@ script BishopCombat extends Component
 			end, 0.27)
 		end
 		for k = 1, math.floor(dur) do
-			_TimerService:SetTimerOnce(healAll, k)
+			_SimLogic:Once(self, healAll, k)
 		end
 		log("[VRF] v2 bishop holy passive " .. id .. " at=" .. self:WhoLog(low) .. " guard=" .. tostring(isGuard) .. " first=" .. tostring(first) .. " judge=" .. tostring(judge) .. " left=" .. tostring(self.HolyWater) .. " dur=" .. tostring(dur) .. " pct=" .. tostring(pct) .. " cost=" .. tostring(cost) .. " line=" .. tostring(line) .. " shield=" .. tostring(self:Has(id, 5)))
 
@@ -2330,7 +2344,8 @@ script BishopCombat extends Component
 		end
 		if e == self.Entity then opts.FlipX = e.TransformComponent.Scale.x > 0 end
 		local serial = _EffectService:PlayEffectAttached(ruid, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), loop, opts)
-		if loop and dur > 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, dur) end
+		if loop then _SimLogic:Fx(self._T.mgr, serial) end
+		if loop and dur > 0 then _SimLogic:Once(self, function() _EffectService:RemoveEffect(serial) end, dur) end
 		return serial or 0
 	end
 

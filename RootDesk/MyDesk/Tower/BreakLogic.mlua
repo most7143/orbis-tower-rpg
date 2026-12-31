@@ -177,7 +177,7 @@ script BreakLogic extends Logic
 	method void After(Component mgr, number sec, any fn)
 		-- 예약: sec초 뒤 fn. 그사이 스테이지가 끝나거나 패배하거나 새 판이 시작되면 버린다 (세대 번호 비교).
 		local gen = mgr._T.bkxGen or 0
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(mgr, function()
 			if (mgr._T.bkxGen or 0) == gen and self:Go(mgr) then fn() end
 		end, math.max(0.02, sec))
 	end
@@ -275,6 +275,7 @@ script BreakLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method void Say(Component mgr, string key, string text)
 		-- 확인용 로그 [BKX] (같은 key 는 2초에 1번).
+		_SimLogic:Proc(mgr, key)
 		local at = self:St(mgr).logAt
 		local now = _UtilLogic.ElapsedSeconds
 		if now < (at[key] or -99) then return end
@@ -438,7 +439,11 @@ script BreakLogic extends Logic
 		-- 추가 피해 표시: 이 피해로 난 치명타·처치는 다른 돌파의 횟수·연쇄에 들어가지 않는다 (BreakNewLogic.OnCrit·OnKill)
 		local prevHit = mgr._T.bkHit
 		mgr._T.bkHit = o.own ~= true
+		-- 스킬 시뮬레이션 통계: 이 피해의 주인 돌파
+		local prevNo = mgr._T.simNo
+		if mgr._T.sim ~= nil then mgr._T.simNo = (o.no or "") ~= "" and o.no or o.sim end
 		mgr:ApplySplashDamage(e, dmg, s.crit, yOff or 0)
+		mgr._T.simNo = prevNo
 		mgr._T.bkHit = prevHit
 		mgr:SwapDmgCtx(prevCtx)
 		mgr._T.brkSrc = prevBrk
@@ -839,7 +844,7 @@ script BreakLogic extends Logic
 					ps.storm = math.max(0, (ps.storm or 0) - delta)
 					if ps.storm <= 0 and h.ComboLv > 0 and h.Combo >= h:ComboCap() and #self:Targets(mgr, 1) > 0 then
 						ps.storm = self.StormEvery
-						self:Drop({ c = h, id = "", pct = self.StormPct, targets = self.StormTargets, wait = 0.35, castFx = self.StormFx, hitFx = self.StormHitFx, sound = self.StormSound })
+						self:Drop({ c = h, id = "", sim = "PS_Hero_B1", pct = self.StormPct, targets = self.StormTargets, wait = 0.35, castFx = self.StormFx, hitFx = self.StormHitFx, sound = self.StormSound })
 						self:Say(mgr, "PS_Hero_B1", "storm combo=" .. tostring(h.Combo))
 					end
 				elseif job == "Bishop" and (ps.festLeft or 0) > 0 then
@@ -883,7 +888,7 @@ script BreakLogic extends Logic
 			ps.gain = (ps.gain or 0) + n
 			while ps.gain >= self.SwordNeed do
 				ps.gain = ps.gain - self.SwordNeed
-				self:Drop({ c = h, id = "", pct = self.SwordPct, targets = self.SwordTargets, wait = 0.1, hitFx = self:Fx(self.SwordFx, self.SwordFxAlt), jitter = 0, sound = self.SwordSound })
+				self:Drop({ c = h, id = "", sim = "PS_Hero_B4", pct = self.SwordPct, targets = self.SwordTargets, wait = 0.1, hitFx = self:Fx(self.SwordFx, self.SwordFxAlt), jitter = 0, sound = self.SwordSound })
 				self:Say(mgr, "PS_Hero_B4", "sword left=" .. tostring(ps.gain))
 			end
 		end
@@ -922,7 +927,7 @@ script BreakLogic extends Logic
 		local ps = self:Ps(mgr, "Bishop")
 		if self:PHas(mgr, "Bishop", 1) then
 			for k = 1, n do
-				self:Drop({ c = h, id = "", pct = self.PillarPct, targets = 1, delay = 0.12 * k, wait = 0.3, fx = self.PillarFx, hitFx = self.PillarHitFx })
+				self:Drop({ c = h, id = "", sim = "PS_Bishop_B1", pct = self.PillarPct, targets = 1, delay = 0.12 * k, wait = 0.3, fx = self.PillarFx, hitFx = self.PillarHitFx })
 			end
 			self:Say(mgr, "PS_Bishop_B1", "pillar n=" .. tostring(n))
 		end
@@ -951,7 +956,7 @@ script BreakLogic extends Logic
 		-- 성스러운 분수: 비숍 앞에 6초, 1초마다 파티 1.5% 회복 + 앞 3명 60%.
 		local heal = self.FountainHealPct
 		local ally = self.FountainAllyFx
-		self:Field({ c = h, id = "", key = "PS_Bishop_B3", pct = self.FountainPct, targets = self.FountainTargets, dur = self.FountainDur + 0.05, interval = 1, at = "self",
+		self:Field({ c = h, id = "", sim = "PS_Bishop_B3", key = "PS_Bishop_B3", pct = self.FountainPct, targets = self.FountainTargets, dur = self.FountainDur + 0.05, interval = 1, at = "self",
 			intro = self.FountainIntroFx, introSec = 0.84, loop = self.FountainLoopFx, hitFx = self.FountainHitFx,
 			onTick = function(f)
 				for _, e in ipairs(mgr:Actors()) do
@@ -1000,8 +1005,8 @@ script BreakLogic extends Logic
 		if mgr == nil or not isvalid(e) then return end
 		if self:PHas(mgr, "NightLord", 1) then
 			local near = _StatusLogic:Nearest(mgr, e, self.MarkBoomTargets)
-			local o = { c = h, id = "", pct = self.MarkBoomPct, targets = self.MarkBoomTargets, hitFx = self.MarkBoomFx }
-			_TimerService:SetTimerOnce(function()
+			local o = { c = h, id = "", sim = "PS_NightLord_B1", pct = self.MarkBoomPct, targets = self.MarkBoomTargets, hitFx = self.MarkBoomFx }
+			_SimLogic:Once(mgr, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				for _, q in ipairs(near) do self:Hit(o, q, 1, 0.3) end
 			end, 0.34)
@@ -1009,7 +1014,7 @@ script BreakLogic extends Logic
 		end
 		if self:PHas(mgr, "NightLord", 3) then self:VenomHalf(mgr, h, e) end
 		if self:PHas(mgr, "NightLord", 2) and not again then
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(mgr, function()
 				if mgr.RunState ~= "FIGHT" or not self:Live(mgr, e) or h:Marks(e) > 0 then return end
 				local st = h:MonState(e)
 				st.noMarkTill = 0
@@ -1036,7 +1041,7 @@ script BreakLogic extends Logic
 		end
 		if total <= 0 then return end
 		local dmg = math.max(1, math.floor(total * 0.5 + 0.5))
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(mgr, function()
 			if mgr.RunState ~= "FIGHT" or not self:Live(mgr, e) then return end
 			_EffectService:PlayEffectAttached(self.VenomFx, e, Vector3(mgr:MonHeadX(e), mgr:MonHeadY(e, 1.1), 0), 0, Vector3(1, 1, 1), false)
 			_StatusLogic:Deal(e, "DotPoison", dmg, h.Entity, "N11", lv, " half")
@@ -1076,7 +1081,7 @@ script BreakLogic extends Logic
 							if now >= (st.reapAt or 0) then
 								st.reapAt = now + self.ReapEliteCd
 								h:SaveMon(e, st)
-								self:Hit({ c = h, id = "", pct = self.ReapElitePct, targets = 1, hitFx = fx, jitter = 0 }, e, 1, 0.5)
+								self:Hit({ c = h, id = "", sim = "PS_NightLord_B4", pct = self.ReapElitePct, targets = 1, hitFx = fx, jitter = 0 }, e, 1, 0.5)
 								self:Say(mgr, "PS_NightLord_B4", "elite hit " .. e.Name)
 							end
 						else
@@ -1119,7 +1124,7 @@ script BreakLogic extends Logic
 		local ball = self:Fx(self.PierceBall, self.PierceBallAlt)
 		if pierce then
 			for k = 1, n do
-				self:Fly({ c = h, id = "", pct = pct, targets = 3, clip = ball, delay = 0.35 + 0.08 * k, fallPer = self.PierceFall, minPct = self.PierceMin, hitFx = self.PierceHitFx,
+				self:Fly({ c = h, id = "", sim = "PS_Bowmaster_B1", pct = pct, targets = 3, clip = ball, delay = 0.35 + 0.08 * k, fallPer = self.PierceFall, minPct = self.PierceMin, hitFx = self.PierceHitFx,
 					eff = self:StormEffects(mgr), from = Vector2(0.3, 0.3 + 0.12 * (k % 3)) })
 			end
 			self:Say(mgr, "PS_Bowmaster_B1", "pierce n=" .. tostring(n) .. " pct=" .. tostring(pct))
@@ -1138,9 +1143,10 @@ script BreakLogic extends Logic
 				end
 				_EffectService:PlayEffect(self.PhantomInFx, h.Entity, pos, 0, Vector3(1, 1, 1), false, opt)
 				local body = _EffectService:PlayEffect(self.PhantomBodyFx, h.Entity, pos, 0, Vector3(1, 1, 1), true, opt)
-				_TimerService:SetTimerOnce(function() if (body or 0) ~= 0 then _EffectService:RemoveEffect(body) end end, 0.6 + 0.08 * n)
+				_SimLogic:Fx(mgr, body)
+				_SimLogic:Once(mgr, function() if (body or 0) ~= 0 then _EffectService:RemoveEffect(body) end end, 0.6 + 0.08 * n)
 				for k = 1, n do
-					local o = { c = h, id = "", pct = pct * self.PhantomPct / 100, clip = ball, delay = 0.4 + 0.08 * k + 0.05 * g, hitFx = self.PhantomHitFx, eff = self:StormEffects(mgr), from = Vector2(0.3 + dx, 0.45 + dy) }
+					local o = { c = h, id = "", sim = "PS_Bowmaster_B4", pct = pct * self.PhantomPct / 100, clip = ball, delay = 0.4 + 0.08 * k + 0.05 * g, hitFx = self.PhantomHitFx, eff = self:StormEffects(mgr), from = Vector2(0.3 + dx, 0.45 + dy) }
 					if pierce then
 						o.targets = 3
 						o.fallPer = self.PierceFall
@@ -1184,7 +1190,7 @@ script BreakLogic extends Logic
 			local now = _UtilLogic.ElapsedSeconds
 			if now >= (ps.overAt or 0) and mgr.RunState == "FIGHT" then
 				ps.overAt = now + self.OverloadCd
-				self:Drop({ c = h, id = "", pct = self.OverloadPct, all = true, wait = 0.05, hitFx = self.OverloadFx, sound = self.OverloadSound })
+				self:Drop({ c = h, id = "", sim = "PS_Viper_B1", pct = self.OverloadPct, all = true, wait = 0.05, hitFx = self.OverloadFx, sound = self.OverloadSound })
 				self:Say(mgr, "PS_Viper_B1", "overload")
 			end
 		end
@@ -1224,11 +1230,11 @@ script BreakLogic extends Logic
 		local now = _UtilLogic.ElapsedSeconds
 		if now < (ps.counterAt or 0) then return end
 		ps.counterAt = now + self.CounterCd
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(mgr, function()
 			if mgr.RunState ~= "FIGHT" or not isvalid(actor) or mgr:IsDown(actor) then return end
 			h:AddEnergy(self.CounterEnergy)
 			local hit = _UtilLogic:RandomDouble() * 100 < self.CounterChance
-			if hit then self:Chain({ c = h, id = "", pct = self.CounterPct, targets = 1, jumps = 0, hitFx = self.OverloadFx }) end
+			if hit then self:Chain({ c = h, id = "", sim = "PS_Viper_B2", pct = self.CounterPct, targets = 1, jumps = 0, hitFx = self.OverloadFx }) end
 			self:Say(mgr, "PS_Viper_B2", "energy=" .. tostring(h.Res) .. " counter=" .. tostring(hit))
 		end, 0.05)
 	end

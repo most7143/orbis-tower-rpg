@@ -707,6 +707,9 @@ script JobCombat extends Component
 	@ExecSpace("ServerOnly")
 	method boolean Equipped(string id)
 		-- 이번 판에 장착한 스킬인지.
+		-- 스킬 시뮬레이션: 꺼 둔 스킬은 장착하지 않은 것으로
+		local sm = self._T.mgr
+		if sm ~= nil and sm._T.sim ~= nil and self.Active and (sm.SkillLv[id] or 0) <= 0 then return false end
 		for _, e in ipairs(self._T.equip or {}) do
 			if e == id then return true end
 		end
@@ -1159,6 +1162,7 @@ script JobCombat extends Component
 			hx = self._T.mgr:MonHeadX(e)
 		end
 		st.markSerial = _EffectService:PlayEffectAttached(clip, e, Vector3(hx, hy, 0), 0, Vector3(1, 1, 1), true)
+		_SimLogic:Fx(self._T.mgr, st.markSerial)
 		self._T.markSeq = (self._T.markSeq or 0) + 1
 		st.markSeq = self._T.markSeq
 		self:SaveMon(e, st)
@@ -1170,7 +1174,7 @@ script JobCombat extends Component
 		-- 지속 시간이 지나면 표식·그림을 지운다 (그사이 터뜨려 새로 붙었으면 그 표식은 그대로)
 		local seq = st.markSeq
 		local target = e
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if not isvalid(target) then return end
 			local s2 = self:MonState(target)
 			if (s2.marks or 0) > 0 and s2.markSeq == seq then
@@ -1237,7 +1241,7 @@ script JobCombat extends Component
 		for k = 1, n do
 			local s = self:Strike("", pct, 0)
 			local tgt = list[((k - 1) % #list) + 1]
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				local x = tgt
 				if not isvalid(x) or (x:GetComponent("script.TowerMonster") or {}).IsDead then x = mgr:HeroMonster() end
@@ -1249,14 +1253,14 @@ script JobCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method number PartnerMul()
-		-- 스킬 V2 쉐도우 파트너(패시브2, 3차~): 따라하는 공격 피해 배율 (3차 0.5 / 4차 0.65 / 5차 0.7). 없으면 0.
+		-- 스킬 V2 쉐도우 파트너(패시브2): 따라하는 공격 피해 배율 (1·2차 0.4 / 3차 0.5 / 4차 0.65 / 5차 0.7). 없으면 0.
+		-- 2026-12-31: 상점 카드는 1차부터 나오는데 1·2차는 배율이 0이라 사도 효과가 없던 것을 고침
 		if self.JobId ~= "NightLord" or not self:Learned("N04") then return 0 end
 		-- 돌파 8 '그림자 폭발': 터진 뒤 1초 동안 분신이 없다
 		if self:Now() < (self._T.partnerHide or 0) then return 0 end
 		local t = self._T.tier or 0
-		local base = 0
+		local base = 0.4
 		if t >= 5 then base = 0.7 elseif t >= 4 then base = 0.65 elseif t >= 3 then base = 0.5 end
-		if base <= 0 then return 0 end
 		-- 2026-12-09 빌드 개편: 짙은 그림자 +0.15, 그림자 군주 +0.30, 그림자 급소(약점 노출 중) +0.25, 그림자 동조(지속 중) +0.20, 합계 상한 1.2
 		local m = base
 		local tags = {}
@@ -1303,6 +1307,7 @@ script JobCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void BrkLog(string id, string msg)
 		-- 돌파 발동 확인 로그 "[VRF] brk <OptionId> ..." (같은 돌파는 2초에 1번만).
+		_SimLogic:Proc(self._T.mgr, id)
 		local at = self._T.brkLogAt or {}
 		local now = self:Now()
 		if now < (at[id] or -99) then return end
@@ -1367,7 +1372,7 @@ script JobCombat extends Component
 		for k = 1, bHits do
 			local s = nil
 			if bSure then s = self:SureCritStrike("N30", sk.pct, bp.dmg or 0) else s = self:Strike("N30", sk.pct, bp.dmg or 0) end
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				local x = tg
 				if not isvalid(x) or (x:GetComponent("script.TowerMonster") or {}).IsDead then x = mgr:HeroMonster() end
@@ -1418,7 +1423,8 @@ script JobCombat extends Component
 			local sr = e.SpriteRendererComponent
 			if isvalid(sr) then eopt.SortingLayer = sr.SortingLayer end
 			local es = _EffectService:PlayEffectAttached(self.ExposeMobRUID, e, Vector3(mgr:MonHeadX(e), mgr:MonHeadY(e, 1.1), 0), 0, Vector3(1, 1, 1), true, eopt)
-			if (es or 0) ~= 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(es) end, 8) end
+			_SimLogic:Fx(self._T.mgr, es)
+			if (es or 0) ~= 0 then _SimLogic:Once(self, function() _EffectService:RemoveEffect(es) end, 8) end
 		end
 		-- 2026-12-25 개편: 약점 노출 표창 60% / 120% / 200% × 3 (CharPassiveTable V2)
 		local pct = self:PVal("V2")
@@ -1426,7 +1432,7 @@ script JobCombat extends Component
 		for k = 1, 3 do
 			local s = self:Strike("", pct, 0)
 			local target = e
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState == "FIGHT" and isvalid(target) then self:DealTo(target, s.dmg, s.crit, "", 1, 0.3 * k) end
 			end, 0.12 * k)
 		end
@@ -1969,6 +1975,7 @@ script JobCombat extends Component
 	method void PickActed(Component mgr, table skills, table list)
 		-- 동작(액션)이 있는 스킬 1개를 골라 list에 넣는다: 궁극기(게이지 가득) → 우선 시전 → 쿨타임형 → 마나형(비용 큰 것).
 		-- 4-D: 궁극기 게이지가 가득이면 이번 차례 동작 스킬은 궁극기 1개 (마나 소모·쿨타임 기록 없음, 바이퍼 에너지는 있는 만큼)
+		if mgr._T.sim ~= nil and not mgr._T.sim.auto then return end
 		if self:TryUltCast(list, false) then return end
 		local uid = self._T.ultId
 		local n0 = #list
@@ -2152,7 +2159,7 @@ script JobCombat extends Component
 			local info = r
 			local d = r.delay
 			info.delay = 0
-			_TimerService:SetTimerOnce(function() self:ApplyCast(mgr, info, target) end, d)
+			_SimLogic:Once(self, function() self:ApplyCast(mgr, info, target) end, d)
 			return
 		end
 		if r.buffSkill then
@@ -2211,7 +2218,7 @@ script JobCombat extends Component
 			local gained = 0
 			for k = 1, cnt do
 				local s = self:Strike("A14", mpct, 0)
-				_TimerService:SetTimerOnce(function()
+				_SimLogic:Once(self, function()
 					local mon = mgr:HeroMonster()
 					if mgr.RunState == "FIGHT" and isvalid(mon) then
 						-- 돌파 7 '등 뒤의 환영'이면 화살이 뒤에서 날아온다 (보통 타격 대신)
@@ -2275,7 +2282,7 @@ script JobCombat extends Component
 			if d <= 0 then
 				fn()
 			else
-				_TimerService:SetTimerOnce(fn, d)
+				_SimLogic:Once(self, fn, d)
 			end
 		end
 		if (r.partnerMul or 0) > 0 and not r.extra and not r.isPartner then
@@ -2298,7 +2305,7 @@ script JobCombat extends Component
 			local fin = r.finisher
 			local fx = r.fx
 			local tg = r.targets
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mon = mgr:HeroMonster()
 				if mgr.RunState ~= "FIGHT" or not isvalid(mon) then return end
 				local list = self:DealAs(r.id, false, mon, fin.dmg, fin.crit, fx, tg, 0.6)
@@ -2311,7 +2318,7 @@ script JobCombat extends Component
 			local dmg = math.floor(r.hitDmg[1] * r.echo / 100 + 0.5)
 			local fx = r.fx
 			local tg = r.targets or 1
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mon = mgr:HeroMonster()
 				if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs(r.id, false, mon, dmg, false, fx, tg, 0.5) end
 			end, (r.total or 0.3) + 0.35)
@@ -2319,7 +2326,7 @@ script JobCombat extends Component
 		if r.jackpot then
 			for k = 1, 7 do
 				local s = self:Strike("N01", 60, 0)
-				_TimerService:SetTimerOnce(function()
+				_SimLogic:Once(self, function()
 					local mon = mgr:HeroMonster()
 					if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealTo(mon, s.dmg, s.crit, r.fx, 1, 0.15 * k) end
 				end, 0.4 + 0.08 * k)
@@ -2362,11 +2369,11 @@ script JobCombat extends Component
 		end
 		if (p.pullLast or 0) > 0 then
 			local cnt = p.pullLast
-			_TimerService:SetTimerOnce(function() mgr:PullQueued(cnt) end, (r.total or 0.3))
+			_SimLogic:Once(self, function() mgr:PullQueued(cnt) end, (r.total or 0.3))
 		end
 		if r.recast then
 			local sk = r.sk
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				local again = self:MakeCast(sk)
 				again.recast = false
@@ -2430,11 +2437,11 @@ script JobCombat extends Component
 			local hit = h
 			local d = ((r.delays or {})[h] or (h - 1) * (r.gap or 0.12)) + delay
 			if rear then
-				_TimerService:SetTimerOnce(function() self:RearHit(cp, hit) end, d)
+				_SimLogic:Once(self, function() self:RearHit(cp, hit) end, d)
 			elseif useBall then
-				_TimerService:SetTimerOnce(function() tp:LaunchBall(self, mgr, cp, hit) end, d)
+				_SimLogic:Once(self, function() tp:LaunchBall(self, mgr, cp, hit) end, d)
 			else
-				_TimerService:SetTimerOnce(function() self:ApplyHit(cp, target, hit) end, d)
+				_SimLogic:Once(self, function() self:ApplyHit(cp, target, hit) end, d)
 			end
 		end
 		-- 스로우 블래스팅 돌파 3 '그림자 부적': 분신 투척 적중도 카운트
@@ -2736,7 +2743,8 @@ script JobCombat extends Component
 			local bid, ruid = string.match(entry, "^([^:]+):(%x+)$")
 			if bid == sk.id and ruid ~= nil and dur > 0 then
 				local serial = _EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true, { FlipX = self.Entity.TransformComponent.Scale.x > 0, SyncFlip = true })
-				_TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, dur)
+				_SimLogic:Fx(self._T.mgr, serial)
+				_SimLogic:Once(self, function() _EffectService:RemoveEffect(serial) end, dur)
 			end
 		end
 		if (p.atk or 0) > 0 then mgr:AddBuff("job" .. sk.id .. "atk", "AtkPct", p.atk, dur, 0) end
@@ -2834,7 +2842,7 @@ script JobCombat extends Component
 		for k = 1, 3 do
 			for h = 1, 2 do
 				local s = self:Strike("N08", 40, 0)
-				_TimerService:SetTimerOnce(function()
+				_SimLogic:Once(self, function()
 					local mon = mgr:HeroMonster()
 					if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealTo(mon, s.dmg, s.crit, fx, 1, 0.2 * k) end
 				end, 0.33 + 0.09 * (h - 1) + 0.05 * k)
@@ -2852,7 +2860,7 @@ script JobCombat extends Component
 		local opt = { FlipX = face > 0 }
 		_EffectService:PlayEffect(self.BookSummonedRUID, self.Entity, pos, 0, Vector3(1, 1, 1), false, opt)
 		local serial = 0
-		_TimerService:SetTimerOnce(function() serial = _EffectService:PlayEffect(self.BookStandRUID, self.Entity, pos, 0, Vector3(1, 1, 1), true, opt) end, 1.53)
+		_SimLogic:Once(self, function() serial = _EffectService:PlayEffect(self.BookStandRUID, self.Entity, pos, 0, Vector3(1, 1, 1), true, opt) _SimLogic:Fx(self._T.mgr, serial) end, 1.53)
 		self:Sfx(sk.a.useSound)
 		-- 2026-12-09 비전서 돌파: 궁극기 경로라 Params 대신 Flag를 직접 읽는다
 		local fMark = self:Flag("N15", "arcaneMark")
@@ -2872,7 +2880,7 @@ script JobCombat extends Component
 			self:PlayShadowAura()
 		end
 		for k = 0, volleys - 1 do
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mon = mgr:HeroMonster()
 				if mgr.RunState ~= "FIGHT" or not isvalid(mon) then return end
 				_BreakNewLogic:BookVolley(self)
@@ -2898,7 +2906,7 @@ script JobCombat extends Component
 				for j = 1, 6 + wide do
 					local tgt = list[((j - 1) % #list) + 1]
 					local s = self:Strike("N15", sk.pct, vb)
-					_TimerService:SetTimerOnce(function()
+					_SimLogic:Once(self, function()
 						if mgr.RunState == "FIGHT" and isvalid(tgt) then
 							local hit = self:DealAs("N15", false, tgt, s.dmg, s.crit, self.MarkBurstHitRUID, 1, 0.1 * j)
 							-- 돌파 5 '독안개 비전서': 맞은 적 맹독 1 (적마다 일제 발사당 1회)
@@ -2924,7 +2932,7 @@ script JobCombat extends Component
 					for j = 1, 6 + wide do
 						local tgt = list[((j - 1) % #list) + 1]
 						local s = self:Strike("N15", sk.pct * pm, vb)
-						_TimerService:SetTimerOnce(function()
+						_SimLogic:Once(self, function()
 							if mgr.RunState == "FIGHT" and isvalid(tgt) then self:DealAs("N15", true, tgt, s.dmg, s.crit, self.MarkBurstHitRUID, 1, 0.1 * j + 0.05) end
 						end, 0.09 + 0.03 * j)
 					end
@@ -2932,7 +2940,7 @@ script JobCombat extends Component
 				end
 			end, 1.89 + 0.99 * k)
 		end
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if serial ~= 0 then _EffectService:RemoveEffect(serial) end
 			_EffectService:PlayEffect(self.BookDieRUID, self.Entity, pos, 0, Vector3(1, 1, 1), false, opt)
 			-- 돌파 1 '비전 표식': 끝 폭발 때 필드 표식을 전부 터뜨린다
@@ -2953,7 +2961,7 @@ script JobCombat extends Component
 			end
 			for h = 1, 3 do
 				local s = self:Strike("N15", 400, vbEnd)
-				_TimerService:SetTimerOnce(function()
+				_SimLogic:Once(self, function()
 					local mon = mgr:HeroMonster()
 					if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs("N15", false, mon, s.dmg, s.crit, self.BookHitRUID, 12 + wide, 0.2 * h) end
 				end, 0.81 + 0.09 * (h - 1))
@@ -3148,6 +3156,7 @@ script JobCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void TickAuto(Component mgr)
 		-- Auto(쿨타임마다 자동 버프)·Guard(위기 시 자동)·Buff형 Cooldown 스킬.
+		if mgr._T.sim ~= nil and not mgr._T.sim.auto then return end
 		if mgr.RunState ~= "FIGHT" then return end
 		local hp = mgr:ActorHp(self.Entity)
 		local maxHp = mgr:ActorMaxHp(self.Entity)
@@ -3254,7 +3263,7 @@ script JobCombat extends Component
 		if self._T.sureCritNext and not self:On("N09") then
 			self._T.sureCrit = true
 			self._T.sureCritNext = false
-			_TimerService:SetTimerOnce(function() self._T.sureCrit = false end, 1.5)
+			_SimLogic:Once(self, function() self._T.sureCrit = false end, 1.5)
 		end
 	end
 
@@ -3396,7 +3405,7 @@ script JobCombat extends Component
 			local ruid = dfx[d]
 			if loaded > 0 and k == #shown and lfx[d] ~= nil then ruid = lfx[d] end
 			if ruid ~= nil then
-				_TimerService:SetTimerOnce(function() self:ShowDiceFx(ruid) end, 0.96 + (k - 1) * 0.5)
+				_SimLogic:Once(self, function() self:ShowDiceFx(ruid) end, 0.96 + (k - 1) * 0.5)
 			end
 		end
 		local sk = self._T.skills.V22
@@ -3457,7 +3466,7 @@ script JobCombat extends Component
 		for k, d in ipairs(dice) do
 			local ruid = dfx[d]
 			if ruid ~= nil then
-				_TimerService:SetTimerOnce(function() self:ShowDiceFx(ruid) end, 0.1 + (k - 1) * 0.5)
+				_SimLogic:Once(self, function() self:ShowDiceFx(ruid) end, 0.1 + (k - 1) * 0.5)
 			end
 		end
 		log("[VRF] viper bonus dice src=" .. src .. " eyes=" .. table.concat(dice, ",") .. " dur=" .. tostring(dur) .. " same=" .. tostring(same) .. " mul=" .. tostring(mul))
@@ -3500,13 +3509,14 @@ script JobCombat extends Component
 			local orbScale = Vector3(0.5, 0.5, 1)
 			if self.EnergyOrbBallRUID ~= "" then _EffectService:PlayEffect(self.EnergyOrbBallRUID, self.Entity, pos, 0, orbScale, false, opt) end
 			local delay = self.EnergyOrbBallRUID ~= "" and 0.72 or 0
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local orbS = _EffectService:PlayEffect(self.EnergyOrbLoopRUID, self.Entity, pos, 0, orbScale, true, opt)
-				if (orbS or 0) ~= 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(orbS) end, 4.3 - delay) end
+				_SimLogic:Fx(self._T.mgr, orbS)
+				if (orbS or 0) ~= 0 then _SimLogic:Once(self, function() _EffectService:RemoveEffect(orbS) end, 4.3 - delay) end
 			end, delay)
 		end
 		for k = 1, 8 do
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
 				local mon = mgr:HeroMonster()
 				if not isvalid(mon) then return end
@@ -3614,7 +3624,7 @@ script JobCombat extends Component
 		for k = 1, n do
 			local s = self:Strike("A11", 250, 0)
 			_EffectService:PlayEffectAttached(self.IlluBurstRUID, self.Entity, Vector3(-0.4 * k, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mon = mgr:HeroMonster()
 				if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs("A11", false, mon, s.dmg, s.crit, self.MirageHitRUID, 1, 0.15 * k) end
 			end, 0.12 * k)
@@ -3761,7 +3771,7 @@ script JobCombat extends Component
 			if n > 0 and dmg > 0 then
 				local fx = self.MirageHitRUID
 				for k = 1, n do
-					_TimerService:SetTimerOnce(function()
+					_SimLogic:Once(self, function()
 						local mon = mgr:HeroMonster()
 						if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs("A06", false, mon, dmg, false, fx, 1, 0.3) end
 					end, (r.total or 0.3) + 0.35 + 0.1 * (k - 1))

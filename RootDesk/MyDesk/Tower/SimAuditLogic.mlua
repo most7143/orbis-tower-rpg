@@ -1,0 +1,354 @@
+@Logic
+script SimAuditLogic extends Logic
+
+	-- 돌파 검수 도구 (시뮬레이션 판에서만 동작, 서버). 돌파를 하나만 켜고 실제 전투를 돌려 끈 상태(기준)와 달라진 값을 [AUD] 로그로 남긴다.
+	-- 한 줄 = "고른 스킬;함께 켤 스킬(,);잴 돌파;깃발;초;늘 켤 돌파(,)". 잴 돌파가 비면 기준 측정.
+	-- 깃발: k 중간에 몬스터 처치 · h 체력 40%로 시작 · z 자원 0으로 시작(기본은 가득) · P 파티원과 함께 · D 중간에 파티원 쓰러뜨리기 · b 보스 · r 중간에 쿨타임 초기화 · l 몬스터 체력 10% · c 2.5초마다 다시 시전 · s 중간에 끝내기(지속 0)
+
+	@ExecSpace("ServerOnly")
+	method void Start(string job, string lines)
+		-- 검수 시작. lines 는 줄바꿈으로 나눈 시험 목록.
+		local mgr = _BreakLogic:TestMgr()
+		if mgr == nil or mgr._T.sim == nil then
+			log("[AUD] no sim run")
+			return
+		end
+		local q = {}
+		for l in string.gmatch(lines, "[^\n]+") do table.insert(q, l) end
+		self._T.q = q
+		self._T.i = 0
+		self._T.job = job
+		self._T.base = self._T.base or {}
+		self._T.cur = nil
+		self._T.on = true
+		log("[AUD] start " .. job .. " n=" .. tostring(#q))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Stop()
+		-- 검수 중지.
+		self._T.on = false
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Next(Component mgr)
+		-- 다음 시험을 준비한다.
+		self._T.i = self._T.i + 1
+		local l = self._T.q[self._T.i]
+		if l == nil then
+			self._T.on = false
+			log("[AUD] end " .. self._T.job)
+			return
+		end
+		local f = {}
+		for s in string.gmatch(l .. ";", "([^;]*);") do table.insert(f, s) end
+		local c = { sel = f[1], sup = f[2] or "", br = f[3] or "", flag = f[4] or "", win = tonumber(f[5]) or 9, pre = f[6] or "", t = 0, st = 0, max = {}, sum = {}, n = 0, gain = {}, use = {}, last = {}, casts = {}, cdv = {}, heal = 0, hurt = 0, hurtN = 0, move = 0, pos = {}, mid = false }
+		local sim = mgr._T.sim
+		local party = string.find(c.flag, "P", 1, true) ~= nil
+		local changed = sim.job ~= self._T.job or sim.party ~= party
+		sim.party = party
+		local again = sim.count ~= 5
+		sim.job = self._T.job
+		sim.sel = c.sel
+		sim.on = {}
+		sim.on[c.sel] = true
+		for s in string.gmatch(c.sup, "[^,]+") do sim.on[s] = true end
+		sim.br = {}
+		for s in string.gmatch(c.br .. "," .. c.pre, "[^,]+") do sim.br[s] = true end
+		sim.count = 5
+		local boss = string.find(c.flag, "b", 1, true) ~= nil
+		if sim.boss ~= boss or again then
+			sim.boss = boss
+			_SimLogic:Respawn(mgr)
+			c.wait = 4
+		end
+		_SimLogic:Apply(mgr, changed)
+		self._T.cur = c
+	end
+
+	@ExecSpace("ServerOnly")
+	method Component Hero(Component mgr)
+		-- 지금 직업의 전투 컴포넌트.
+		return mgr:MainHero()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Fill(Component mgr, table c, Component h, boolean first)
+		-- 조건 만들기 (시작·중간).
+		local z = string.find(c.flag, "z", 1, true) ~= nil
+		if h.JobId == "Hero" then h.Combo = z and 0 or h:ComboCap()
+		elseif h.JobId == "Bishop" then h.HolyWater = z and 0 or h:HolyMax()
+		elseif h.JobId == "NightLord" then
+			if not z then
+				for _, e in ipairs(_BreakLogic:Targets(mgr, 99)) do
+					local ms = h:MonState(e)
+					ms.noMarkTill = 0
+					h:SaveMon(e, ms)
+					h:AddMarks(e, 1)
+				end
+			end
+		else h.Res = z and 0 or h.ResMax end
+		if h._T.ultId ~= nil and mgr._T.sim.on[h._T.ultId] then h.UltGauge = h.UltMax end
+		if string.find(c.flag, "h", 1, true) ~= nil then mgr.PlayerHp = math.floor(mgr.PlayerMaxHp * 0.4)
+			for i = 1, 2 do
+				if not mgr:MateDown(i) then mgr:SetMateHp(i, math.floor(mgr:MateMax(i) * 0.4)) end
+			end
+		end
+		if not first then
+			if string.find(c.flag, "k", 1, true) ~= nil then _SimLogic:Kill(mgr) end
+			if string.find(c.flag, "D", 1, true) ~= nil then _SimLogic:Down(mgr) end
+			if string.find(c.flag, "r", 1, true) ~= nil then h._T.cd = {} end
+			if string.find(c.flag, "s", 1, true) ~= nil then
+				for k, _ in pairs(h._T.till or {}) do h._T.till[k] = _UtilLogic.ElapsedSeconds + 0.05 end
+				if h._T.summon ~= nil then h._T.summon.left = 0.05 end
+				for _, s in pairs(h._T.summons or {}) do s.left = 0.05 end
+			end
+		end
+		c.last = {}
+		c.hp = nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CastNow(Component mgr, table c)
+		-- 고른 스킬을 시전. 늘 켜져 있는 패시브면 함께 켠 첫 스킬(주력)을 대신 시전해 발동 기회를 만든다.
+		local sim = mgr._T.sim
+		local sk = mgr._T.skillById[c.sel]
+		local id = c.sel
+		if sk == nil or (sk.trigger == "Passive" and not (id == "B31" or id == "B32" or id == "V22")) then id = string.match(c.sup, "^[^,]+") or id end
+		local keep = sim.sel
+		sim.sel = id
+		_SimLogic:Cast(mgr)
+		sim.sel = keep
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Put(table c, table seen, string k, number v)
+		-- 표본 한 값: 같은 이름이면 이번 표본에서 큰 값.
+		if seen[k] == nil or v > seen[k] then seen[k] = v end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Flat(table c, table seen, string name, any v, integer depth)
+		-- 표를 이름=숫자로 편다. 몬스터·사용자 Id 는 # 으로 합치고, 절대 시각은 남은 시간으로 바꾼다.
+		local ty = type(v)
+		if ty == "number" then
+			local now = _UtilLogic.ElapsedSeconds
+			if v > 60 and v > now - 90 and v < now + 90 then v = math.max(0, v - now) end
+			if v > 100000 then return end
+			self:Put(c, seen, name, v)
+		elseif ty == "boolean" then
+			self:Put(c, seen, name, v and 1 or 0)
+		elseif ty == "table" and depth > 0 then
+			if type(v.key) == "string" and type(v.value) == "number" then
+				self:Put(c, seen, name .. "." .. tostring(v.tag or "") .. "." .. v.key, v.value)
+				return
+			end
+			local cnt = 0
+			for k, x in pairs(v) do
+				cnt = cnt + 1
+				if cnt > 40 then break end
+				local kk = tostring(k)
+				if kk == "cast" or kk == "serials" or string.find(kk, "0x", 1, true) ~= nil then continue end
+				if type(k) == "number" or #kk > 24 then kk = "#" end
+				self:Flat(c, seen, name .. "." .. kk, x, depth - 1)
+			end
+			self:Put(c, seen, name .. ".N", cnt)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Sample(Component mgr, table c, Component h)
+		-- 0.1초마다 한 표본.
+		local seen = {}
+		local t = h._T
+		for _, k in ipairs({ "till", "debuff", "summon", "summons", "counter", "mon", "infinity", "miracle", "markPct", "blastCount", "partnerOn", "diceSum", "bonusEyes", "illu", "sharpOn", "squadN", "bleed", "swordSet", "illusionStack", "shots", "gKey" }) do
+			if t[k] ~= nil then self:Flat(c, seen, k, t[k], 3) end
+		end
+		local m = mgr._T
+		for _, k in ipairs({ "buffs", "actorBuffs", "guards", "shield", "mateShield", "v2vuln", "blocks", "bkx", "bk2" }) do
+			if m[k] ~= nil then self:Flat(c, seen, "m." .. k, m[k], 3) end
+		end
+		for _, e in ipairs(mgr:LiveMonsters()) do
+			local mc = e:GetComponent("script.TowerMonster")
+			if mc ~= nil then
+				if mc._T.st ~= nil then self:Flat(c, seen, "st", mc._T.st, 3) end
+				self:Put(c, seen, "mon.taken", _StatusLogic:DamageTakenMul(e))
+				self:Put(c, seen, "mon.poison", _StatusLogic:PoisonStacks(e))
+				local x = e.TransformComponent.Position.x
+				local px = c.pos[e.Id]
+				if px ~= nil and x - px > 0.12 then c.move = c.move + (x - px) end
+				if px ~= nil and px - x > 0.35 then c.pull = (c.pull or 0) + (px - x) end
+				c.pos[e.Id] = x
+			end
+		end
+		if mgr._T.sim.party then
+			for k, e in ipairs(mgr:Actors()) do
+				local n = "P" .. tostring(k) .. "."
+				local st = _SimLogic:StatOf(mgr, e)
+				for i, nm in ipairs({ "atk", "crit", "dmg", "critdmg", "speed", "taken" }) do self:Put(c, seen, n .. nm, st[i]) end
+				self:Put(c, seen, n .. "shield", mgr:ShieldOf(e))
+				self:Put(c, seen, n .. "hp%", mgr:ActorHp(e) / math.max(1, mgr:ActorMaxHp(e)) * 100)
+				if k > 1 then self:Put(c, seen, n .. "down", mgr:MateDown(k - 1) and 1 or 0) end
+			end
+		end
+		-- 자원 얻음·씀
+		for _, k in ipairs({ "Combo", "HolyWater", "Res", "Mana", "UltGauge" }) do
+			local ok, v = pcall(function() return h[k] end)
+			if ok and type(v) == "number" then
+				local p = c.last[k]
+				if p ~= nil and v > p then c.gain[k] = (c.gain[k] or 0) + v - p end
+				if p ~= nil and v < p then c.use[k] = (c.use[k] or 0) + p - v end
+				c.last[k] = v
+			end
+		end
+		local hp = mgr.PlayerHp
+		if c.hp ~= nil then
+			if hp > c.hp then c.heal = c.heal + hp - c.hp end
+			if hp < c.hp then
+				c.hurt = c.hurt + c.hp - hp
+				c.hurtN = c.hurtN + 1
+			end
+		end
+		c.hp = hp
+		for k, v in pairs(t.cd or {}) do
+			if type(v) == "number" then
+				local p = c.cdv[k] or 0
+				if v > p + 0.3 then
+					c.casts[k] = (c.casts[k] or 0) + 1
+					seen["cd." .. k] = v
+				elseif p - v > 0.5 then
+					self:Put(c, seen, "cdcut." .. k, p - v)
+				end
+				c.cdv[k] = v
+			end
+		end
+		c.n = c.n + 1
+		for k, v in pairs(seen) do
+			c.sum[k] = (c.sum[k] or 0) + v
+			if c.max[k] == nil or v > c.max[k] then c.max[k] = v end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Report(Component mgr, table c)
+		-- 결과 한 건을 로그로. 기준이면 저장하고, 돌파면 기준과 달라진 상태 값만 적는다.
+		local sim = mgr._T.sim
+		local key = c.sel .. ";" .. c.sup .. ";" .. c.flag .. ";" .. c.pre .. ";" .. tostring(c.win)
+		local parts = {}
+		for k, r in pairs(sim.src) do table.insert(parts, k .. "=" .. string.format("%.0f", r.dmg) .. "/" .. tostring(r.n)) end
+		table.sort(parts)
+		local proc = {}
+		for k, v in pairs(sim.proc) do table.insert(proc, k .. "=" .. tostring(v)) end
+		local function kv(t)
+			local o = {}
+			for k, v in pairs(t) do table.insert(o, k .. "=" .. string.format("%.4g", v)) end
+			table.sort(o)
+			return table.concat(o, ",")
+		end
+		local id = (c.br ~= "" and c.br or "BASE") .. "|" .. key
+		log("[AUD] R|" .. id .. "|t=" .. string.format("%.1f", sim.time) .. "|src " .. table.concat(parts, ",") .. "|proc " .. table.concat(proc, ",") .. "|crit " .. string.format("%.2f", sim.hits > 0 and sim.crits / sim.hits or 0)
+			.. "|heal " .. string.format("%.0f", c.heal) .. "|hurt " .. string.format("%.0f", c.hurt) .. "/" .. tostring(c.hurtN) .. "|gain " .. kv(c.gain) .. "|use " .. kv(c.use) .. "|casts " .. kv(c.casts) .. "|move " .. string.format("%.1f", c.move) .. "/" .. string.format("%.1f", c.pull or 0))
+		local n = math.max(1, c.n)
+		if c.br == "" then
+			self._T.base[key] = { max = c.max, sum = c.sum, n = n }
+			return
+		end
+		local b = self._T.base[key]
+		if b == nil then return end
+		local d = {}
+		local all = {}
+		for k, _ in pairs(c.max) do all[k] = true end
+		for k, _ in pairs(b.max) do all[k] = true end
+		for k, _ in pairs(all) do
+			local a1, b1 = c.max[k] or 0, b.max[k] or 0
+			local a2, b2 = (c.sum[k] or 0) / n, (b.sum[k] or 0) / b.n
+			local big = math.max(math.abs(a1), math.abs(b1))
+			if big > 0 and (math.abs(a1 - b1) / big > 0.12 or math.abs(a2 - b2) / math.max(math.abs(a2), math.abs(b2), 0.0001) > 0.45) then
+				table.insert(d, k .. ":" .. string.format("%.4g", b1) .. ">" .. string.format("%.4g", a1) .. "(" .. string.format("%.3g", b2) .. ">" .. string.format("%.3g", a2) .. ")")
+			end
+		end
+		table.sort(d)
+		local line = ""
+		for _, s in ipairs(d) do
+			if #line + #s > 1500 then
+				log("[AUD] D|" .. id .. "|" .. line)
+				line = ""
+			end
+			line = line .. s .. " "
+		end
+		log("[AUD] D|" .. id .. "|" .. line)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnUpdate(number delta)
+		-- 시험 진행.
+		if self._T.on ~= true then return end
+		local mgr = _BreakLogic:TestMgr()
+		if mgr == nil or mgr._T.sim == nil then
+			self._T.on = false
+			log("[AUD] stopped: no sim")
+			return
+		end
+		local c = self._T.cur
+		if c == nil then
+			self:Next(mgr)
+			return
+		end
+		if c.wait ~= nil then
+			c.wait = c.wait - delta
+			if c.wait <= 0 then
+				c.wait = nil
+				_SimLogic:Apply(mgr, false)
+			end
+			return
+		end
+		if mgr.RunState ~= "FIGHT" or not isvalid(mgr._T.monster) or not mgr:InHitZone(mgr._T.monster) then
+			c.idle = (c.idle or 0) + delta
+			if c.idle > 12 then
+				log("[AUD] R|" .. c.br .. "|SKIP state=" .. mgr.RunState)
+				self._T.cur = nil
+			end
+			return
+		end
+		local h = self:Hero(mgr)
+		if h == nil then return end
+		c.t = c.t + delta
+		if c.go == nil then
+			if c.t < 0.2 then return end
+			c.go = true
+			_SimLogic:ResetStat(mgr)
+			self:Fill(mgr, c, h, true)
+			if string.find(c.flag, "l", 1, true) ~= nil then c.low = true end
+			if h._T.ultId ~= c.sel then self:CastNow(mgr, c) end
+		end
+		if c.low then
+			for _, e in ipairs(mgr:LiveMonsters()) do
+				local mc = e:GetComponent("script.TowerMonster")
+				if mc.Hp > mc.MaxHp * 0.12 then mc.Hp = mc.MaxHp * 0.12 end
+			end
+			if mgr.MonsterHp > mgr.MonsterMaxHp * 0.12 then mgr.MonsterHp = mgr.MonsterMaxHp * 0.12 end
+		end
+		-- c: 2.5초마다 고른 스킬을 다시 시전 (확률 돌파를 여러 번 보려고)
+		if string.find(c.flag, "c", 1, true) ~= nil then
+			c.re = (c.re or 2.5) - delta
+			if c.re <= 0 then
+				c.re = 2.5
+				if h.JobId == "Hero" then h.Combo = h:ComboCap() end
+				if h._T.ultId == c.sel then h.UltGauge = h.UltMax else self:CastNow(mgr, c) end
+			end
+		end
+		c.st = c.st - delta
+		if c.st <= 0 then
+			c.st = 0.1
+			self:Sample(mgr, c, h)
+		end
+		if not c.mid and c.t > c.win * 0.5 then
+			c.mid = true
+			self:Fill(mgr, c, h, false)
+		end
+		if c.t >= c.win then
+			self:Report(mgr, c)
+			self._T.cur = nil
+		end
+	end
+end

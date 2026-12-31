@@ -844,6 +844,9 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method boolean Equipped(string id)
 		-- 이번 판에 장착한 스킬인지.
+		-- 스킬 시뮬레이션: 꺼 둔 스킬은 장착하지 않은 것으로
+		local sm = self._T.mgr
+		if sm ~= nil and sm._T.sim ~= nil and self.Active and (sm.SkillLv[id] or 0) <= 0 then return false end
 		for _, e in ipairs(self._T.equip or {}) do
 			if e == id then return true end
 		end
@@ -1247,6 +1250,7 @@ script HeroCombat extends Component
 	method void PickActed(Component mgr, table skills, table list)
 		-- 동작(액션)이 있는 스킬 1개를 골라 list에 넣는다: 궁극기(게이지 가득) → 우선 시전 → 쿨타임형 → 마나형(비용 큰 것).
 		-- 4-D: 궁극기 게이지가 가득이면 이번 차례 동작 스킬은 궁극기 1개 (마나 소모·쿨타임 기록 없음)
+		if mgr._T.sim ~= nil and not mgr._T.sim.auto then return end
 		if self:TryUltCast(list, false) then return end
 		local uid = self._T.ultId
 		local n0 = #list
@@ -1676,7 +1680,7 @@ script HeroCombat extends Component
 				mgr:ApplySplashDamage(e, r.hitDmg[hit] or 0, r.hitCrit[hit] == true, (hit - 1) * self.HitNumGap)
 				mgr:ClearHitSrc(prevSrc)
 			end
-			if h == 1 then fn() else _TimerService:SetTimerOnce(fn, (h - 1) * (r.gap or 0.06)) end
+			if h == 1 then fn() else _SimLogic:Once(self, fn, (h - 1) * (r.gap or 0.06)) end
 		end
 	end
 
@@ -2191,6 +2195,8 @@ script HeroCombat extends Component
 		if rk == nil or not self:Equipped("H33") then return end
 		local need = 8
 		if self:Has("H33", 2) then need = 6 end
+		-- 콤보 최대가 5인 낮은 레벨(전용 패시브 1단계)에서도 발동하게: 필요한 수는 콤보 최대를 넘지 않는다
+		need = math.min(need, self:ComboCap())
 		if not force and self.Combo < need then return end
 		r.v2Rift = true
 		r.riftNew = true
@@ -2358,7 +2364,7 @@ script HeroCombat extends Component
 		else
 			for h = 1, #rec.dmg do
 				local hit = h
-				_TimerService:SetTimerOnce(function() self:ApplyHit(r2, live, hit) end, math.max(0.01, (h - 1) * (r.gap or 0.06)))
+				_SimLogic:Once(self, function() self:ApplyHit(r2, live, hit) end, math.max(0.01, (h - 1) * (r.gap or 0.06)))
 			end
 		end
 		-- 재발동도 검술 1회로 소환검 충전
@@ -2386,7 +2392,7 @@ script HeroCombat extends Component
 			for k, v in pairs(r) do r3[k] = v end
 			r3.chain = (r.chain or 0) + 1
 			log("[VRF] brk H08_B5 chain=" .. tostring(r3.chain))
-			_TimerService:SetTimerOnce(function() self:PlayRecast(mgr, r3, live) end, #rec.dmg * (r.gap or 0.06) + self.RecastDelay)
+			_SimLogic:Once(self, function() self:PlayRecast(mgr, r3, live) end, #rec.dmg * (r.gap or 0.06) + self.RecastDelay)
 		end
 	end
 
@@ -2396,7 +2402,7 @@ script HeroCombat extends Component
 		_BreakNewLogic:HeroAfter(self, r, target)
 		for _, a in ipairs(r.after or {}) do
 			local info = a
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local hitList = {}
 				-- 추가타의 주인 스킬(파이널 어택·공간의 상처는 자기 자신)로 표시해 공통 돌파 '사냥'을 본다
 				_BreakLogic:Under(self._T.mgr, info.src or r.id, function() hitList = self:ApplyExtra(target, info.dmg, info.fx, false, r.hitSound, info.targets or r.targets or 1) end)
@@ -2588,7 +2594,7 @@ script HeroCombat extends Component
 			if h == 1 then
 				self:ApplyHit(r, target, 1)
 			else
-				_TimerService:SetTimerOnce(function() self:ApplyHit(r, target, hit) end, (h - 1) * gap)
+				_SimLogic:Once(self, function() self:ApplyHit(r, target, hit) end, (h - 1) * gap)
 			end
 		end
 		-- 재발동으로 다시 쏜 발사체는 타격만
@@ -2616,7 +2622,7 @@ script HeroCombat extends Component
 		-- 재발동: 이번 타수가 끝난 뒤 같은 스킬 한 번 더
 		if r.recast ~= nil then
 			local info = r
-			_TimerService:SetTimerOnce(function() self:PlayRecast(mgr, info, target) end, n * (r.gap or 0.06) + self.RecastDelay)
+			_SimLogic:Once(self, function() self:PlayRecast(mgr, info, target) end, n * (r.gap or 0.06) + self.RecastDelay)
 		end
 		if r.valhalla ~= nil then
 			local v = r.valhalla
@@ -2631,7 +2637,7 @@ script HeroCombat extends Component
 			end
 		end
 		if r.comaField and n > 0 then
-			_TimerService:SetTimerOnce(function() self:StartComaField(target) end, self.ComaFieldDelay)
+			_SimLogic:Once(self, function() self:StartComaField(target) end, self.ComaFieldDelay)
 		end
 		-- 디버프·자상: 첫 타에 실제로 맞은 몬스터(맨 앞 + 범위 안 대기열)마다 확률로 (DebuffTable Chance)
 		if n > 0 and (r.debuff ~= nil or (r.bleedAdd or 0) > 0) then
@@ -2663,7 +2669,7 @@ script HeroCombat extends Component
 					self:ApplySkillStatus(sid, now, key)
 					log("[VRF] hero status carry " .. sid .. " to=" .. now.Name .. " at=0")
 				else
-					_TimerService:SetTimerOnce(function()
+					_SimLogic:Once(self, function()
 						local m = mgr:HeroMonster()
 						if m ~= target and self:Alive(m) then
 							self:ApplySkillStatus(sid, m, key)
@@ -2677,7 +2683,7 @@ script HeroCombat extends Component
 		end
 		if r.rageBurst and n > 0 then
 			local info = r
-			_TimerService:SetTimerOnce(function() self:RageBurst(info, target) end, n * (r.gap or 0.06) + 0.1)
+			_SimLogic:Once(self, function() self:RageBurst(info, target) end, n * (r.gap or 0.06) + 0.1)
 		end
 	end
 
@@ -2713,7 +2719,7 @@ script HeroCombat extends Component
 			if h == 1 then
 				self:ApplyHit(burst, target, 1)
 			else
-				_TimerService:SetTimerOnce(function() self:ApplyHit(burst, target, hit) end, (h - 1) * gap)
+				_SimLogic:Once(self, function() self:ApplyHit(burst, target, hit) end, (h - 1) * gap)
 			end
 		end
 		log("[VRF] raging burst stacks=" .. tostring(n))
@@ -2889,19 +2895,19 @@ script HeroCombat extends Component
 		-- 발할라 추가타: 영웅 혼령 베기 그림(1121055 summon/attack1~6 중 하나)을 몬스터 앞에 그리고 0.3초 뒤 피해 (돌파 1 콤보, 돌파 4 자상).
 		local list = {}
 		for ruid in string.gmatch(self.ValhallaSlashRUIDs, "[^|]+") do table.insert(list, ruid) end
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if not self:Alive(target) then return end
 			local ruid = list[_UtilLogic:RandomIntegerRange(1, #list)]
 			local wp = target.TransformComponent.WorldPosition
 			_EffectService:PlayEffect(ruid, target, Vector3(wp.x - 0.35, wp.y, wp.z), 0, Vector3(1, 1, 1), false, { FlipX = true })
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if not self:Alive(target) then return end
 				local vt = 1
 				local vsk = self._T.skills["H10"]
 				if vsk ~= nil then vt = vsk.proc.targets or 1 end
 				-- 스킬 V2: 검격 2타 (생성 + 60ms / 180ms, 원본 attackDelay 120), 두 타 모두 레이징 블로우 hit/0
 				local hit = self:ApplyExtra(target, dmg, self.V2ValhallaHitFx, crit, "d6b71bed8f0d450fb1fe81ba80a05362", vt)
-				_TimerService:SetTimerOnce(function()
+				_SimLogic:Once(self, function()
 					if self:Alive(target) then self:ApplyExtra(target, dmg, self.V2ValhallaHitFx, crit, "d6b71bed8f0d450fb1fe81ba80a05362", vt) end
 				end, self.V2ValhallaHit2 - self.V2ValhallaHit1)
 				if combo then self:AddCombo(1) end
@@ -3090,7 +3096,7 @@ script HeroCombat extends Component
 		end
 		if p ~= nil then self:PlaySound(p.useSound or "") end
 		local r = { sk = sk, id = "H05" }
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			self._T.inragePending = false
 			if self._T.mgr == nil then return end
 			self:ApplyBuff(r)
@@ -3806,7 +3812,7 @@ script HeroCombat extends Component
 		if not isvalid(player) then return end
 		_EffectService:PlayEffectAttached(self.SwordSummonedRUID, player, self.SwordOffset, 0, Vector3(1, 1, 1), false, self:SwordFxOpts())
 		local wait = self:ClipLen(self.SwordSummonedRUID)
-		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, math.max(0.1, wait - 0.02))
+		_SimLogic:Once(self, function() self:ShowSwordStand() end, math.max(0.1, wait - 0.02))
 		log("[VRF] hero summon sword dur=" .. tostring(dur) .. " comboBonus=" .. tostring(comboBonus))
 	end
 
@@ -3849,14 +3855,14 @@ script HeroCombat extends Component
 		_EffectService:PlayEffectAttached(self.SwordSummonedRUID, player, self.MiniOffset1, 0, sc, false, self:SwordFxOpts())
 		_EffectService:PlayEffectAttached(self.SwordSummonedRUID, player, self.MiniOffset2, 0, sc, false, self:SwordFxOpts())
 		local wait = self:ClipLen(self.SwordSummonedRUID)
-		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, math.max(0.1, wait - 0.02))
+		_SimLogic:Once(self, function() self:ShowSwordStand() end, math.max(0.1, wait - 0.02))
 	end
 
 	@ExecSpace("ServerOnly")
 	method void MiniFollowOrSummon()
 		-- 레이징 블로우 돌파 6 '분신 소환': 소환검(작은 검 포함)이 있으면 0.3초 뒤 60%로 따라 베고, 없으면 작은 검 2개 소환 (15초에 1번).
 		if self._T.summon ~= nil then
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				local mgr = self._T.mgr
 				if self._T.summon == nil or mgr == nil or not self:Alive(mgr:HeroMonster()) then return end
 				self._T.summonBoost = (self._T.summonBoost or 0) - 40
@@ -3970,21 +3976,21 @@ script HeroCombat extends Component
 			-- 작은 검은 원본보다 조금씩 늦게 공격 (끝날 때까지 대기 그림을 다시 켜지 않음)
 			local sc = Vector3(self.SwordMiniScale, self.SwordMiniScale, 1)
 			self._T.miniBusyUntil = self:Now() + self.MiniDelay2 + len
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if self._T.summon == nil then return end
 				self:RemoveSerial("mini1")
 				_EffectService:PlayEffectAttached(clip, player, self.MiniOffset1, 0, sc, false, self:SwordFxOpts())
 			end, self.MiniDelay1)
-			_TimerService:SetTimerOnce(function()
+			_SimLogic:Once(self, function()
 				if self._T.summon == nil then return end
 				self:RemoveSerial("mini2")
 				_EffectService:PlayEffectAttached(clip, player, self.MiniOffset2, 0, sc, false, self:SwordFxOpts())
 			end, self.MiniDelay2)
-			_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, self.MiniDelay2 + math.max(0.2, len - 0.02) + 0.03)
+			_SimLogic:Once(self, function() self:ShowSwordStand() end, self.MiniDelay2 + math.max(0.2, len - 0.02) + 0.03)
 		end
 		self:PlaySound(snd)
-		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, math.max(0.2, len - 0.02))
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function() self:ShowSwordStand() end, math.max(0.2, len - 0.02))
+		_SimLogic:Once(self, function()
 			if not self:Alive(target) then return end
 			_EffectService:PlayEffect(hitFx, target, self:HitPos(target, 0, 0), 0, Vector3(1, 1, 1), false, { FlipX = true })
 			self:PlaySound(self.SwordHitSound)
@@ -4007,8 +4013,8 @@ script HeroCombat extends Component
 			if mini then
 				local small = math.max(1, math.floor(dmg * self.SwordMiniPct / 100 + 0.5))
 				local mt = wide
-				_TimerService:SetTimerOnce(function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay1)
-				_TimerService:SetTimerOnce(function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay2)
+				_SimLogic:Once(self, function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay1)
+				_SimLogic:Once(self, function() _BreakLogic:Under(mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", mt) end) end, self.MiniDelay2)
 			end
 		end, math.min(0.45, math.max(0.15, len * 0.45)))
 		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(dmg) .. " bonus=" .. tostring(bonus) .. " mini=" .. tostring(mini))
@@ -4049,15 +4055,15 @@ script HeroCombat extends Component
 		local len = self:ClipLen(clip)
 		self:RemoveSerial("mini1")
 		_EffectService:PlayEffectAttached(clip, player, self.MiniOffset1, 0, sc, false, self:SwordFxOpts())
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if self._T.summon == nil then return end
 			self:RemoveSerial("mini2")
 			_EffectService:PlayEffectAttached(clip, player, self.MiniOffset2, 0, sc, false, self:SwordFxOpts())
 		end, self.MiniDelay1)
 		self:PlaySound(snd)
-		_TimerService:SetTimerOnce(function() self:ShowSwordStand() end, self.MiniDelay1 + math.max(0.2, len - 0.02))
+		_SimLogic:Once(self, function() self:ShowSwordStand() end, self.MiniDelay1 + math.max(0.2, len - 0.02))
 		local hitAt = math.min(0.45, math.max(0.15, len * 0.45))
-		_TimerService:SetTimerOnce(function()
+		_SimLogic:Once(self, function()
 			if not self:Alive(target) then return end
 			local mgr = self._T.mgr
 			if mgr == nil then return end
@@ -4066,7 +4072,7 @@ script HeroCombat extends Component
 			mgr:ClearHitSrc(prevSrc)
 			if #hit > 0 then self:AfterSwordHit(target, small) end
 		end, hitAt)
-		_TimerService:SetTimerOnce(function() _BreakLogic:Under(self._T.mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", 1) end) end, hitAt + self.MiniDelay1)
+		_SimLogic:Once(self, function() _BreakLogic:Under(self._T.mgr, "H12", function() self:ApplyExtra(target, small, hitFx, false, "", 1) end) end, hitAt + self.MiniDelay1)
 		log("[VRF] hero sword attack enhanced=" .. tostring(enhanced) .. " command=" .. tostring(command) .. " dmg=" .. tostring(small) .. " bonus=" .. tostring(bonus) .. " mini2=true")
 	end
 
@@ -4080,7 +4086,7 @@ script HeroCombat extends Component
 			s.ext = s.ext + add
 			s.left = s.left + add
 		end
-		_TimerService:SetTimerOnce(function() self:SwordAttack(true, true) end, 0.4)
+		_SimLogic:Once(self, function() self:SwordAttack(true, true) end, 0.4)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4229,7 +4235,7 @@ script HeroCombat extends Component
 					item.r.carryFxHit = item.h
 					item.r.carryTarget = monster
 				end
-				_TimerService:SetTimerOnce(function() self:ApplyHit(item.r, monster, item.h) end, self.CarryDelay + (i - 1) * (item.r.gap or 0.06))
+				_SimLogic:Once(self, function() self:ApplyHit(item.r, monster, item.h) end, self.CarryDelay + (i - 1) * (item.r.gap or 0.06))
 			end
 		end
 		self:EndComaField()
@@ -4245,14 +4251,14 @@ script HeroCombat extends Component
 			if qs ~= nil then
 				self._T.qstat[monster] = nil
 				local m0 = monster
-				_TimerService:SetTimerOnce(function() self:LoadQStat(m0, qs) end, 0.05)
+				_SimLogic:Once(self, function() self:LoadQStat(m0, qs) end, 0.05)
 			end
 		end
 		self._T.monTop = 1.0
 		self._T.monMid = 0.45
 		if standRUID == nil or standRUID == "" then return end
 		-- 리소스 로딩을 기다리는 동안 몬스터 등장 처리가 멈추지 않게 다음 프레임에 잰다
-		_TimerService:SetTimerOnce(function() self:MeasureMonster(standRUID) end, 0.01)
+		_SimLogic:Once(self, function() self:MeasureMonster(standRUID) end, 0.01)
 	end
 
 	@ExecSpace("ServerOnly")

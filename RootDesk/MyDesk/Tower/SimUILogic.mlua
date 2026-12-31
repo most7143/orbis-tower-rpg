@@ -1,0 +1,514 @@
+@Logic
+script SimUILogic extends Logic
+
+	-- 스킬 시뮬레이션 화면 (SimUI, Docs/Plans/20261231-Skill-Simulator.md §5). 서버 상태(TowerRunManager Sim* 동기화 값)를 그대로 그리고, 누르면 SimCmd 로 보낸다.
+	property string Base = "/ui/SimUI/Root"
+	property table Jobs = {}
+	property table JobNames = {}
+	property Color StatUp = Color(0.55, 0.92, 0.35, 1)
+	property Color StatDown = Color(1, 0.5, 0.45, 1)
+	property Color StatSame = Color(0.84, 0.86, 0.89, 1)
+	property Color KindUnique = Color(0.86, 0.24, 0.22, 1)
+	property Color KindCommon = Color(0.55, 0.58, 0.62, 1)
+	property Color KindPassive = Color(0.52, 0.36, 0.8, 1)
+	property Color InkOn = Color(0.141, 0.169, 0.212, 1)
+	property Color InkOff = Color(0.68, 0.71, 0.76, 1)
+	property Color ProcOn = Color(0.12, 0.44, 0.7, 1)
+	property Color IconOff = Color(0.55, 0.55, 0.55, 1)
+	-- 돌파 칸 설명에 보이는 최대 글자 수 (전체는 왼쪽 설명 칸에)
+	property integer DescChars = 24
+	property number GaugeW = 288
+
+	@ExecSpace("ClientOnly")
+	method void OnBeginPlay()
+		-- 버튼 연결 + 표 읽기.
+		self.JobNames = { Hero = "히어로", Bishop = "비숍", NightLord = "나이트로드", Bowmaster = "보우마스터", Viper = "바이퍼" }
+		self.Jobs = { "Hero", "Bishop", "NightLord", "Bowmaster", "Viper" }
+		self._T.handlers = {}
+		self._T.shown = false
+		self._T.scale = 1
+		self._T.multi = false
+		self._T.keys = {}
+		self:LoadTables()
+		for i = 1, 5 do
+			local job = self.Jobs[i]
+			self:Bind("Left/Job" .. tostring(i), function() self:Cmd("job", job) end)
+		end
+		for i = 1, 9 do
+			local k = i
+			self:Bind("Left/Skill" .. tostring(i), function() self:OnSkill(k) end)
+			self:Hover("Left/Skill" .. tostring(i), function() self:HoverSkill(k) end)
+		end
+		for i = 1, 16 do
+			local k = i
+			self:Bind("Strip/B" .. tostring(i), function() self:OnBreak(k) end)
+			self:Hover("Strip/B" .. tostring(i), function() self:HoverBreak(k) end)
+		end
+		self:Bind("Left/Multi", function() self:OnMulti() end)
+		self:Bind("Strip/AllOn", function() self:Cmd("all", "1") end)
+		self:Bind("Strip/AllOff", function() self:Cmd("all", "0") end)
+		self:Bind("Top/Cast", function() self:Cmd("cast", "") end)
+		self:Bind("Top/Kill", function() self:Cmd("kill", "") end)
+		self:Bind("Top/Auto", function() self:Cmd("auto", self:Opt(1) == "1" and "0" or "1") end)
+		self:Bind("Top/Basic", function() self:Cmd("basic", self:Opt(2) == "1" and "0" or "1") end)
+		self:Bind("Top/Boss", function() self:Cmd("boss", self:Opt(4) == "1" and "0" or "1") end)
+		self:Bind("Top/N1", function() self:Cmd("count", "1") end)
+		self:Bind("Top/N3", function() self:Cmd("count", "3") end)
+		self:Bind("Top/N5", function() self:Cmd("count", "5") end)
+		self:Bind("Top/S1", function() self:Cmd("speed", "1") end)
+		self:Bind("Top/S2", function() self:Cmd("speed", "0.5") end)
+		self:Bind("Top/S3", function() self:Cmd("speed", "0.25") end)
+		self:Bind("Left/Party", function() self:Cmd("party", self:Opt(6) == "1" and "0" or "1") end)
+		self:Bind("Party/Down", function() self:Cmd("down", "") end)
+		self:Bind("Top/Reset", function() self:Cmd("reset", "") end)
+		log("[SIM] ui begin buttons=" .. tostring(#self._T.handlers))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnEndPlay()
+		-- 이벤트 해제 + 느린 재생 되돌리기.
+		for _, h in ipairs(self._T.handlers or {}) do
+			if isvalid(h.e) then h.e:DisconnectEvent(h.evt, h.h) end
+		end
+		self._T.handlers = {}
+		self:TimeScale(1)
+	end
+
+	@ExecSpace("ClientOnly")
+	method Entity E(string sub)
+		-- 화면 엔티티 (한 번 찾으면 기억).
+		if self._T.ents == nil then self._T.ents = {} end
+		local e = self._T.ents[sub]
+		if isvalid(e) then return e end
+		e = _EntityService:GetEntityByPath(sub == "" and self.Base or (self.Base .. "/" .. sub))
+		self._T.ents[sub] = e
+		return e
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Bind(string sub, any fn)
+		-- 버튼 클릭 연결.
+		local e = self:E(sub)
+		if not isvalid(e) then
+			log_warning("[SIM] ui missing " .. sub)
+			return
+		end
+		local h = e:ConnectEvent(ButtonClickEvent, function()
+			_UISoundLogic:PlayClick()
+			fn()
+		end)
+		table.insert(self._T.handlers, { e = e, evt = ButtonClickEvent, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Hover(string sub, any fn)
+		-- 올려 두면 왼쪽 설명 칸을 바꾼다.
+		local e = self:E(sub)
+		if not isvalid(e) then return end
+		local h = e:ConnectEvent(UITouchEnterEvent, function() fn() end)
+		table.insert(self._T.handlers, { e = e, evt = UITouchEnterEvent, h = h })
+	end
+
+	@ExecSpace("ClientOnly")
+	method void LoadTables()
+		-- 직업별 스킬 목록(풀 순서 + 전용 패시브), 스킬 이름·아이콘, 스킬별 돌파.
+		self._T.info = {}
+		self._T.list = {}
+		self._T.breaks = {}
+		self._T.bname = {}
+		local js = _DataService:GetTable("JobSkillTable")
+		for i = 1, js:GetRowCount() do
+			self._T.info[js:GetCell(i, "SkillId")] = { name = js:GetCell(i, "Name"), icon = js:GetCell(i, "IconRUID"), passive = js:GetCell(i, "Trigger") == "Passive" }
+		end
+		for _, job in ipairs(self.Jobs) do self._T.list[job] = {} end
+		local pt = _DataService:GetTable("CharSkillPoolTable")
+		for i = 1, pt:GetRowCount() do
+			local l = self._T.list[pt:GetCell(i, "JobId")]
+			if l ~= nil then table.insert(l, pt:GetCell(i, "SkillId")) end
+		end
+		for _, job in ipairs(self.Jobs) do
+			local d = _BattleHUDLogic:PassiveDef(job)
+			self._T.info["PS_" .. job] = { name = d.name, icon = d.icon, passive = true, desc = d.desc }
+			table.insert(self._T.list[job], "PS_" .. job)
+		end
+		local bt = _DataService:GetTable("SkillBreakTable")
+		for i = 1, bt:GetRowCount() do
+			local sid = bt:GetCell(i, "SkillId")
+			local b = { id = bt:GetCell(i, "OptionId"), name = bt:GetCell(i, "Name"), desc = bt:GetCell(i, "Desc") or "", kind = bt:GetCell(i, "Kind") or "" }
+			if self._T.breaks[sid] == nil then self._T.breaks[sid] = {} end
+			table.insert(self._T.breaks[sid], b)
+			self._T.bname[b.id] = b.name
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method Component Mgr()
+		-- 내가 있는 맵의 시뮬레이션 판 매니저 (아니면 nil).
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) or not isvalid(p.CurrentMap) then return nil end
+		local m = p.CurrentMap:GetComponent("script.TowerRunManager")
+		if m == nil or m.RunMode ~= "sim" then return nil end
+		if m.RunState == "" or m.RunState == "WAIT" or m.RunState == "READY" then return nil end
+		return m
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Cmd(string cmd, string arg)
+		-- 서버에 명령.
+		local m = self:Mgr()
+		if m ~= nil then m:SimCmd(cmd, arg) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Opt(integer n)
+		-- SimOpt n번째 칸 (자동|기본 공격|몬스터 수|보스|속도).
+		local m = self:Mgr()
+		if m == nil then return "" end
+		local i = 0
+		for v in string.gmatch(m.SimOpt, "[^|]+") do
+			i = i + 1
+			if i == n then return v end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Has(string csv, string id)
+		-- 쉼표 목록에 id 가 있는지.
+		return string.find("," .. csv .. ",", "," .. id .. ",", 1, true) ~= nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnSkill(integer k)
+		-- 스킬 칸: 꺼진 것 = 켜기(여러 개가 아니면 그것만), 고른 것 = 끄기(여러 개일 때만), 켜져 있으나 고르지 않은 것 = 고르기.
+		local m = self:Mgr()
+		if m == nil then return end
+		local id = (self._T.list[m.SimJob] or {})[k]
+		if id == nil then return end
+		self._T.hoverId = nil
+		local on = self:Has(m.SimOn, id)
+		if on and m.SimSel == id then
+			if self._T.multi then self:Cmd("skilloff", id) end
+		elseif self._T.multi then
+			self:Cmd(on and "sel" or "skillon", id)
+		else
+			self:Cmd("skill", id)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnMulti()
+		-- [여러 개] 켬/끔. 끄면 지금 고른 스킬만 남긴다.
+		self._T.multi = not self._T.multi
+		self:Selected("Left/Multi", self._T.multi)
+		local m = self:Mgr()
+		if m ~= nil and not self._T.multi and string.find(m.SimOn, ",", 1, true) ~= nil and m.SimSel ~= "" then self:Cmd("skill", m.SimSel) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnBreak(integer k)
+		-- 돌파 칸: 켬/끔.
+		local m = self:Mgr()
+		if m == nil then return end
+		local b = (self._T.breaks[m.SimSel] or {})[k]
+		if b == nil then return end
+		local on = self:Has(m.SimBreaks, b.id) and self:Has(m.SimOn, m.SimSel)
+		self:Cmd(on and "breakoff" or "breakon", b.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HoverSkill(integer k)
+		-- 올려 둔 스킬 이름.
+		local m = self:Mgr()
+		local id = m ~= nil and (self._T.list[m.SimJob] or {})[k] or nil
+		if id == nil then return end
+		local info = self._T.info[id] or {}
+		self:Text("Strip/Desc", (info.name or id) .. ((info.desc or "") ~= "" and ("\n" .. info.desc) or ""))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HoverBreak(integer k)
+		-- 올려 둔 돌파 이름과 설명 전체.
+		local m = self:Mgr()
+		local b = m ~= nil and (self._T.breaks[m.SimSel] or {})[k] or nil
+		if b == nil then return end
+		self:Text("Strip/Desc", b.name .. "\n" .. b.desc)
+	end
+
+	-- ───────── 그리기 ─────────
+
+	@ExecSpace("ClientOnly")
+	method void Text(string sub, string s)
+		-- 글자 바꾸기 (같으면 그대로).
+		local e = self:E(sub)
+		if isvalid(e) and e.TextGUIRendererComponent.Text ~= s then e.TextGUIRendererComponent.Text = s end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Show(string sub, boolean on)
+		-- 켜기/끄기 (같으면 그대로).
+		local e = self:E(sub)
+		if isvalid(e) and e.Enable ~= on then e:SetEnable(on) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Selected(string sub, boolean on)
+		-- 알약 버튼 선택 표시.
+		_UIButtonLogic:SetSelected(self:E(sub), on)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Changed(string key, string v)
+		-- 지난번 그린 값과 다르면 true.
+		if self._T.keys[key] == v then return false end
+		self._T.keys[key] = v
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TimeScale(number v)
+		-- 화면 재생 속도 (느린 배속). 바뀔 때만.
+		if self._T.scale == v then return end
+		self._T.scale = v
+		_UtilLogic:SetClientTimeScale(v)
+		log("[SIM] client time scale " .. tostring(v))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnUpdate(number delta)
+		-- 표시 조건 확인 → 바뀐 부분만 그리기.
+		if self._T.keys == nil then return end
+		local m = self:Mgr()
+		local show = m ~= nil
+		if show ~= self._T.shown then
+			self._T.shown = show
+			self:Slide(show)
+		end
+		if not show then
+			self:TimeScale(1)
+			return
+		end
+		self:TimeScale(tonumber(self:Opt(5)) or 1)
+		if self:Changed("job", m.SimJob) then
+			self._T.keys.skill = nil
+			self:DrawJobs(m)
+		end
+		if self:Changed("skill", m.SimOn .. "/" .. m.SimSel) then
+			self:DrawSkills(m)
+			self._T.keys.brk = nil
+		end
+		if self:Changed("brk", m.SimBreaks) then self:DrawBreaks(m) end
+		if self:Changed("proc", m.SimProc .. "/" .. m.SimBreaks .. "/" .. m.SimSel) then self:DrawProcs(m) end
+		if self:Changed("opt", m.SimOpt) then self:DrawOpt() end
+		if self:Changed("stat", m.SimStat) then self:DrawStat(m) end
+		if self:Changed("party", m.SimParty .. "/" .. self:Opt(6)) then self:DrawParty(m) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Slide(boolean show)
+		-- 판 네 개가 아래에서 올라오며 나타나고, 위로 올라가며 사라진다.
+		local root = self:E("")
+		if not isvalid(root) then return end
+		self._T.slideNo = (self._T.slideNo or 0) + 1
+		local no = self._T.slideNo
+		if show then
+			self._T.keys = {}
+			self._T.multi = false
+			root:SetEnable(true)
+			self:Selected("Left/Multi", false)
+			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
+				self:Show(p, true)
+				_MainPanelLogic:UiRiseIn(self:E(p), (i - 1) * 0.04, 24, 0.22)
+			end
+		else
+			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
+				local last = i == 5
+				_MainPanelLogic:UiRiseOut(self:E(p), 0, 16, 0.18, true, function()
+					if last and self._T.slideNo == no and isvalid(root) then root:SetEnable(false) end
+				end)
+			end
+		end
+		log("[SIM] ui show=" .. tostring(show))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawJobs(Component m)
+		-- 직업 초상 선택 테두리.
+		for i = 1, 5 do self:Show("Left/Job" .. tostring(i) .. "/Ring", self.Jobs[i] == m.SimJob) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawSkills(Component m)
+		-- 스킬 아이콘: 켜짐 = 밝게 + 파란 테두리, 고른 것 = 빛나는 테두리.
+		local list = self._T.list[m.SimJob] or {}
+		for i = 1, 9 do
+			local p = "Left/Skill" .. tostring(i)
+			local id = list[i]
+			self:Show(p, id ~= nil)
+			if id ~= nil then
+				local on = self:Has(m.SimOn, id)
+				local ic = self:E(p .. "/Icon")
+				_IconLogic:Set(ic, (self._T.info[id] or {}).icon or "")
+				ic.SpriteGUIRendererComponent.Color = on and Color(1, 1, 1, 1) or self.IconOff
+				self:Show(p .. "/Ring", on)
+				self:Show(p .. "/Now", id == m.SimSel)
+			end
+		end
+		local info = self._T.info[m.SimSel] or {}
+		if (info.icon or "") ~= "" then _IconLogic:Set(self:E("Strip/Icon"), info.icon) end
+		self:Text("Strip/Name", info.name or "")
+		self:Text("Strip/Desc", info.desc or "")
+		-- 늘 켜져 있는 패시브는 시전할 것이 없다 (발동 조건을 만들 수 있는 네 개는 누를 수 있음)
+		local canCast = self:Has(m.SimOn, m.SimSel) and (not info.passive or self:Has("B31,B32,V22,N30", m.SimSel))
+		_UIButtonLogic:SetDisabled(self:E("Top/Cast"), not canCast)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawBreaks(Component m)
+		-- 고른 스킬의 돌파 칸.
+		local list = self._T.breaks[m.SimSel] or {}
+		local skillOn = self:Has(m.SimOn, m.SimSel)
+		for i = 1, 16 do
+			local p = "Strip/B" .. tostring(i)
+			local b = list[i]
+			self:Show(p, b ~= nil)
+			if b ~= nil then
+				local on = skillOn and self:Has(m.SimBreaks, b.id)
+				self:Text(p .. "/Name", b.name)
+				self:Text(p .. "/Desc", self:Cut(b.desc))
+				self:Show(p .. "/Off", not on)
+				self:Show(p .. "/Ring", on)
+				local ink = on and self.InkOn or self.InkOff
+				self:E(p .. "/Name").TextGUIRendererComponent.FontColor = on and self.InkOn or Color(0.9, 0.92, 0.95, 1)
+				self:E(p .. "/Desc").TextGUIRendererComponent.FontColor = ink
+				local kc = self.KindUnique
+				if b.kind == "common" then kc = self.KindCommon elseif b.kind == "passive" then kc = self.KindPassive end
+				self:E(p .. "/Kind").SpriteGUIRendererComponent.Color = kc
+			end
+		end
+		_UIButtonLogic:SetDisabled(self:E("Strip/AllOn"), #list == 0)
+		_UIButtonLogic:SetDisabled(self:E("Strip/AllOff"), #list == 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Cut(string s)
+		-- 칸에 들어갈 만큼만 (한글 기준 글자 수).
+		local n = utf8.len(s) or 0
+		if n <= self.DescChars then return s end
+		local k = 0
+		for pos, _ in utf8.codes(s) do
+			k = k + 1
+			if k == self.DescChars then return string.sub(s, 1, pos - 1) .. "…" end
+		end
+		return s
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawProcs(Component m)
+		-- 돌파 발동 횟수.
+		local n = {}
+		for id, v in string.gmatch(m.SimProc, "([%w_]+):(%d+)") do n[id] = v end
+		for i, b in ipairs(self._T.breaks[m.SimSel] or {}) do
+			if i <= 16 then self:Text("Strip/B" .. tostring(i) .. "/Proc", n[b.id] ~= nil and ("×" .. n[b.id]) or "") end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawOpt()
+		-- 위 줄 버튼 선택 표시.
+		self:Selected("Top/Auto", self:Opt(1) == "1")
+		self:Selected("Top/Basic", self:Opt(2) == "1")
+		for _, n in ipairs({ "1", "3", "5" }) do self:Selected("Top/N" .. n, self:Opt(3) == n) end
+		self:Selected("Left/Party", self:Opt(6) == "1")
+		self:Selected("Top/Boss", self:Opt(4) == "1")
+		local v = tonumber(self:Opt(5)) or 1
+		self:Selected("Top/S1", v == 1)
+		self:Selected("Top/S2", v == 0.5)
+		self:Selected("Top/S3", v == 0.25)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string Num(number v)
+		-- 큰 수 줄임 (만·억).
+		if v >= 100000000 then return string.format("%.2f억", v / 100000000) end
+		if v >= 100000 then return string.format("%.1f만", v / 10000) end
+		return string.format("%.0f", v)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string RowName(string key)
+		-- 출처 이름.
+		if key == "basic" then return "기본 공격" end
+		if key == "dot" then return "지속 피해" end
+		if key == "etc" then return "그 밖" end
+		if string.sub(key, 1, 2) == "M_" then return (self.JobNames[string.sub(key, 3)] or "") .. " 기본 공격" end
+		if self._T.bname[key] ~= nil then return self._T.bname[key] end
+		local info = self._T.info[key]
+		return info ~= nil and info.name or key
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawParty(Component m)
+		-- 파티 판: 사람마다 체력·보호막과 지금 능력치 6개. 버프로 좋아진 값은 초록, 나빠진 값은 빨강.
+		local on = self:Opt(6) == "1"
+		self:Show("Party", on)
+		if not on then return end
+		local names = { "공격력 ", "치명 ", "피해 ", "치명피해 ", "속도 ", "받는피해 " }
+		local i = 0
+		local anyDown = false
+		for row in string.gmatch(m.SimParty, "[^;]+") do
+			i = i + 1
+			if i > 3 then break end
+			local v = {}
+			for x in string.gmatch(row, "[^,]+") do table.insert(v, x) end
+			local p = "Party/P" .. tostring(i)
+			self:Show(p, true)
+			local down = v[4] == "1"
+			if down then anyDown = true end
+			for k, j in ipairs(self.Jobs) do self:Show(p .. "/F" .. tostring(k), j == v[1]) end
+			local mark = v[11] or "------"
+			for k = 1, 6 do
+				self:Text(p .. "/S" .. tostring(k), down and "" or (names[k] .. (v[4 + k] or "") .. (k > 1 and "%" or "")))
+				local c = string.sub(mark, k, k)
+				self:E(p .. "/S" .. tostring(k)).TextGUIRendererComponent.FontColor = c == "u" and self.StatUp or (c == "d" and self.StatDown or self.StatSame)
+			end
+			local sh = tonumber(v[3]) or 0
+			self:Text(p .. "/Shield", (sh > 0 and not down) and ("+" .. self:Num(sh)) or "")
+			local fill = self:E(p .. "/Bar/Fill")
+			_GaugeLogic:Owner(fill, v[1] or "")
+			_GaugeLogic:Width(fill, 60, (tonumber(v[2]) or 0) / 100, 1)
+		end
+		for k = i + 1, 3 do self:Show("Party/P" .. tostring(k), false) end
+		self:Text("Party/Down", anyDown and "일으키기" or "쓰러뜨리기")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawStat(Component m)
+		-- 통계 판: 머리 5줄 + 점유율 줄.
+		local parts = {}
+		for s in string.gmatch(m.SimStat, "[^;]+") do table.insert(parts, s) end
+		local head = {}
+		for v in string.gmatch(parts[1] or "0|0|0|0|0", "[^|]+") do table.insert(head, tonumber(v) or 0) end
+		self:Text("Right/V1", self:Num(head[3] or 0))
+		self:Text("Right/V2", self:Num(head[4] or 0))
+		self:Text("Right/V3", self:Num(head[2] or 0))
+		self:Text("Right/V4", string.format("%.1f%%", (head[5] or 0) / 10))
+		local t = math.floor(head[1] or 0)
+		self:Text("Right/V5", string.format("%d:%02d", t // 60, t % 60))
+		for i = 1, 9 do
+			local p = "Right/R" .. tostring(i)
+			local s = parts[i + 1]
+			self:Show(p, s ~= nil)
+			if s ~= nil then
+				local key, dmg, pct = string.match(s, "^([^|]+)|([^|]+)|([^|]+)$")
+				self:Text(p .. "/Name", self:RowName(key or ""))
+				self:Text(p .. "/Dmg", self:Num(tonumber(dmg) or 0))
+				self:Text(p .. "/Pct", (tonumber(pct) or 0) >= 1000 and "100%" or string.format("%.1f%%", (tonumber(pct) or 0) / 10))
+				local fill = self:E(p .. "/Bar/Fill")
+				_GaugeLogic:Owner(fill, key or "")
+				_GaugeLogic:Width(fill, self.GaugeW, (tonumber(pct) or 0) / 1000, 1)
+			end
+		end
+	end
+
+end
