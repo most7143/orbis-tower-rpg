@@ -53,3 +53,11 @@
 ## 5. 다음 단계 (미구현)
 - 원거리 몬스터 발사체.
 - 캐릭터 피격음(원본 소리를 골라 ogg 로 올린 뒤 `HurtSoundRUID` 줄 추가).
+
+## 피해 숫자 자리·몬스터 이름표 (2026-12-31, 사용자 확정)
+- **피해 숫자는 몬스터 머리(head) 좌표 바로 위**에 뜬다. 보통 판·심연·시뮬레이션 공통이다.
+  - `TowerMonster.TickNumPos`(서버, 0.25초마다)가 `MonHeadX/Y` × 크기를 `NumX`·`NumY`로 동기화한다. 기본 공격 숫자는 `DamageSkinSpawnerComponent.DamageSkinOffset`, 스킬·지속 피해·MISS는 `TowerPlayer.NumAt`이 같은 자리를 쓴다.
+  - 높이 조절: `TowerMonster.NumHeadGap`(0.3). `NumSkinBase`(0.88)는 데미지 스킨이 오프셋 0일 때 발에서 뜨는 높이를 잰 값이라 바꾸지 않는다.
+  - 연타 숫자는 `TowerPlayer.NumRise`(0.54) 폭 안에서만 위로 어긋난다. 예전에는 발에서 1.7부터 시작해 7연타면 1.9 더 올라갔다.
+  - 캐릭터가 받는 피해(보라색)는 리더와 동료가 같은 높이다.
+- **몬스터 이름표는 띄우지 않는다.** 발밑 이름(`BattleHUDLogic.ShowMonsterName`)과 정예·황금 이름표(`TowerRunManager.ShowMonsterTag`)를 껐다. 정예·보스 이름은 상단 큰 체력바에 나온다.

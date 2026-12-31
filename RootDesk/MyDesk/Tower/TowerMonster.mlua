@@ -67,6 +67,18 @@ script TowerMonster extends AttackComponent
 	@HideFromInspector
 	@Sync
 	property boolean BigBar = false
+	-- 피해 숫자 자리 (2026-12-31): 머리(head) 좌표 × 크기. 화면(TowerPlayer.NumAt)이 이 값 위에 숫자를 띄운다
+	@HideFromInspector
+	@Sync
+	property number NumX = 0
+	@HideFromInspector
+	@Sync
+	property number NumY = -1
+	@HideFromInspector
+	property number NumTimer = 0
+	-- 머리에서 숫자 가운데까지 띄우는 높이, 데미지 스킨이 오프셋 0일 때 발에서 뜨는 높이(잰 값)
+	property number NumHeadGap = 0.3
+	property number NumSkinBase = 0.88
 	@HideFromInspector
 	@Sync
 	property string BarLabel = ""
@@ -255,12 +267,39 @@ script TowerMonster extends AttackComponent
 		self:WalkTo(x + dist, 6)
 	end
 
+	@ExecSpace("ServerOnly")
+	method void TickNumPos(number delta)
+		-- 피해 숫자 자리 갱신: 0.25초마다 머리 높이·크기를 다시 읽는다 (보스 크기·변신으로 바뀌어도 따라감). 기본 공격 숫자는 엔진이 DamageSkinOffset으로 띄운다.
+		self.NumTimer = self.NumTimer - delta
+		if self.NumTimer > 0 then return end
+		self.NumTimer = 0.25
+		local map = self.Entity.CurrentMap
+		local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
+		if mgr == nil then return end
+		local sc = self.Entity.TransformComponent.Scale
+		local x = mgr:MonHeadX(self.Entity) * sc.x
+		local y = mgr:MonHeadY(self.Entity, 0.55) * math.abs(sc.y)
+		if math.abs(x - self.NumX) < 0.01 and math.abs(y - self.NumY) < 0.01 then return end
+		self.NumX = x
+		self.NumY = y
+		local sp = self.Entity.DamageSkinSpawnerComponent
+		if isvalid(sp) then sp.DamageSkinOffset = self:NumOffset() end
+	end
+
+	method Vector2 NumOffset()
+		-- 데미지 스킨 오프셋: 머리 바로 위.
+		local y = self.NumY
+		if y < 0 then y = 0.55 end
+		return Vector2(self.NumX, y + self.NumHeadGap - self.NumSkinBase)
+	end
+
 	method void OnUpdate(number delta)
 		-- 서버: 걸어가기, 공격/피격 모션이 끝나면 stand로 복귀. 화면: 공격 돌진 연출만 움직인다.
 		if self:IsClient() then
 			self:TickLunge(delta)
 			return
 		end
+		self:TickNumPos(delta)
 		delta = delta * _SimLogic:Rate(self.Entity)
 		if self.IsDead then return end
 		if self.FreezeUntil > 0 then

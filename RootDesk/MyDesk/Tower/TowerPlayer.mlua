@@ -9,6 +9,8 @@ script TowerPlayer extends AttackComponent
 	property number CurrentCritDmg = 150
 	property string HitSkinRUID = "3271c3e79bf04ecba9a107d55495970d"
 	property string HealSkinRUID = "d58b67cf0f3a4eaf9fe1ad87c0ffac8a"
+	-- 연타 숫자가 위로 어긋나는 최대 폭 (이 안에서 되돌아온다)
+	property number NumRise = 0.54
 	-- 받는 피해 숫자 스킨(보라색). 동료(2·3번 자리)가 맞을 때도 리더와 같은 색으로 보이게 한다
 	property string TakenSkinRUID = "02c22d93421b4038b3c413b3e40b57ec"
 	-- 타격 동기화: 서버는 타격을 '대기'로만 두고, 클라이언트에서 공격 동작(=엔진 무기 공격 소리)이 시작될 때 요청을 받아 적용한다
@@ -1022,11 +1024,21 @@ script TowerPlayer extends AttackComponent
 		for _, seq in ipairs(expired) do self:ApplyPendingHit(seq, "timeout") end
 	end
 
+	@ExecSpace("ClientOnly")
+	method Vector2 NumAt(Entity target, number yOff)
+		-- 피해 숫자 오프셋. 몬스터 = 머리 바로 위 + 연타 어긋남(NumRise 안에서 되돌아와 한없이 쌓이지 않는다), 캐릭터 = 머리 위.
+		---@type TowerMonster
+		local mc = target:GetComponent("script.TowerMonster")
+		if mc == nil then return Vector2(0, 0) end
+		local o = mc:NumOffset()
+		return Vector2(o.x, o.y + (yOff or 0) % self.NumRise)
+	end
+
 	@ExecSpace("Client")
 	method void ShowMiss(Entity target)
 		-- MISS 텍스트 데미지 스킨.
 		if not isvalid(target) then return end
-		_DamageSkinService:PlayTextDamage(target, self.HitSkinRUID, DamageSkinTextType.Miss, DamageSkinTweenType.Default)
+		_DamageSkinService:PlayTextDamage(target, self.HitSkinRUID, DamageSkinTextType.Miss, DamageSkinTweenType.Default, self:NumAt(target, 0), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
 	end
 
 	@ExecSpace("Client")
@@ -1064,16 +1076,16 @@ script TowerPlayer extends AttackComponent
 
 	@ExecSpace("Client")
 	method void ShowProcDamage(Entity target, integer amount, boolean crit)
-		-- 직업 스킬 추가 피해 숫자 (몬스터 위, 기본 타격 숫자보다 조금 위).
+		-- 직업 스킬 추가 피해 숫자 (몬스터 머리 위, 기본 타격 숫자보다 조금 위).
 		if not isvalid(target) then return end
-		_DamageSkinService:Play(target, self.HitSkinRUID, 0, { amount }, DamageSkinTweenType.Default, crit, Vector2(0, 0.8), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+		_DamageSkinService:Play(target, self.HitSkinRUID, 0, { amount }, DamageSkinTweenType.Default, crit, self:NumAt(target, 0.18), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
 	end
 
 	@ExecSpace("Client")
 	method void ShowTakenDamage(Entity target, integer amount)
 		-- 파티원이 받은 피해 숫자 (보라색 받는 피해 스킨). 몬스터에게 준 피해 숫자와 색으로 구분한다.
 		if not isvalid(target) then return end
-		_DamageSkinService:Play(target, self.TakenSkinRUID, 0, { amount }, DamageSkinTweenType.Default, false, Vector2(0, 0.8), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+		_DamageSkinService:Play(target, self.TakenSkinRUID, 0, { amount }, DamageSkinTweenType.Default, false, self:NumAt(target, 0), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
 		-- 구성원(2·3번)의 피격 반응은 여기서 (리더는 HandleHitEvent → HurtFx)
 		---@type TowerPlayer
 		local tp = target:GetComponent("script.TowerPlayer")
@@ -1167,7 +1179,7 @@ script TowerPlayer extends AttackComponent
 	method void ShowProcDamageAt(Entity target, integer amount, boolean crit, number yOff)
 		-- 연타 피해 숫자: 같은 스킬의 타격 순서마다 위로 yOff만큼 띄워 겹치지 않게 한다.
 		if not isvalid(target) then return end
-		_DamageSkinService:Play(target, self.HitSkinRUID, 0, { amount }, DamageSkinTweenType.Default, crit, Vector2(0, 0.8 + yOff), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
+		_DamageSkinService:Play(target, self.HitSkinRUID, 0, { amount }, DamageSkinTweenType.Default, crit, self:NumAt(target, yOff), Vector2(1, 1), 1.0, 1.0, LitMode.Default)
 	end
 
 	@ExecSpace("Client")
@@ -1177,7 +1189,7 @@ script TowerPlayer extends AttackComponent
 		local skin = skinRuid
 		if skin == nil or skin == "" then skin = self.HitSkinRUID end
 		-- 직접 타격과 구분: 조금 작게(0.75배)
-		_DamageSkinService:Play(target, skin, 0, { amount }, DamageSkinTweenType.Default, false, Vector2(0, 0.8 + yOff), Vector2(0.75, 0.75), 1.0, 1.0, LitMode.Default)
+		_DamageSkinService:Play(target, skin, 0, { amount }, DamageSkinTweenType.Default, false, self:NumAt(target, yOff), Vector2(0.75, 0.75), 1.0, 1.0, LitMode.Default)
 	end
 
 	@ExecSpace("Client")
