@@ -1313,6 +1313,7 @@ script TowerRunManager extends Component
 			if ds ~= nil then
 				d.slots = ds.slots
 				d.tune = ds.tune
+				d.passiveLv = ds.passiveLv
 				if self._T.breakOpen == nil then self._T.breakOpen = {} end
 				local opens = {}
 				for id, n in pairs(ds.breakOpen) do
@@ -3058,15 +3059,18 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer PassiveStep(string job, integer level)
-		-- 2026-12-07: 고유 패시브 단계 = 1 + (그 레벨까지의 CharLevelEffectTable PassiveUp 줄 수). CharPassiveTable 의 Tier 로 쓴다.
-		local t = _DataService:GetTable("CharLevelEffectTable")
-		local step = 1
-		if t == nil then return step end
-		for i = 1, t:GetRowCount() do
-			if t:GetCell(i, "JobId") == job and t:GetCell(i, "Effect") == "PassiveUp" and (tonumber(t:GetCell(i, "Level")) or 999) <= level then step = step + 1 end
+	method table PassiveRun(string job, table d)
+		-- 판에 쓰는 고유 패시브: 스킬 레벨(d.passiveLv 1~7, PlayerSkillDeck 강화) → 단계(CharPassiveTable Tier)의 확률·최대·효과 + 수치 레벨 lv.
+		local sk = math.max(1, math.floor(tonumber(d.passiveLv) or 1))
+		local deck = isvalid(self._T.player) and self._T.player:GetComponent("script.PlayerSkillDeck") or nil
+		local step, lv = 1, 1
+		if deck ~= nil then
+			step = deck:PassiveStepFor(sk)
+			lv = deck:PassiveValueLv(sk)
 		end
-		return step
+		local r = self:PassiveOf(job, step)
+		log("[VRF] passive level job=" .. job .. " skillLv=" .. tostring(sk) .. " step=" .. tostring(step) .. " valueLv=" .. tostring(lv))
+		return { lv = lv, grants = r.grants, extra = r.extra, V1 = r.V1, V2 = r.V2, chance = r.chance, max = r.max }
 	end
 
 	@ExecSpace("ServerOnly")
@@ -3513,11 +3517,11 @@ script TowerRunManager extends Component
 			local did = (self._T.aliasOf or {})[sk.id]
 			if blv == nil and did ~= nil then blv = self._T.breakLv[did] end
 		end
-		-- 전용 패시브 돌파: 카드를 ShopPassiveMaxStar 장 모은 뒤 한 판에 1개. 해금은 캐릭터 레벨(UnlockLv 1 = 처음, 7 = 2차 전직, 13 = 3차 전직)
+		-- 전용 패시브 돌파: 카드를 ShopPassiveMaxStar 장 모은 뒤 한 판에 1개. 해금은 고유 패시브 스킬 레벨(UnlockLv 1·1·3·5)
 		if sk.passiveBreak then
 			if count >= 1 or (self.ShopOwned[sk.id] or 0) < self.ShopPassiveMaxStar or self:CombatForSkill(sk.id) == nil then return list end
 			local rd = self:RunDataFor(sk.job)
-			local clv = rd ~= nil and math.floor(tonumber(rd.level) or 1) or 1
+			local clv = rd ~= nil and math.floor(tonumber(rd.passiveLv) or 1) or 1
 			for _, b in ipairs(sk.breaks) do
 				if (b.unlockLv or 1) <= clv and not self:BreakTakenFor(sk.id, b.id) then table.insert(list, b) end
 			end

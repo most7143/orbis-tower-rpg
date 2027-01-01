@@ -117,6 +117,8 @@ script BattleHUDLogic extends Logic
 	property number PcZoomRatio = 150
 	property number MobileZoomRatio = 130
 	property Vector3 BattleCamPos = Vector3(0, 1.0, 0)
+	-- 막는 캐릭터 동작 이름(엔진 기본 동작)
+	property string BlockedActions = "MoveLeft,MoveRight,MoveUp,MoveDown,Jump,DownJump,Attack,Crouch,Sit,Climb,EnterPortal,Interaction"
 
 	@ExecSpace("ClientOnly")
 	method void HitStop(Entity map, number sec)
@@ -151,7 +153,6 @@ script BattleHUDLogic extends Logic
 	method void OnBeginPlay()
 		-- 판이 시작되기 전까지 HP 바를 숨긴다.
 		self._T.viewMap = ""
-		self._T.keysRemoved = false
 		if isvalid(self.playerHpRoot) then self.playerHpRoot.Entity:SetEnable(false) end
 		if isvalid(self.monsterHpRoot) then self.monsterHpRoot.Entity:SetEnable(false) end
 		self._T.coins = {}
@@ -690,18 +691,8 @@ script BattleHUDLogic extends Logic
 				local showPas = function()
 					local d = self:PassiveDef((self._T.memberJobs or {})[ck] or "")
 					if d.icon == "" then _TooltipLogic:Hide() return end
-					-- 이번 판에 고른 전용 패시브 돌파
-					local body = d.desc
-					local lp = _UserService.LocalPlayer
-					local pm = (isvalid(lp) and isvalid(lp.CurrentMap)) and lp.CurrentMap:GetComponent("script.TowerRunManager") or nil
-					if pm ~= nil and pm.SkillBreaks ~= nil then
-						self:LoadSkillTipData()
-						for oid in string.gmatch(pm.SkillBreaks["PS_" .. tostring((self._T.memberJobs or {})[ck] or "")] or "", "[^,]+") do
-							local b = self._T.tipBreaks[oid]
-							if b ~= nil then body = body .. "\n<b>" .. b.name .. "</b> — " .. b.desc end
-						end
-					end
-					_TooltipLogic:ShowText(pas, d.name, body)
+					local data = self:SkillTipData("PS_" .. tostring((self._T.memberJobs or {})[ck] or ""))
+					_TooltipLogic:ShowSkill(pas, data)
 				end
 				local hp2 = pas:ConnectEvent(UITouchDownEvent, showPas)
 				table.insert(self._T.bossHandlers, { entity = pas, evt = UITouchDownEvent, fn = hp2 })
@@ -1183,40 +1174,34 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void ShowSlotTip(integer k, integer i)
-		-- 구성원 k번 i번째 스킬 칸 툴팁. 빈 칸이면 열려 있던 툴팁만 닫는다.
-		local e = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/S" .. tostring(i))
-		local slots = (self._T.slotTips or {})[k]
-		local info = slots ~= nil and slots[i] or nil
-		if not isvalid(e) or info == nil then
-			_TooltipLogic:Hide()
-			return
-		end
+	method table SkillTipData(string id)
+		-- 스킬 툴팁 공통 값(_TooltipLogic:ShowSkill). 배운 스킬 칸의 툴팁이 기준이고 상점·결과창·뽑기도 이 값을 그대로 쓴다 (사용자 확정 2027-01-01).
+		-- 아이콘·이름·종류·쿨타임(또는 발동 확률)·설명 + 이번 판에 붙은 돌파. 전용 패시브는 "PS_직업". 동작 기준 Id 를 주면 보이는 스킬로 바꿔 찾는다.
 		self:LoadSkillTipData()
-		local sk = self._T.tipSkills[info.id] or { name = info.id, icon = "", desc = "", cd = 0 }
-		local data = { icon = (self._T.mateIcons or {})[info.id] or sk.icon, name = sk.name, kind = self._T.tipSlotKind[info.id] or "", desc = sk.desc, breaks = {} }
-		if info.ult then
-			if data.kind == "" then data.kind = "궁극기" end
-			local pct = 100
-			if info.max > 0 then pct = math.floor((info.max - info.left) / info.max * 100 + 0.0001) end
-			data.cooldownText = "충전 " .. tostring(pct) .. "%"
-		else
-			data.cooldown = info.max > 0 and info.max or sk.cd
-			-- 2026-12-31: 확률 발동 스킬은 쿨타임 대신 발동 확률
-			data.cooldownText = _CastRuleLogic:ProcText(info.id)
-		end
-		-- 이번 판에 붙은 돌파 (서버가 동기화한 스킬별 돌파 Id 목록)
 		local player = _UserService.LocalPlayer
 		local mgr = (isvalid(player) and isvalid(player.CurrentMap)) and player.CurrentMap:GetComponent("script.TowerRunManager") or nil
-		if mgr ~= nil and mgr.SkillBreaks ~= nil then
-			-- 스킬 개편: 칸에는 새 스킬 Id가 보이고 돌파는 동작 기준 Id로 저장된다 (SkillAlias "동작=새 스킬")
-			local behId = info.id
+		-- 스킬 개편: 칸에는 새 스킬 Id가 보이고 돌파는 동작 기준 Id로 저장된다 (SkillAlias "동작=새 스킬")
+		local show, behId = id, id
+		if mgr ~= nil then
 			for entry in string.gmatch(mgr.SkillAlias or "", "[^,]+") do
 				local p = string.find(entry, "=", 1, true)
-				if p ~= nil and string.sub(entry, p + 1) == info.id then behId = string.sub(entry, 1, p - 1) end
+				if p ~= nil then
+					local a, b = string.sub(entry, 1, p - 1), string.sub(entry, p + 1)
+					if b == id then behId = a elseif a == id then show = b end
+				end
 			end
-			local raw = mgr.SkillBreaks[behId] or ""
-			for oid in string.gmatch(raw, "[^,]+") do
+		end
+		local data = nil
+		if string.sub(id, 1, 3) == "PS_" then
+			local d = self:PassiveDef(string.sub(id, 4))
+			data = { icon = d.icon, name = d.name, kind = "전용 패시브", desc = d.desc, breaks = {} }
+		else
+			local sk = self._T.tipSkills[show] or { name = show, icon = "", desc = "", cd = 0 }
+			data = { icon = (self._T.mateIcons or {})[show] or sk.icon, name = sk.name, kind = self._T.tipSlotKind[show] or "", cooldown = sk.cd, cooldownText = _CastRuleLogic:ProcText(show), desc = sk.desc, breaks = {} }
+		end
+		-- 이번 판에 붙은 돌파 (서버가 동기화한 스킬별 돌파 Id 목록)
+		if mgr ~= nil and mgr.SkillBreaks ~= nil then
+			for oid in string.gmatch(mgr.SkillBreaks[behId] or "", "[^,]+") do
 				local b = self._T.tipBreaks[oid]
 				if b ~= nil then
 					local line = "<b>" .. b.name .. "</b>"
@@ -1226,6 +1211,28 @@ script BattleHUDLogic extends Logic
 					table.insert(data.breaks, oid)
 				end
 			end
+		end
+		return data
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowSlotTip(integer k, integer i)
+		-- 구성원 k번 i번째 스킬 칸 툴팁. 빈 칸이면 열려 있던 툴팁만 닫는다.
+		local e = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/S" .. tostring(i))
+		local slots = (self._T.slotTips or {})[k]
+		local info = slots ~= nil and slots[i] or nil
+		if not isvalid(e) or info == nil then
+			_TooltipLogic:Hide()
+			return
+		end
+		local data = self:SkillTipData(info.id)
+		if info.ult then
+			if data.kind == "" then data.kind = "궁극기" end
+			local pct = 100
+			if info.max > 0 then pct = math.floor((info.max - info.left) / info.max * 100 + 0.0001) end
+			data.cooldownText = "충전 " .. tostring(pct) .. "%"
+		elseif info.max > 0 then
+			data.cooldown = info.max
 		end
 		_TooltipLogic:ShowSkill(e, data)
 	end
@@ -1374,6 +1381,20 @@ script BattleHUDLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void BlockPlayerKeys(Entity player)
+		-- 캐릭터 조작 키를 모두 뺀다(이동·점프·공격·앉기·숙이기·포탈 등). 키 하나씩이 아니라 동작 이름으로 빼서 방향키와 A·D·W·S·C 가 함께 막힌다.
+		-- 이동 속도만 0이면 제자리에서 몸이 돌아가므로 입력 자체를 없앤다 (사용자 요청 2027-01-01). 맵을 옮길 때마다 다시 부른다.
+		local controller = player.PlayerControllerComponent
+		if not isvalid(controller) then return end
+		for name in string.gmatch(self.BlockedActions, "[^,]+") do controller:RemoveAllActionKeyByActionName(name) end
+		for _, key in ipairs({ KeyboardKey.LeftArrow, KeyboardKey.RightArrow, KeyboardKey.UpArrow, KeyboardKey.DownArrow,
+			KeyboardKey.LeftAlt, KeyboardKey.LeftControl, KeyboardKey.Space, KeyboardKey.A, KeyboardKey.D, KeyboardKey.W, KeyboardKey.S, KeyboardKey.C }) do
+			controller:RemoveActionKey(key)
+		end
+		log("[VRF] player keys blocked left=" .. tostring(controller:GetActionName(KeyboardKey.LeftArrow)) .. " a=" .. tostring(controller:GetActionName(KeyboardKey.A)))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SetupView(Entity player, Entity map)
 		-- 고정 전투 카메라로 전환하고, 플레이어 입력(이동/점프/공격 키)을 막는다.
 		-- 카메라 전환은 블렌드 없이 즉시(Cut), 플레이어 카메라는 따라가기 지연 없음
@@ -1400,15 +1421,7 @@ script BattleHUDLogic extends Logic
 		_CameraService:SwitchCameraTo(cam)
 		if isvalid(avatar) then avatar:SetAlpha(1) end
 
-		local controller = player.PlayerControllerComponent
-		if isvalid(controller) and not self._T.keysRemoved then
-			self._T.keysRemoved = true
-			local keys = { KeyboardKey.LeftArrow, KeyboardKey.RightArrow, KeyboardKey.UpArrow, KeyboardKey.DownArrow,
-				KeyboardKey.LeftAlt, KeyboardKey.LeftControl, KeyboardKey.Space }
-			for _, key in ipairs(keys) do
-				controller:RemoveActionKey(key)
-			end
-		end
+		self:BlockPlayerKeys(player)
 		self._T.viewMap = map.Name
 		log("[VRF] battle camera switched mobile=" .. tostring(_ApplicationService:IsMobilePlatform()))
 	end

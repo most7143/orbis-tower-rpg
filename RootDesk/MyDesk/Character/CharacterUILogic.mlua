@@ -38,6 +38,9 @@ script CharacterUILogic extends Logic
 	property string BookNames = "성장의 비약,성장의 비약,성장의 비약"
 	-- 2026-12-06 탭 개편: 잠긴 칸 자물쇠·레벨 효과 체크, 장신구 빈 칸 표기, 혼돈의 주문서
 	property string LockIconRUID = "3f96e5eb162048c98f7d16d129817d60"
+	-- 레벨 목록의 [N차 전직] 글자 색(열림 / 잠김)
+	property string TierLinkOn = "#2A8F3C"
+	property string TierLinkOff = "#3F7F4B"
 	property string CheckIconRUID = "f7edc578e4b84a40acac3264a277a3c9"
 	property string AccFrameRUID = "00000001b50033004ae2b460e6e8818e"
 	property string AccSlotLabelRUIDs = "Ring=4108caccdc3c4eb08c08add3182154eb,Pendant=bbfaa9f561594002824bd9486f491e85,Earring=1054b2e393ee4741bb709440ac58f30f"
@@ -801,7 +804,7 @@ script CharacterUILogic extends Logic
 		local nte = self:E("Detail/LvGauge/NextTier")
 		if isvalid(nte) then
 			local nt = (tier or 1) + 1
-			local showNt = c.unlocked and nt <= 5 and self._T.tierIcons ~= nil and self._T.tierIcons[nt] ~= nil
+			local showNt = c.unlocked and nt <= maxTier and self._T.tierIcons ~= nil and self._T.tierIcons[nt] ~= nil
 			if nte.Enable ~= showNt then nte:SetEnable(showNt) end
 			if showNt then
 				if self._T.nextTierShown ~= nt then
@@ -1223,19 +1226,22 @@ script CharacterUILogic extends Logic
 		local kinds = { "패시브", "패시브", "패시브", "액티브", "액티브", "액티브", "패시브", "궁극기", "" }
 		local info = { key = keys[i], kind = kinds[i], unlocked = false, unlockTier = 0, id = "", cd = 0, nextId = "", nextTier = 0 }
 		if i == 1 then
-			-- 2026-12-07: 고유 패시브 단계 = 캐릭터 레벨 효과(PassiveUp) 수 + 1 (1~3단계)
-			local rows = self._T.passiveRows[job] or {}
+			-- 2027-01-01: 고유 패시브도 메소로 강화하는 스킬 (Lv.1~7)
+			local pdk = self:Deck()
 			local p = self:PassiveDef(job)
-			local step = self:PassiveStepOf(job, self._T.skillLevel or 1)
+			local step = 1
+			if pdk ~= nil then step = math.max(1, pdk:SkillLevel(job, "PS_" .. job)) end
+			info.id = "PS_" .. job
+			info.skillLv = step
 			info.unlocked = true
 			info.unlockTier = 1
 			info.name = p.name
 			info.icon = p.icon
 			info.desc = p.desc
 			info.step = step
-			info.row = rows[step]
-			if rows[step + 1] ~= nil then
-				info.nextRow = rows[step + 1]
+			info.row = self:PassiveRowAt(job, step)
+			if pdk ~= nil and step < pdk.MaxSkillLv then
+				info.nextRow = self:PassiveRowAt(job, step + 1)
 				info.nextTier = step + 1
 			end
 			return info
@@ -1285,31 +1291,22 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method table PassiveStepLevels(string job)
-		-- 고유 패시브 단계가 오르는 캐릭터 레벨 목록 { 1, 9, 21 } (CharLevelEffectTable PassiveUp).
-		if self._T.pStepLv == nil then self._T.pStepLv = {} end
-		if self._T.pStepLv[job] ~= nil then return self._T.pStepLv[job] end
-		local list = { 1 }
-		local t = _DataService:GetTable("CharLevelEffectTable")
-		if t ~= nil then
-			for r = 1, t:GetRowCount() do
-				if t:GetCell(r, "JobId") == job and t:GetCell(r, "Effect") == "PassiveUp" then table.insert(list, math.floor(tonumber(t:GetCell(r, "Level")) or 99)) end
-			end
+	method any PassiveRowAt(string job, integer lv)
+		-- 고유 패시브 스킬 레벨(1~7)의 표시 줄: 단계(CharPassiveTable) 줄 + 그 레벨 수치 보간 (TowerRunManager.PassiveVal 과 같은 식).
+		local rows = self._T.passiveRows[job] or {}
+		local deck = self:Deck()
+		if deck == nil then return rows[1] end
+		local step = deck:PassiveStepFor(lv)
+		local r = rows[step]
+		if r == nil then return rows[1] end
+		local nx = rows[step + 1]
+		local out = { lv = lv, grant = r.grant, extra = r.extra, job = job, v1 = r.v1, v2 = r.v2, chance = r.chance, max = r.max }
+		if nx ~= nil then
+			local f = (deck:PassiveValueLv(lv) - r.lv) / math.max(1, nx.lv - r.lv)
+			out.v1 = math.floor((r.v1 + (nx.v1 - r.v1) * f) * 10 + 0.5) / 10
+			out.v2 = math.floor((r.v2 + (nx.v2 - r.v2) * f) * 10 + 0.5) / 10
 		end
-		table.sort(list)
-		self._T.pStepLv[job] = list
-		return list
-	end
-
-	@ExecSpace("ClientOnly")
-	method integer PassiveStepOf(string job, integer level)
-		-- 그 레벨의 고유 패시브 단계 (1부터). 테스트: _T.debugStep 이 있으면 그 단계로 본다 (화면 표시만, 평소 nil).
-		if self._T.debugStep ~= nil then return self._T.debugStep end
-		local step = 0
-		for _, lv in ipairs(self:PassiveStepLevels(job)) do
-			if level >= lv then step = step + 1 end
-		end
-		return math.max(1, step)
+		return out
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1480,12 +1477,12 @@ script CharacterUILogic extends Logic
 		-- 강화 버튼 (초록): 열린 칸의 스킬 · 최대 레벨 전. 아래 줄 = 메소 (모자라면 붉게), 왼쪽 = 성공 확률 (보정 있으면 초록)
 		local deck = self:Deck()
 		local lv = info.skillLv or 0
-		local canShow = deck ~= nil and info.deck == true and i ~= 1 and info.unlocked and lv > 0 and lv < deck.MaxSkillLv
+		local canShow = deck ~= nil and (info.deck == true or i == 1) and info.unlocked and lv > 0 and lv < deck.MaxSkillLv
 		self:SetShown("Detail/SkillInfo/BtnUp", canShow)
 		self:SetShown("Detail/SkillInfo/Rate", false) -- 2026-12-10: 확률은 버튼 글자로
 		if canShow then
 			local job = self._T.sel or ""
-			local needMeso = deck:UpMeso(lv)
+			local needMeso = deck:UpMesoFor(info.id, lv)
 			local gear = self:Gear()
 			local mesoOk = gear ~= nil and gear.GoldMeso >= needMeso
 			local pity = deck:PityOf(job, info.id)
@@ -1506,21 +1503,21 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void RefreshBreakList(table info, integer i)
 		-- 스킬 탭 아래 목록. 스킬: 고유 돌파 1~8 (잠김 = 회색·자물쇠·열리는 Lv / 열림 = 흰 줄·체크·강화 Lv / 강화 = 연두 줄·초록 체크·'강화').
-		-- 고유 패시브: 단계 1~6 (그 단계가 되는 캐릭터 레벨 · 효과 줄).
+		-- 고유 패시브: 스킬 레벨 1~7 (그 레벨에서 바뀌는 수치·효과 줄).
 		local rows = {}
 		local deck = self:Deck()
 		if i == 1 then
 			local job = self._T.skillJob or ""
-			local pr = self._T.passiveRows[job] or {}
-			local lvs = self:PassiveStepLevels(job)
 			-- 단계 줄 툴팁 = 전용 패시브 돌파 4개 (판에서 카드 3장째에 고른다)
 			local ptip = self:PassiveBreakTip(job)
-			for k = 1, 6 do
-				local r = pr[k]
+			for k = 1, (deck ~= nil and deck.MaxSkillLv or 1) do
+				local r = self:PassiveRowAt(job, k)
+				local before = nil
+				if k > 1 then before = self:PassiveRowAt(job, k - 1) end
 				if r ~= nil then
 					local on = k <= (info.step or 1)
 					-- 2026-12-25: 단계마다 핵심 수치 한 줄 + 그 단계에 열리는 효과. 안 열린 단계는 돌파 잠금 줄과 같은 모양(자물쇠 + 열리는 레벨)
-					table.insert(rows, { name = "Lv." .. tostring(k), desc = self:PassiveLine(r, pr[k - 1], true), state = on and "open" or "lock", need = on and "" or ("캐릭터 Lv." .. tostring(lvs[k] or 99)), tip = ptip, full = true })
+					table.insert(rows, { name = "Lv." .. tostring(k), desc = self:PassiveLine(r, before, true), state = on and "open" or "lock", need = "", tip = ptip, full = true })
 				end
 			end
 		elseif (info.id or "") ~= "" then
@@ -1665,19 +1662,49 @@ script CharacterUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ShowTierTip(Entity target, string job, integer tier)
+		-- 전직 툴팁: 전직하는 순간 오르는 수치(바로 전 레벨 → 전직 레벨), 외형 변화, 열리는 스킬. 레벨 목록의 [N차 전직]·다음 전직 눈금 공용.
+		local roster = self:Roster()
+		if roster == nil or tier < 2 then return end
+		local lv = roster:TierStartLevel(tier)
+		local a = roster:CharStat(job, lv - 1, tier - 1)
+		local b = roster:CharStat(job, lv, tier)
+		local function line(name, x, y)
+			local up = x > 0 and (" (+" .. tostring(math.floor((y / x - 1) * 100 + 0.5)) .. "%)") or ""
+			return name .. " " .. self:Comma(x) .. " → <color=#9BF07A>" .. self:Comma(y) .. up .. "</color>"
+		end
+		local body = line("공격력", a.atk, b.atk) .. "\n" .. line("방어력", a.def, b.def) .. "\n" .. line("체력", a.hp, b.hp)
+		body = body .. "\n외형 " .. self:PlainName(roster:TierName(job, tier - 1)) .. " → <color=#FFD54A>" .. self:PlainName(roster:TierName(job, tier)) .. "</color>"
+		-- 이 전직에서 열리는 스킬(액티브 주황 · 패시브 파랑)
+		local deck = self:Deck()
+		if deck ~= nil then
+			local act, pas = "", ""
+			for _, sk in ipairs(deck:PoolOf(job)) do
+				local need = deck:SlotLevel(sk.slot)
+				if need > 1 and need < 99 and roster:TierForLevel(need) == tier then
+					local d = self._T.skills[sk.id]
+					local row = deck:SkillInfo(sk.id)
+					local nm = (d ~= nil and d.name) or sk.id
+					if row ~= nil and row.type == "Passive" then
+						pas = pas .. "\n패시브 <color=#8FBFFF>" .. nm .. "</color>"
+					else
+						act = act .. "\n액티브 <color=#FFB066>" .. nm .. "</color>"
+					end
+				end
+			end
+			if act .. pas ~= "" then body = body .. "\n\n<b>스킬 해금</b>" .. act .. pas end
+		end
+		_TooltipLogic:ShowTextSide(target, "Lv." .. tostring(lv) .. "  " .. tostring(tier) .. "차 전직", body, "rightTop")
+		log("[VRF] charui tier tip job=" .. job .. " tier=" .. tostring(tier) .. " atk=" .. tostring(a.atk) .. ">" .. tostring(b.atk))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ShowNextTierTip()
-		-- 다음 전직 눈금 툴팁: 시작 레벨과 공격력 배율 한 줄 (2026-12-22 성장 체감 C).
+		-- 다음 전직 눈금 툴팁: 레벨 목록의 [N차 전직]과 같은 툴팁.
 		local t = self._T.nextTierTip
 		local e = self:E("Detail/LvGauge/NextTier")
 		if t == nil or not isvalid(e) then return end
-		local body = "공격력 ×" .. string.format("%.2f", t.mul)
-		local lp = _UserService.LocalPlayer
-		---@type PlayerSkillDeck
-		local dk = isvalid(lp) and lp:GetComponent("script.PlayerSkillDeck") or nil
-		if dk ~= nil and t.job ~= nil then
-			for _, u in ipairs(dk:TierUnlocks(t.job, t.tier - 1, t.tier)) do body = body .. "\n" .. u.name end
-		end
-		_TooltipLogic:ShowText(e, "Lv" .. tostring(t.lv) .. " 전직", body)
+		if t.job ~= nil then self:ShowTierTip(e, t.job, t.tier) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1829,7 +1856,7 @@ script CharacterUILogic extends Logic
 			if show then self:PlayUpFx(true) end
 			-- 성장 체감 C(2026-12-22): 돌파가 열리는 Lv3·5·7은 레벨 배율 상승폭을 초록 "×1.20"으로 띄운다
 			local nlv = math.floor(tonumber(lv) or 0)
-			if nlv == 3 or nlv == 5 or nlv == 7 then
+			if string.sub(id, 1, 3) ~= "PS_" and (nlv == 3 or nlv == 5 or nlv == 7) then
 				local m = deck:LvMulOf(nlv) / math.max(0.0001, deck:LvMulOf(nlv - 1))
 				self:ShowMulFloat("×" .. string.format("%.2f", m))
 			end
@@ -2143,7 +2170,7 @@ script CharacterUILogic extends Logic
 		local nextHead = ""
 		local nextText = ""
 		if i == 1 then
-			master = "Lv." .. tostring(info.step or 1) .. " / " .. tostring(self:CountKeys(self._T.passiveRows[self._T.skillJob or ""] or {}))
+			master = "Lv." .. tostring(info.step or 1) .. " / " .. tostring(maxLv)
 			table.insert(chips, { "고유 패시브", "#7B52C7" })
 			curHead = "현재 레벨 " .. tostring(info.step or 1)
 			-- 2026-12-25: 현재 단계의 실제 수치 전부, 다음 단계는 오르는 수치·새 효과만 (3단계면 숨김)
@@ -2711,7 +2738,7 @@ script CharacterUILogic extends Logic
 				local c = self:CharOf(roster:ParseCharData(roster.CharData), job)
 				msg = "전직 레벨(Lv." .. tostring(roster:CapLevel(c.tier)) .. ")에 도달해야 합니다"
 			else
-				msg = "이미 목표 레벨입니다"
+				msg = action == "aequip" and "캐릭터 레벨이 부족합니다" or "이미 목표 레벨입니다"
 			end
 		elseif code == "err_cards" then
 			msg = "전직 카드가 부족합니다"
@@ -2857,9 +2884,12 @@ script CharacterUILogic extends Logic
 			plain = plain .. pre
 			local tok = "[" .. nm .. "]"
 			local m = map[nm]
+			local tier = tonumber(string.match(nm, "^(%d)차 전직$"))
+			if tier ~= nil then m = { id = "", key = "Tier", active = false, cell = 0, tier = tier } end
 			if m ~= nil then
 				local hex = ""
-				if m.active then hex = on and "#E0701A" or "#D6A47E" else hex = on and "#2A6BD1" or "#8AA8D8" end
+				if tier ~= nil then hex = on and self.TierLinkOn or self.TierLinkOff
+				elseif m.active then hex = on and "#E0701A" or "#D6A47E" else hex = on and "#2A6BD1" or "#8AA8D8" end
 				out = out .. "<color=" .. hex .. ">" .. tok .. "</color>"
 				table.insert(links, { pre = plain, tok = tok, m = m })
 			else
@@ -2890,7 +2920,7 @@ script CharacterUILogic extends Logic
 					local x = _IconLogic:TextWidth(tg, L.pre .. L.tok) - w
 					lk.UITransformComponent.anchoredPosition = Vector2(shift + x - 4, 0)
 					lk.UITransformComponent.RectSize = Vector2(w + 8, 44)
-					self._T.links[lrel] = { job = job, id = L.m.id, key = L.m.key, cell = L.m.cell, active = L.m.active }
+					self._T.links[lrel] = { job = job, id = L.m.id, key = L.m.key, cell = L.m.cell, active = L.m.active, tier = L.m.tier }
 				else
 					self._T.links[lrel] = nil
 				end
@@ -2905,6 +2935,10 @@ script CharacterUILogic extends Logic
 		local L = (self._T.links or {})[lrel]
 		local lk = self:E(lrel)
 		if L == nil or not isvalid(lk) then return end
+		if L.tier ~= nil then
+			self:ShowTierTip(lk, L.job, L.tier)
+			return
+		end
 		local info = { key = L.key, kind = L.active and "액티브" or "패시브", unlocked = true, id = "", cd = 0 }
 		if L.cell == 1 then
 			local p = self:PassiveDef(L.job)
@@ -2945,6 +2979,7 @@ script CharacterUILogic extends Logic
 		local deck = self:Deck()
 		if deck ~= nil then
 			local byLv = {}
+			local roster = self:Roster()
 			for _, sk in ipairs(deck:PoolOf(job)) do
 				local need = deck:SlotLevel(sk.slot)
 				if need > 1 and need < 99 then
@@ -2953,7 +2988,12 @@ script CharacterUILogic extends Logic
 					table.insert(byLv[need], "[" .. ((d ~= nil and d.name) or sk.id) .. "]")
 				end
 			end
-			for lv, names in pairs(byLv) do table.insert(rows, { lv = lv, label = "스킬 해금 " .. table.concat(names, " "), unlock = true }) end
+			for lv, names in pairs(byLv) do
+				-- 전직 줄: "[2차 전직]" 만 적고, 오르는 수치·외형·열리는 스킬은 눌러서 툴팁으로 (사용자 확정 2027-01-01)
+				local nt = roster ~= nil and roster:TierForLevel(lv) or 1
+				local head = "[" .. tostring(nt) .. "차 전직]"
+				table.insert(rows, { lv = lv, label = nt > 1 and head or table.concat(names, " "), unlock = true })
+			end
 		end
 		table.sort(rows, function(a, b)
 			if a.lv ~= b.lv then return a.lv < b.lv end
@@ -3181,11 +3221,16 @@ script CharacterUILogic extends Logic
 			end
 		end
 		self._T.accStarN = 0
+		-- 장신구는 캐릭터 Lv.9(AccUnlockLevel)부터. 그 전에는 칸에 자물쇠와 레벨만 보이고 장착 버튼을 막는다
+		local roster = self:Roster()
+		local accLv = roster ~= nil and roster:AccUnlockLevel() or 9
+		local accLocked = (self._T.skillLevel or 1) < accLv
 		for k = 1, 3 do
 			local rel = "Detail/PAcc/Slot" .. tostring(k)
 			local sbox = self:E(rel .. "/Box")
 			if isvalid(sbox) and _UILogic:GetSiblingIndex(sbox.UITransformComponent) ~= 0 then _UILogic:SetSiblingIndex(sbox.UITransformComponent, 0) end
 			local id = mine[slotIds[k]]
+			if accLocked then id = nil end
 			local o = id ~= nil and st.own[id] or nil
 			local d = o ~= nil and gear:AccDef(id) or nil
 			local icon = self:E(rel .. "/Icon")
@@ -3195,11 +3240,13 @@ script CharacterUILogic extends Logic
 			end
 			local lab = self:E(rel .. "/Label")
 			if isvalid(lab) then
-				_IconLogic:Set(lab, string.match(self.AccSlotLabelRUIDs, slotIds[k] .. "=(%w+)") or "")
+				lab.UITransformComponent.RectSize = accLocked and Vector2(56, 56) or Vector2(96, 18)
+				_IconLogic:Set(lab, accLocked and self.LockIconRUID or (string.match(self.AccSlotLabelRUIDs, slotIds[k] .. "=(%w+)") or ""))
+				lab.SpriteGUIRendererComponent.Color = accLocked and Color(0.30, 0.32, 0.36, 1) or Color(1, 1, 1, 1)
 				if lab.Enable ~= (d == nil) then lab:SetEnable(d == nil) end
 			end
 			self:SetGradeFrame(rel .. "/Grade", gear, d ~= nil and d.grade or 1, d ~= nil)
-			self:SetText(rel .. "/Name", d ~= nil and d.name or "", self.TextColor)
+			self:SetText(rel .. "/Name", accLocked and ("Lv." .. tostring(accLv)) or (d ~= nil and d.name or ""), accLocked and self.SubColor or self.TextColor)
 			self:SetStarTag(rel, d ~= nil and o.star or 0)
 			if d ~= nil then
 				self:FillAccInfoLines(rel, gear, id, o.star, st)
@@ -3283,7 +3330,7 @@ script CharacterUILogic extends Logic
 			self:SetButton(I .. "/BtnChaos", o ~= nil and need > 0 and spare >= need and not busy)
 			self:SetShown(I .. "/BtnEquip", owner ~= job)
 			self:SetShown(I .. "/BtnUnequip", owner == job)
-			self:SetButton(I .. "/BtnEquip", o ~= nil and unlocked and not busy)
+			self:SetButton(I .. "/BtnEquip", o ~= nil and unlocked and not accLocked and not busy)
 			self:SetButton(I .. "/BtnUnequip", not busy)
 		end
 		-- 자동 합성: 합성할 수 있는 장신구가 하나라도 있으면 켠다

@@ -396,12 +396,12 @@ script PlayerRoster extends Component
 
 	method integer MaxTier()
 		-- 최대 차수.
-		return math.floor(self:Cfg("MaxTier", 5))
+		return math.floor(self:Cfg("MaxTier", 4))
 	end
 
 	method integer MaxLevel()
 		-- 최대 레벨 (각성 전).
-		return math.floor(self:Cfg("MaxLevel", 30))
+		return math.floor(self:Cfg("MaxLevel", 20))
 	end
 
 	method integer StartLevel(integer tier)
@@ -418,7 +418,7 @@ script PlayerRoster extends Component
 	end
 
 	method integer TierForLevel(integer level)
-		-- 전직 개편: 레벨 구간 → 차수 (CharTierTable StartLevel 1·7·13·19·25). 외형·고유 패시브가 이 값을 쓴다.
+		-- 전직 개편: 레벨 구간 → 차수 (CharTierTable StartLevel 1·6·12·18). 외형·고유 패시브가 이 값을 쓴다.
 		self:EnsureTables()
 		local tier = 1
 		for t = 1, self:MaxTier() do
@@ -510,22 +510,52 @@ script PlayerRoster extends Component
 	end
 
 	method table CharStat(string jobId, integer level, integer tier)
-		-- 능력치: 체력·방어 = round((기본 + 레벨당 × (레벨-1)) × (1 + 차수 StatPct/100)). UI도 같은 값을 쓴다.
-		-- 성장 체감 개편 C(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 6-2): 공격력만 레벨업은 작게·전직 때 크게.
-		--   공격력 = round((기본 + 레벨당 × (min(Lv-1, 5) + LvAtkRateAfter × max(0, Lv-6))) × (1 + 차수 AtkPct/100)). LvAtkRateAfter 1 + AtkPct = StatPct 이면 옛 식과 같다.
+		-- 능력치 = round((기본 + 레벨당 × 비율 × (Lv-1)) × (1 + 차수 보너스/100) × 레벨 보너스). UI도 같은 값을 쓴다.
+		-- 2027-01-01 레벨 20 개편: 레벨업은 작게(LvAtkRate·LvHpRate·LvDefRate), 전직(Lv6·12·18)과 Lv15·20(BaseStatPct +15%, 곱)에서 크게 오른다.
 		self:EnsureTables()
 		local j = self._T.jobs[jobId]
 		if j == nil then return { atk = 0, hp = 0, def = 0 } end
-		local mul = 1 + self:StatPct(tier) / 100
-		local lv1 = level - 1
+		local lv1 = math.max(0, level - 1)
 		local tr = self._T.tiers[tier]
-		local atkMul = 1 + ((tr ~= nil and tr.atkPct) or self:StatPct(tier)) / 100
-		local atkLv = math.min(lv1, 5) + self:Cfg("LvAtkRateAfter", 1) * math.max(0, level - 6)
+		local bonus = self:LevelStatMul(jobId, level)
+		local mul = (1 + self:StatPct(tier) / 100) * bonus
+		local atkMul = (1 + ((tr ~= nil and tr.atkPct) or self:StatPct(tier)) / 100) * bonus
 		return {
-			atk = math.floor((j.baseAtk + j.atkPerLv * atkLv) * atkMul + 0.5),
-			hp = math.floor((j.baseHp + j.hpPerLv * lv1) * mul + 0.5),
-			def = math.floor((j.baseDef + j.defPerLv * lv1) * mul + 0.5),
+			atk = math.floor((j.baseAtk + j.atkPerLv * self:Cfg("LvAtkRate", 0.2) * lv1) * atkMul + 0.5),
+			hp = math.floor((j.baseHp + j.hpPerLv * self:Cfg("LvHpRate", 0.6) * lv1) * mul + 0.5),
+			def = math.floor((j.baseDef + j.defPerLv * self:Cfg("LvDefRate", 0.8) * lv1) * mul + 0.5),
 		}
+	end
+
+	method number LevelStatMul(string jobId, integer level)
+		-- 그 레벨까지의 CharLevelEffectTable BaseStatPct(기본 능력치 +%)를 곱한 배수.
+		if self._T.baseStat == nil then
+			self._T.baseStat = {}
+			local t = _DataService:GetTable("CharLevelEffectTable")
+			if t ~= nil then
+				for i = 1, t:GetRowCount() do
+					if t:GetCell(i, "Effect") == "BaseStatPct" then
+						table.insert(self._T.baseStat, { job = t:GetCell(i, "JobId") or "", lv = tonumber(t:GetCell(i, "Level")) or 999, v = tonumber(t:GetCell(i, "Value")) or 0 })
+					end
+				end
+			end
+		end
+		local m = 1
+		for _, r in ipairs(self._T.baseStat) do
+			if r.job == jobId and level >= r.lv then m = m * (1 + r.v / 100) end
+		end
+		return m
+	end
+
+	method integer AccUnlockLevel()
+		-- 장신구를 낄 수 있는 캐릭터 레벨.
+		return math.floor(self:Cfg("AccUnlockLevel", 9))
+	end
+
+	method integer LegacyTotalExp(integer level)
+		-- 옛 레벨표(최대 30)의 누적 경험치. 저장 v1 → v2 변환에만 쓴다.
+		local old = { 0, 340, 790, 1380, 2170, 3210, 4590, 6410, 8820, 12000, 16210, 21780, 29150, 38890, 51770, 68810, 91350, 121160, 160580, 212720, 281680, 372890, 493520, 653060, 864070, 1143150, 1512250, 2000420, 2646060, 3499980 }
+		return old[math.max(1, math.min(30, level))]
 	end
 
 	-- ───────────────────────── 순수 계산 (양쪽 공용) ─────────────────────────
@@ -783,6 +813,14 @@ script PlayerRoster extends Component
 			if #f >= 5 and f[1] ~= "" then
 				if self._T.jobs[f[1]] ~= nil then
 					local c = { unlocked = self:ToInt(f[2]) == 1, level = self:ToInt(f[3]), exp = self:ToInt(f[4]), tier = self:ToInt(f[5]), awkLv = self:ToInt(f[6]), awkExp = self:ToInt(f[7]) }
+					if self:ToInt(kv["v"]) < 2 then
+						-- 레벨 20 개편: 지금까지 넣은 경험치를 그대로 새 레벨표에 옮긴다
+						local total = self:LegacyTotalExp(c.level) + c.exp
+						local oldLv = c.level
+						c.level = self:LevelFromTotal(total, self:MaxLevel())
+						c.exp = total - self:TotalExp(c.level)
+						if c.unlocked then log("[VRF] roster level migrate " .. f[1] .. " lv " .. tostring(oldLv) .. "->" .. tostring(c.level) .. " total=" .. tostring(total)) end
+					end
 					self:NormalizeChar(c)
 					self._T.chars[f[1]] = c
 				else
@@ -838,9 +876,9 @@ script PlayerRoster extends Component
 
 	@ExecSpace("ServerOnly")
 	method string Encode()
-		-- 저장 문자열 "v=1;dia=..;book=s,m,l;cc=..;pt=..;awk=a,b;jc=..;ch=..;gift=1" + 모르는 키.
+		-- 저장 문자열 "v=2;dia=..;book=s,m,l;cc=..;pt=..;awk=a,b;jc=..;ch=..;gift=1" + 모르는 키.
 		local parts = {
-			"v=1",
+			"v=2",
 			"dia=" .. tostring(self.Diamonds),
 			"book=" .. tostring(self.BookS) .. "," .. tostring(self.BookM) .. "," .. tostring(self.BookL),
 			"cc=" .. tostring(self.CommonCards),

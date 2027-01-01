@@ -10,7 +10,11 @@ script PlayerSkillDeck extends Component
 	property string DeckKey = "OrbisSkillDeck"
 	property string PoolTableName = "CharSkillPoolTable"
 	property string LobbyMapName = "Lobby"
-	property string SlotLevels = "Main=1,P2=1,Sub=5,P3=10,Tech=10,Ult=16,P4=24"
+	property string SlotLevels = "Main=1,Sub=6,P2=6,Tech=12,P3=12,Ult=18,P4=18"
+	-- 강화 메소 배수 (차수가 높은 칸일수록 비싸다, S = 고유 패시브)
+	property string SlotMesoMul = "Main=1,Sub=1.2,P2=1.2,Tech=1.5,P3=1.5,Ult=2,P4=2,S=3"
+	-- 고유 패시브 스킬 레벨 1~7 → 패시브 수치 레벨(CharPassiveTable PassiveLv 1·7·11 사이). Lv.4·7 에서 단계가 오른다
+	property string PassiveLvMap = "1,3,5,7,8,10,11"
 	property integer BreakCap = 8
 	property integer RefundBooks = 2
 	property number LoadRetryDelay = 5
@@ -28,7 +32,7 @@ script PlayerSkillDeck extends Component
 	property integer LvMesoPer = 1000
 	-- 옛 조각 1장 보상 메소, 저장 형식 (4 = 메소 + 확률 강화)
 	property integer PieceMeso = 2000
-	property integer DeckVersion = 4
+	property integer DeckVersion = 5
 
 	@Sync
 	property boolean DeckLoaded = false
@@ -134,6 +138,10 @@ script PlayerSkillDeck extends Component
 			table.insert(self._T.pool[job], sk)
 			self._T.byId[sk.id] = sk
 		end
+		-- 고유 패시브 "PS_직업": 풀 목록에는 넣지 않고 강화(레벨·메소·보정)만 다른 스킬과 같이 쓴다
+		for _, job in ipairs(self._T.jobs) do
+			self._T.byId["PS_" .. job] = { job = job, id = "PS_" .. job, type = "Passive", order = 0, weight = 0, start = true, pctMul = 1, cdSec = 0, mana = -1, triggerAs = "", slot = "S" }
+		end
 		local bt = _DataService:GetTable("SkillBreakTable")
 		if bt ~= nil then
 			for i = 1, bt:GetRowCount() do
@@ -166,7 +174,7 @@ script PlayerSkillDeck extends Component
 	end
 
 	method table TierUnlocks(string job, integer oldTier, integer newTier)
-		-- 전직(oldTier → newTier)으로 새로 열리는 것 목록 { {icon, name} }: 그 레벨 구간에 열리는 스킬 칸 + 고유 패시브 레벨 상승.
+		-- 전직(oldTier → newTier)으로 새로 열리는 것 목록 { {icon, name} }: 그 레벨 구간에 열리는 스킬 칸.
 		local out = {}
 		local lo, hi = 1, 1
 		local tt = _DataService:GetTable("CharTierTable")
@@ -193,15 +201,6 @@ script PlayerSkillDeck extends Component
 				end
 			end
 		end
-		local le = _DataService:GetTable("CharLevelEffectTable")
-		if le ~= nil then
-			for r = 1, le:GetRowCount() do
-				local lv = math.floor(tonumber(le:GetCell(r, "Level")) or 0)
-				if le:GetCell(r, "JobId") == job and le:GetCell(r, "Effect") == "PassiveUp" and lv > lo and lv <= hi then
-					table.insert(out, { icon = "", name = le:GetCell(r, "Label") or "" })
-				end
-			end
-		end
 		return out
 	end
 
@@ -216,7 +215,8 @@ script PlayerSkillDeck extends Component
 	end
 
 	method integer SlotLevel(string key)
-		-- 칸이 열리는 레벨.
+		-- 칸이 열리는 레벨 (고유 패시브 S 는 처음부터).
+		if key == "S" then return 1 end
 		return (self._T.slotLv or {})[key] or 99
 	end
 
@@ -271,6 +271,33 @@ script PlayerSkillDeck extends Component
 		local list = self._T.upMeso
 		if #list == 0 then return lv * self.LvMesoPer end
 		return list[math.max(1, math.min(#list, lv))]
+	end
+
+	method integer UpMesoFor(string id, integer lv)
+		-- 그 스킬의 강화 1회 메소 = UpMeso(lv) × 칸 배수(SlotMesoMul).
+		if self._T.mesoMul == nil then
+			self._T.mesoMul = {}
+			for k, v in string.gmatch(self.SlotMesoMul, "([^=,]+)=([%d%.]+)") do self._T.mesoMul[k] = tonumber(v) or 1 end
+		end
+		local sk = self:SkillInfo(id)
+		local m = sk ~= nil and self._T.mesoMul[sk.slot] or 1
+		return math.floor(self:UpMeso(lv) * m + 0.5)
+	end
+
+	method integer PassiveValueLv(integer lv)
+		-- 고유 패시브 스킬 레벨(1~7) → 패시브 수치 레벨.
+		if self._T.psMap == nil then
+			self._T.psMap = {}
+			for v in string.gmatch(self.PassiveLvMap, "[^,]+") do table.insert(self._T.psMap, math.floor(tonumber(v) or 1)) end
+		end
+		return self._T.psMap[math.max(1, math.min(#self._T.psMap, lv))] or 1
+	end
+
+	method integer PassiveStepFor(integer lv)
+		-- 고유 패시브 스킬 레벨 → 단계 (CharPassiveTable Tier): Lv.4 부터 2, Lv.7 부터 3.
+		if lv >= 7 then return 3 end
+		if lv >= 4 then return 2 end
+		return 1
 	end
 
 	method integer UpRate(integer lv)
@@ -414,17 +441,47 @@ script PlayerSkillDeck extends Component
 				if pity > 0 and d.l[sk.id] < self.MaxSkillLv then d.p[sk.id] = pity end
 				if sk.slot ~= "" then d.e[sk.slot] = sk.id end
 			end
+			local pid = "PS_" .. job
+			d.o[pid] = 1
+			d.l[pid] = math.max(1, math.min(self.MaxSkillLv, math.floor(tonumber(lsrc[pid]) or 1)))
+			local ppity = math.max(0, math.floor(tonumber(psrc[pid]) or 0))
+			if ppity > 0 and d.l[pid] < self.MaxSkillLv then d.p[pid] = ppity end
 			self._T.deck[job] = d
 		end
 		if ver < self.DeckVersion then log("[VRF] deck migrate v" .. tostring(ver) .. " -> v" .. tostring(self.DeckVersion) .. " comp=" .. tostring(comp) .. " oldSp(ignored)=" .. tostring(meta["sp"] or 0)) end
 		-- 계정 공통 칸 "_": v = 저장 형식, cm = 아직 못 준 보상 메소 (+ 옛 뽑기 값 p·f). 옛 스킬 포인트 sp는 버린다.
-		self._T.deck["_"] = { p = 0, f = math.floor(tonumber(meta["f"]) or 0), v = self.DeckVersion, cm = comp }
+		self._T.deck["_"] = { p = 0, f = math.floor(tonumber(meta["f"]) or 0), v = self.DeckVersion, cm = comp, pm = ((t ~= nil and ver < 5) or math.floor(tonumber(meta["pm"]) or 0) == 1) and 1 or nil }
 		self.DrawPity = self._T.deck["_"].p
 		self.DeckLoaded = true
 		self:RefreshFree()
 		self:GrantStarters()
+		self:MigratePassive()
 		self:SaveDeck()
 		log("[VRF] deck loaded " .. self:Encode())
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean MigratePassive()
+		-- v5 이전 저장: 캐릭터 레벨로 오르던 고유 패시브 단계를 스킬 레벨로 옮긴다 (옛 Lv.16 경험치 → Lv.4, 옛 Lv.24 경험치 → Lv.7). 명단을 불러온 뒤 한 번만. 바뀌었으면 true.
+		local meta = self:Meta()
+		if meta.pm ~= 1 then return false end
+		---@type PlayerRoster
+		local roster = self:Roster()
+		if roster == nil or not roster.RosterLoaded then return false end
+		for _, job in ipairs(self._T.jobs or {}) do
+			local c = roster:GetChar(job)
+			local d = self:DeckOf(job)
+			local pid = "PS_" .. job
+			if c ~= nil and c.unlocked then
+				local total = roster:TotalExp(c.level) + c.exp
+				local lv = 1
+				if total >= roster:LegacyTotalExp(24) then lv = 7 elseif total >= roster:LegacyTotalExp(16) then lv = 4 end
+				if lv > (d.l[pid] or 1) then d.l[pid] = lv end
+				log("[VRF] deck passive migrate " .. job .. " total=" .. tostring(total) .. " lv=" .. tostring(d.l[pid]))
+			end
+		end
+		meta.pm = nil
+		return true
 	end
 
 	@ExecSpace("ServerOnly")
@@ -703,7 +760,7 @@ script PlayerSkillDeck extends Component
 		if clv <= 0 or clv < self:SlotLevel(sk.slot) then return "locked" end
 		local lv = self:SkillLevel(job, id)
 		if lv >= self.MaxSkillLv then return "max" end
-		local needMeso = self:UpMeso(lv)
+		local needMeso = self:UpMesoFor(id, lv)
 		local gear = self.Entity:GetComponent("script.PlayerGear")
 		if gear == nil or not gear.GearLoaded or gear.GoldMeso < needMeso then return "meso" end
 		if not gear:SpendGoldMeso(needMeso) then return "meso" end
@@ -735,7 +792,7 @@ script PlayerSkillDeck extends Component
 		-- 판 시작 값: { slots = {칸=Id}, tune = {Id={pctMul,cdSec,mana,triggerAs}}, breakOpen = {Id=n} }. 불러오기 전이면 nil.
 		if not self.DeckLoaded then return nil end
 		local d = self:DeckOf(job)
-		local out = { slots = {}, tune = {}, breakOpen = {}, breakLv = {} }
+		local out = { slots = {}, tune = {}, breakOpen = {}, breakLv = {}, passiveLv = math.max(1, self:SkillLevel(job, "PS_" .. job)) }
 		for _, key in ipairs(self:SlotKeys()) do
 			local id = d.e[key] or ""
 			local sk = self:SkillInfo(id)

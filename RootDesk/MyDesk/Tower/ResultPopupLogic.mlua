@@ -31,10 +31,13 @@ script ResultPopupLogic extends Logic
 	property string GaugeNames = "준 피해,회복량,받은 피해"
 	-- 캐릭터 줄 아이콘 줄: 왼쪽 끝 x·y, 칸 크기·간격, 능력치 칸(오른 수치 글자 포함) 간격, 보이는 최대 수
 	property number IconLeft = -492
-	property number IconY = -35
-	property number CellSize = 40
-	property number CellStep = 44
-	property number StatStep = 102
+	property number IconY = -33
+	property number CellSize = 50
+	property number CellStep = 54
+	property number StatStep = 116
+	property number StatGap = 10
+	-- 능력치 칸이 넘지 않아야 하는 오른쪽 끝 x (게이지 왼쪽)
+	property number IconRight = 152
 	property integer SkillMax = 6
 	property integer StatMax = 4
 	-- 오른 수치 글자를 함께 적는 능력치 종류 수 한도(넘으면 횟수만, 수치는 툴팁)
@@ -625,6 +628,18 @@ script ResultPopupLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void SetCount(string rel, integer n)
+		-- 칸 오른쪽 아래 숫자: 자릿수에 맞춰 숫자 칸 폭을 넓힌다 (두 자리도 한 줄).
+		local e = self:E(rel)
+		if not isvalid(e) then return end
+		local txt = tostring(n)
+		local w = 10 + 14 * #txt
+		e.UITransformComponent.RectSize = Vector2(w, 24)
+		e.UITransformComponent.anchoredPosition = Vector2(self.CellSize / 2 - 1 - w / 2, -12)
+		self:SetText(rel, txt, nil)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void FillRowIcons(integer c)
 		-- 캐릭터 줄 아래 한 줄: 올린 스킬(최대 SkillMax, 넘치면 +N) | 세로선 | 찍은 능력치(최대 StatMax, 넘치면 +N). 개수에 맞춰 왼쪽부터 붙여 놓는다.
 		-- 능력치 종류가 StatValueKinds 이하면 칸 오른쪽에 오른 수치(+24%)도 적고, 많으면 횟수만(수치는 툴팁).
@@ -646,7 +661,7 @@ script ResultPopupLogic extends Logic
 					_IconLogic:Set(e, info.icon ~= "" and info.icon or _RunShopUILogic.KindSkillIcon)
 					e.UITransformComponent.anchoredPosition = Vector2(left + half, self.IconY)
 				end
-				self:SetText(sub .. "/Lv", tostring(sk.lv), nil)
+				self:SetCount(sub .. "/Lv", sk.lv)
 				left = left + self.CellStep
 			end
 		end
@@ -661,7 +676,17 @@ script ResultPopupLogic extends Logic
 			self:Place(p .. "/Div", left + 6, self.IconY)
 			left = left + 16
 		end
-		local withValue = #stats <= self.StatValueKinds
+		-- 수치까지 적을 자리가 있을 때만 적는다 (스킬이 많으면 횟수만)
+		-- 수치 글자 폭을 재서 칸 간격을 정한다 (+128% 도 한 줄)
+		local widths, need = {}, left
+		for j, st in ipairs(stats) do
+			if j <= self.StatValueKinds then
+				local ve = self:E(p .. "/St" .. tostring(j) .. "/V")
+				widths[j] = isvalid(ve) and math.ceil(_IconLogic:TextWidth(ve.TextGUIRendererComponent, "+" .. st.v .. "%")) + 4 or self.StatStep - self.CellSize
+				need = need + self.CellSize + 3 + widths[j] + self.StatGap
+			end
+		end
+		local withValue = #stats <= self.StatValueKinds and need - self.StatGap <= self.IconRight
 		local stShown = math.min(#stats, self.StatMax)
 		for j = 1, self.StatMax do
 			local sub = p .. "/St" .. tostring(j)
@@ -674,11 +699,18 @@ script ResultPopupLogic extends Logic
 					if ic.Enable ~= (badge ~= nil) then ic:SetEnable(badge ~= nil) end
 					if badge ~= nil then _IconLogic:Set(ic, badge.icon) end
 				end
-				self:SetText(sub .. "/N", tostring(st.n), nil)
+				self:SetCount(sub .. "/N", st.n)
 				self:Show(sub .. "/V", withValue)
-				if withValue then self:SetText(sub .. "/V", "+" .. st.v .. "%", nil) end
+				if withValue then
+					self:SetText(sub .. "/V", "+" .. st.v .. "%", nil)
+					local ve = self:E(sub .. "/V")
+					if isvalid(ve) then
+						ve.UITransformComponent.RectSize = Vector2(widths[j], 30)
+						ve.UITransformComponent.anchoredPosition = Vector2(half + 3 + widths[j] / 2, 0)
+					end
+				end
 				self:Place(sub, left + half, self.IconY)
-				left = left + (withValue and self.StatStep or self.CellStep)
+				left = left + (withValue and (self.CellSize + 3 + widths[j] + self.StatGap) or self.CellStep)
 			end
 		end
 		self:Show(p .. "/StMore", #stats > stShown)
@@ -748,11 +780,13 @@ script ResultPopupLogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowSkillTip(integer c, integer k)
-		-- 올린 스킬 툴팁: 이름 + 이번 판 레벨(그 카드를 산 장 수).
+		-- 올린 스킬 툴팁: 아이콘 + 이름 · 이번 판 레벨(그 카드를 산 장 수) + 설명.
 		local e = self:E("PRow" .. tostring(c) .. "/Sk" .. tostring(k))
 		local sk = (((self._T.ex or {}).skills or {})[c] or {})[k]
 		if not isvalid(e) or sk == nil then return end
-		_TooltipLogic:ShowText(e, self:SkillInfo(sk.id).name, "Lv." .. tostring(sk.lv))
+		local data = _BattleHUDLogic:SkillTipData(sk.id)
+		data.name = data.name .. "  Lv." .. tostring(sk.lv)
+		_TooltipLogic:ShowSkill(e, data)
 		log("[VRF] result skill tip c=" .. tostring(c) .. " id=" .. sk.id .. " lv=" .. tostring(sk.lv))
 	end
 
