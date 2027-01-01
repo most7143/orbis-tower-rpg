@@ -11,6 +11,7 @@
 - **심연 상점** (2026-12-12, `Abyss/AbyssShopUILogic.mlua`, 화면 CharGachaUI `Root/AbyssShop`, 빌드 `.builder-work/abyss_shop/build.cjs`, 표 `AbyssShopTable.csv`): 왼쪽 = 심연 코인 아이콘 + 보유 수. 오른쪽 = 상품 6칸(레전더리 세트 선택 상자 다이아 1,200 주 1회 / 코인 2,500, 유니크·에픽 선택, 성장의 비약 10개, 레드 큐브 1개) — 칸 위 오른쪽 남은 횟수 n/n, 가격 = 재화 아이콘 + 숫자(공용 초록 버튼, 재화 부족·매진·처리 중이면 비활성 + 입력 차단, 매진은 덮개). 선택 상품은 12칸 고르기 창(쪽 넘김·확인·닫기)에서 고른 뒤 구매. 장신구 장착·별 합성은 캐릭터 → 장신구 탭.
 - 표: `RootDesk/MyDesk/Data/ShopTable.csv`(Group = daily / meso / dia / pay / pkg 영구 / pkgw 주간 / pkgm 월간). 코드: `Shop/ShopUILogic.mlua`, `Shop/WorldShopLogic.mlua`, 서버 처리 `Character/PlayerRoster.mlua`(`RollShop`·`ShopGrant`·`DoShopPkg`·`DoShopPkgPeriod`·`MaxMul`).
 - 로비 위 재화 줄(2026-12-12): 번개(에너지) / 메소 / 다이아 / 레드 다이아 순서로 한 줄, 겹치지 않게 EnergyHUD (−395, −60)·Wallet (122, −60) (`.builder-work/lobby_wallet/row.cjs`).
+- **하이퍼 성장의 비약** (2027-01-01, 키 `hyper`, `PlayerRoster.HyperPotion`): 21~25레벨 강화에 쓴다. 얻는 곳 = 성장의 비약 10개 교환(하이퍼 탭) · 층 보스 1개 × 배수 · 주간 임무 모두 완료 50개. 뒤 둘은 20레벨 캐릭터가 있을 때만. 상점에서는 팔지 않는다. 상세 `Plans/20270101-Hyper.md`.
 - 남은 재화 전체 목록과 수급량은 `Economy-Balance-Year.md`. 아래 1~7절은 결정 기록이며, 가격은 `ShopTable.csv`가 최종 기준이다.
 
 ## 1. 확정 사항 (사용자, 2026-12-07)
@@ -153,6 +154,7 @@
 | 아이템 | 툴팁 설명 |
 |---|---|
 | 성장의 비약 | 캐릭터 레벨업에 씁니다 |
+| 하이퍼 성장의 비약 | 하이퍼 강화에 씁니다 |
 | 심연 코인 | 심연 상점에서 씁니다 |
 | 탑의 열쇠 | 유물 뽑기에 씁니다 (2026-12-27 부터 같은 뽑기에서 탑 장비도 나온다 — 툴팁 글은 그대로) |
 | 펫 뽑기권 | 펫 뽑기에 씁니다 |

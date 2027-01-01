@@ -898,6 +898,9 @@ script TowerRunManager extends Component
 	-- 스테이지 클리어 성장의 비약 (판 합계, 결과 창 표시). 2026-12-08: 일반 0 · 정예 2 · 보스 6 × 보상 배수 (RunConfig ElixirStage·ElixirElite·ElixirBoss)
 	@Sync
 	property integer RunElixirs = 0
+	-- 하이퍼 성장의 비약 (판 합계, 결과 창 표시). 20레벨 캐릭터가 있을 때만 층 보스마다 CharConfig HyperBossGive × 보상 배수
+	@Sync
+	property integer RunHyper = 0
 	-- (사용 안 함, 늘 0) 2026-12-08 판 보상 스킬 포인트 폐지. 결과 창 호환용으로만 남김
 	@Sync
 	property integer RunSkillPoints = 0
@@ -1337,6 +1340,20 @@ script TowerRunManager extends Component
 	method any RunDataFor(string job)
 		-- 그 직업의 이번 판 캐릭터 값(CharRunData) 또는 nil.
 		return (self._T.runData or {})[job]
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer HyperStageFor(string job)
+		-- 그 직업의 이번 판 하이퍼 단계 0~5 (레벨 - 20, 판 시작 값 기준). 스킬 형태(2차)가 여기서 읽는다.
+		local d = self:RunDataFor(job)
+		if d == nil then return 0 end
+		return math.floor(d.hyper or 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer HyperStageOfActor(Entity actor)
+		-- 전투 캐릭터(플레이어·동료) 엔티티의 이번 판 하이퍼 단계 0~5.
+		return self:HyperStageFor(self:MemberJob(self:ActorSlotNo(actor)))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -6356,6 +6373,7 @@ script TowerRunManager extends Component
 		self.RunSkillPoints = 0
 		self.RunDiamonds = 0
 		-- 오토·보상 배수: 다시 도전은 직전 판 배수(에너지를 그만큼 냄), 로비 입장은 낸 배수(AutoRunLogic), 보스전은 항상 1배
+		self.RunHyper = 0
 		local runUid = isvalid(self._T.player) and self._T.player.PlayerComponent.UserId or ""
 		local paidMul = 1
 		if self._T.retryMul ~= nil then
@@ -9943,6 +9961,15 @@ script TowerRunManager extends Component
 		-- 2026-12-08: 판 보상 스킬 포인트 폐지 (하루 수급 정리, 사용자 확정). RunSkillPoints는 늘 0
 	end
 
+		-- 하이퍼 성장의 비약: 층 보스(일반 도전)만. 20레벨 캐릭터가 없으면 지급도 표시도 없다
+		if isBoss and self.RunMode == "normal" and roster ~= nil and roster:HyperOpen() then
+			local hy = math.floor(roster:Cfg("HyperBossGive", 1)) * self:RewardMulNow()
+			if hy > 0 then
+				if not self._T.debugRun then roster:GiveHyper(hy, "boss" .. tostring(self.Floor)) end
+				self.RunHyper = self.RunHyper + hy
+				log("[VRF] hyper boss +" .. tostring(hy) .. " run=" .. tostring(self.RunHyper))
+			end
+		end
 	@ExecSpace("ServerOnly")
 	method void DropGear(boolean boss, boolean elite)
 		-- 장비 드롭 (2026-12-03, 장비 뽑기 대체): 일반 낮은 확률 / 정예 높은 확률 / 보스 확정 (GearConfig DropGearNormal·Elite·Boss %).

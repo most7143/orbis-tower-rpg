@@ -251,7 +251,7 @@
 | B11 어드밴스드 블레스 | 2321005 | `iconDisabled` | 1 | 0 | 32×32 | 있음 | 995c3513594c4fe9b05f9a8d4676829f | MSW팩 |  |
 | B11 어드밴스드 블레스 | 2321005 | `effect` | 12(+빈 1) | 1530 | 360×280 | 있음 | cce389e82c094258aaa064df3ba9baea | A단계 업로드(최신 원본) |  |
 | B11 어드밴스드 블레스 | 2321005 | `effect0` | 17 | 1530 | 304×284 | 있음 | f0ce345577f04def90e745f323cf4060 | A단계 업로드(최신 원본) |  |
-| B12 프레이 | 400021003 | `icon` | 1 | 0 | 32×32 | 있음 | b6a70e2189794c05a5a03c9d6eab7112 | JobSkillTable.IconRUID | JobSkillTable.csv |
+| B12 프레이 | 400021003 | `icon` | 1 | 0 | 32×32 | 있음 | eed891d0672a43f9ae9d260f5b98b597 | JobSkillTable.IconRUID | JobSkillTable.csv |
 | B12 프레이 | 400021003 | `iconMouseOver` | 1 | 0 | 32×32 | 있음 | 40107934992c407f94a220e88ab7d324 | MSW팩 |  |
 | B12 프레이 | 400021003 | `iconDisabled` | 1 | 0 | 32×32 | 있음 | 59827fd3c1fd4a44851c19b897b73849 | MSW팩 |  |
 | B12 프레이 | 400021003 | `effect` | 11(+빈 1) | 960 | 524×348 | 있음 | b3a91cbab77c401fb405461bc35db192 | V2 업로드(최신 원본) | SkillActionTable.csv |

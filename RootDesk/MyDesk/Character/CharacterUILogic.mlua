@@ -260,6 +260,7 @@ script CharacterUILogic extends Logic
 		end
 		if self._T.pendingAt ~= nil and self._T.clock - self._T.pendingAt >= self.BusyTimeout then
 			self._T.pendingAt = nil
+			if self._T.fxHyper == true and self._T.upFx == nil then self._T.upHold = nil end -- 하이퍼 강화 응답 없음: 고정 해제
 			self:Refresh()
 			return
 		end
@@ -544,7 +545,7 @@ script CharacterUILogic extends Logic
 		if eng ~= nil then party = eng.MainJob .. "," .. eng.CompJob .. "," .. eng.Comp2Job .. "," .. tostring(eng.SkillLoaded) end
 		return tostring(roster.RosterLoaded) .. "|" .. roster.CharData .. "|" .. roster.JobCards .. "|" .. tostring(roster.BookS) .. "," .. tostring(roster.BookM) .. "," .. tostring(roster.BookL)
 			.. "|" .. tostring(roster.Diamonds) .. "|" .. party
-			.. "|" .. self:DeckSig() .. "|" .. self:GearSig()
+			.. "|" .. self:DeckSig() .. "|" .. self:GearSig() .. "|" .. tostring(roster.HyperPotion) .. "|" .. roster.HyperPity
 	end
 
 	@ExecSpace("ClientOnly")
@@ -615,6 +616,13 @@ script CharacterUILogic extends Logic
 			self._T.sel = self._T.jobs[1].id
 			log("[VRF] charui auto select top " .. self._T.sel)
 		end
+		-- 하이퍼 탭: 20레벨 캐릭터가 있는 계정에만 보인다
+		local hyperTab = roster:HyperOpen()
+		self:SetShown("Tabs/T6", hyperTab)
+		if self._T.page == "hyper" and not hyperTab and loaded then
+			self._T.page = "info"
+			self:ApplyPage()
+		end
 		-- 위쪽 띠: 재화
 		-- 직업 카드: 정보 탭 세로 목록(이름 포함) + 배치 탭 캐릭터 줄(초상·차수·Lv만)
 		for n = 1, self.MaxJobCards do
@@ -625,7 +633,7 @@ script CharacterUILogic extends Logic
 				if j ~= nil then
 					local c = self:CharOf(chars, j.id)
 					local tier = c.tier
-					if prefix == "List" then self:SetText(cardRel .. "/Name", self:PlainName(roster:TierName(j.id, tier)), nil) end
+					if prefix == "List" then self:SetText(cardRel .. "/Name", self:PlainName(roster:CharName(j.id, c.level, tier)), nil) end
 					if c.unlocked then
 						self:SetText(cardRel .. "/Sub", "Lv." .. tostring(c.level), nil)
 					else
@@ -704,7 +712,23 @@ script CharacterUILogic extends Logic
 		-- 미리보기 차수 (라디오로 고른 차수, 없으면 현재 차수)
 		local pt = tier
 		self._T.previewing = false
-		self:SetText("Detail/TierName", self:PlainName(roster:TierName(job, pt)), nil)
+		-- 하이퍼(Lv.21~)는 이름·외형이 하이퍼 세트. 하이퍼 탭에서는 아직 20레벨이어도 하이퍼 모습을 미리 보여 준다.
+		local hyperOn = c.unlocked and level >= roster:MaxLevel()
+		if hyperOn ~= (self._T.hyperOn == true) then
+			self._T.hyperOn = hyperOn
+			if self._T.page == "hyper" then self:ApplyPage() end
+		end
+		local look = roster:OutfitTier(level, pt)
+		if self._T.page == "hyper" then look = 5 end
+		self:SetText("Detail/TierName", self:PlainName(roster:TierName(job, look)), nil)
+		-- 긴 하이퍼 이름("하이퍼 보우마스터")은 카드 테두리 안(300)에 들어오게 글자를 줄인다
+		local nameE = self:E("Detail/TierName")
+		if isvalid(nameE) then
+			local ntg = nameE.TextGUIRendererComponent
+			ntg.FontSize = 44
+			local nw = _IconLogic:TextWidth(ntg, self:PlainName(roster:TierName(job, look)))
+			if nw > 300 then ntg.FontSize = math.max(30, math.floor(44 * 300 / nw)) end
+		end
 		for t = 1, 5 do
 			local rel = "Detail/TierPick/T" .. tostring(t)
 			self:SetShown(rel, t <= maxTier)
@@ -716,13 +740,15 @@ script CharacterUILogic extends Logic
 			end
 		end
 		local av = self:E("Detail/AvatarBg/Avatar")
-		if isvalid(av) then self:ShowSlotAvatar(roster, av, 9, job, pt) end
+		if isvalid(av) then self:ShowSlotAvatar(roster, av, 9, job, look) end
 		local tierIcon = self:E("Detail/TierIcon")
 		local tierRuid = self._T.tierIcons[math.max(1, math.min(#self._T.tierIcons, pt))] or ""
 		if isvalid(tierIcon) then _IconLogic:Set(tierIcon, tierRuid) end
 		local atMax = tier >= maxTier and level >= roster:MaxLevel()
 		-- 이름 옆 현재 레벨 (2026-12-06 정보·레벨 탭 합침)
-		if atMax then
+		if self._T.page == "hyper" then
+			self:SetText("Detail/NameLv", "Lv." .. tostring(level) .. " / " .. tostring(roster:HyperMaxLevel()), self.SubColor)
+		elseif atMax then
 			self:SetText("Detail/NameLv", "Lv." .. tostring(level), self.SubColor)
 		else
 			self:SetText("Detail/NameLv", "Lv." .. tostring(level) .. " / " .. tostring(cap), self.SubColor)
@@ -749,26 +775,10 @@ script CharacterUILogic extends Logic
 		local nx = nil
 		if c.unlocked and level < roster:MaxLevel() then nx = roster:CharStat(job, level + 1, roster:TierForLevel(level + 1)) end
 		local vals = { { st.atk, nx ~= nil and nx.atk or nil }, { st.def, nx ~= nil and nx.def or nil }, { st.hp, nx ~= nil and nx.hp or nil } }
-		for k = 1, 3 do
-			local v = vals[k]
-			self:SetText("Detail/PInfo/Stat" .. tostring(k) .. "/Val", self:Comma(math.floor(v[1] or 0)), nil)
-			local gain = ""
-			if v[2] ~= nil and v[2] > v[1] then gain = "+" .. self:Comma(math.floor(v[2] - v[1])) end
-			self:SetText("Detail/PInfo/Stat" .. tostring(k) .. "/Next", gain, self.GoodColor)
-			-- 숫자(+증가량)를 한 덩어리로 칸 가운데에 둔다
-			local ve = self:E("Detail/PInfo/Stat" .. tostring(k) .. "/Val")
-			local ne = self:E("Detail/PInfo/Stat" .. tostring(k) .. "/Next")
-			if self._T.page == "info" and isvalid(ve) and isvalid(ne) then
-				local wv = _IconLogic:TextWidth(ve.TextGUIRendererComponent, self:Comma(math.floor(v[1] or 0)))
-				local wn, gap = 0, 0
-				if gain ~= "" then wn = _IconLogic:TextWidth(ne.TextGUIRendererComponent, gain) gap = 8 end
-				local left = -(wv + gap + wn) / 2
-				ve.UITransformComponent.anchoredPosition = Vector2(left + wv / 2, -16)
-				ne.UITransformComponent.anchoredPosition = Vector2(left + wv + gap + ne.UITransformComponent.RectSize.x / 2, -16)
-			end
-		end
+		if self._T.page == "info" then self:FillStats("Detail/PInfo", vals) end
 		-- 2027-01-01: 보이는 탭만 그린다 (안 보이는 탭까지 그려 탭 전환이 약 2초 걸리던 문제). 탭을 바꾸면 SetPage → Refresh 가 그 탭을 그린다.
 		if self._T.page == "info" then self:RefreshLevelPage(job, level, c.unlocked) end
+		if self._T.page == "hyper" and hyperOn then self:RefreshHyperPage(roster, job, level, tier, busy) end
 		self:RefreshAccPage(job, c.unlocked, busy)
 		-- 비약 게이지 · 레벨업 버튼 (2026-12-06 정보·레벨 탭 합침)
 		local have = roster.BookS
@@ -876,11 +886,11 @@ script CharacterUILogic extends Logic
 			local c = self:CharOf(chars, job)
 			local tier = c.tier
 			self:SetTierBadge(rel .. "/TierBadge", tier, false)
-			self:SetText(rel .. "/Name", self:PlainName(roster:TierName(job, tier)), self.TagNameColor)
+			self:SetText(rel .. "/Name", self:PlainName(roster:CharName(job, c.level, tier)), self.TagNameColor)
 			self:SetText(rel .. "/Sub", "Lv." .. tostring(c.level), self.TagSubColor)
 			if isvalid(av) then
 				if not av.Enable then av:SetEnable(true) end
-				self:ShowSlotAvatar(roster, av, k, job, tier)
+				self:ShowSlotAvatar(roster, av, k, job, roster:OutfitTier(c.level, tier))
 				self:SetSlotPose(roster, av, k, job, active)
 			end
 		end
@@ -1636,10 +1646,10 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void ShowUpFail()
 		-- 실패 표시: 강화 버튼 위 빨간 "실패"가 위로 떠오르며 사라진다 (커졌다 작아졌다 없음).
-		local e = self:E("Detail/SkillInfo/UpFail")
+		local e = self:E(self:FxRel() .. "/UpFail")
 		if not isvalid(e) then return end
 		self._T.failFx = 0
-		e.UITransformComponent.anchoredPosition = Vector2(290, -92)
+		e.UITransformComponent.anchoredPosition = self._T.fxHyper == true and Vector2(273, -176) or Vector2(290, -92)
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = 1 end
 		if not e.Enable then e:SetEnable(true) end
 	end
@@ -1650,14 +1660,15 @@ script CharacterUILogic extends Logic
 		if self._T.failFx == nil then return end
 		self._T.failFx = self._T.failFx + delta
 		local t = self._T.failFx
-		local e = self:E("Detail/SkillInfo/UpFail")
+		local e = self:E(self:FxRel() .. "/UpFail")
 		if not isvalid(e) or t >= 0.7 then
 			self._T.failFx = nil
 			if isvalid(e) and e.Enable then e:SetEnable(false) end
 			return
 		end
 		local k = t / 0.7
-		e.UITransformComponent.anchoredPosition = Vector2(290, -92 + 36 * (1 - (1 - k) * (1 - k)))
+		local base = self._T.fxHyper == true and Vector2(273, -176) or Vector2(290, -92)
+		e.UITransformComponent.anchoredPosition = Vector2(base.x, base.y + 36 * (1 - (1 - k) * (1 - k)))
 		if e.CanvasGroupComponent ~= nil then e.CanvasGroupComponent.GroupAlpha = math.max(0, math.min(1, 1 - (t - 0.25) / 0.45)) end
 	end
 
@@ -1752,7 +1763,7 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void PlayUpFx(boolean ok)
 		-- 강화 결과 이펙트: 큰 아이콘 위에서 프레임 그림을 차례로 바꿔 재생 (성공 = 빛나는 나무·단풍잎, 실패 = 검게 타며 흩어짐).
-		local e = self:E("Detail/SkillInfo/UpFx")
+		local e = self:E(self:FxRel() .. "/UpFx")
 		if not isvalid(e) then return end
 		local list = {}
 		for r in string.gmatch(ok and self.UpFxSuccess or self.UpFxFailure, "[^,]+") do table.insert(list, r) end
@@ -1763,6 +1774,11 @@ script CharacterUILogic extends Logic
 		else
 			e.UITransformComponent.RectSize = Vector2(164, 137)
 			e.UITransformComponent.anchoredPosition = Vector2(-361, 119)
+		end
+		-- 하이퍼 탭: 큰 비약(가운데 273, 46) 위로 같은 차이만큼 옮긴다
+		if self._T.fxHyper == true then
+			local p = e.UITransformComponent.anchoredPosition
+			e.UITransformComponent.anchoredPosition = Vector2(p.x + 631, p.y - 80)
 		end
 		self._T.upFx = { list = list, t = 0, ok = ok }
 		if #list > 0 then e.SpriteGUIRendererComponent.ImageRUID = DataRef(list[1]) end
@@ -1778,7 +1794,8 @@ script CharacterUILogic extends Logic
 		self._T.upHold = nil
 		self._T.upFx = nil
 		self._T.failFx = nil
-		for _, rel in ipairs({ "Detail/SkillInfo/UpFx", "Detail/SkillInfo/UpFail" }) do
+		self._T.fxHyper = nil
+		for _, rel in ipairs({ "Detail/SkillInfo/UpFx", "Detail/SkillInfo/UpFail", "Detail/PHyper/UpFx", "Detail/PHyper/UpFail" }) do
 			local e = self:E(rel)
 			if isvalid(e) and e.Enable then e:SetEnable(false) end
 		end
@@ -1792,7 +1809,7 @@ script CharacterUILogic extends Logic
 		local fx = self._T.upFx
 		if fx == nil then return end
 		fx.t = fx.t + delta
-		local e = self:E("Detail/SkillInfo/UpFx")
+		local e = self:E(self:FxRel() .. "/UpFx")
 		local step = self.UpFxFrameSec * (fx.ok and 2 or 3)
 		local idx = math.floor(fx.t / step) + 1
 		-- 끝나기 2프레임 전에 결과(레벨·확률·메소)를 화면에 반영하고 버튼을 다시 연다
@@ -1805,6 +1822,7 @@ script CharacterUILogic extends Logic
 		if not isvalid(e) or idx > #fx.list then
 			self._T.upFx = nil
 			if isvalid(e) and e.Enable then e:SetEnable(false) end
+			if self._T.upHold ~= true and self._T.failFx == nil then self._T.fxHyper = nil end
 			return
 		end
 		local r = fx.list[idx]
@@ -1817,6 +1835,7 @@ script CharacterUILogic extends Logic
 		local info = self._T.breakInfo
 		local deck = self:Deck()
 		if deck == nil or info == nil or (info.id or "") == "" or self._T.upPending ~= nil or self._T.upHold == true then return end
+		self._T.fxHyper = nil
 		self._T.upPending = self._T.clock
 		-- 결과 연출이 끝날 무렵까지 화면 고정: 버튼만 바로 끄고, 레벨·확률·메소는 연출 끝 무렵 TickUpFx 에서 다시 그린다
 		self._T.upHold = true
@@ -2496,7 +2515,8 @@ script CharacterUILogic extends Logic
 	method void ApplyPage()
 		-- 탭 5개(배치·정보·레벨·스킬·장신구)에 맞춰 화면 묶음을 켜고 끈다. 선택된 탭은 파랑 유지.
 		local pg = self._T.page or "info"
-		local place, info, level, skill, acc = pg == "place", pg == "info", pg == "level", pg == "skill", pg == "acc"
+		local place, info, level, skill, acc, hyper = pg == "place", pg == "info", pg == "level", pg == "skill", pg == "acc", pg == "hyper"
+		local hyperOn = hyper and self._T.hyperOn == true -- 20레벨 미만 캐릭터면 자물쇠만
 		self:SetShown("Party", place)
 		-- 꺼져 있을 때 정한 그리기 순서는 반영되지 않으므로, 배치 탭을 켤 때 다시 맞춘다.
 		if place then self:ArrangePartyDisplay() end
@@ -2505,11 +2525,14 @@ script CharacterUILogic extends Logic
 		-- 본문 판은 모든 탭에서 켠다 (배치 탭도 탭이 판에 붙어 보이게). 배치 탭에서는 판 안의 내용만 끈다.
 		self:SetShown("Detail", true)
 		self:SetShown("Detail/Msg", not place)
-		self:SetShown("Detail/CardL", info or skill or acc)
-		self:SetShown("Detail/CardR", info or skill or acc)
-		for _, r in ipairs({ "CardL/InfoCard", "AvatarBg", "TierName", "NameLv", "LvGauge", "BtnLv1", "PromoteTitle", "PromoteInfo", "PInfo", "LvList" }) do
+		self:SetShown("Detail/CardL", info or skill or acc or hyperOn)
+		self:SetShown("Detail/CardR", info or skill or acc or hyperOn)
+		for _, r in ipairs({ "CardL/InfoCard", "AvatarBg", "TierName", "NameLv" }) do self:SetShown("Detail/" .. r, info or hyperOn) end
+		for _, r in ipairs({ "LvGauge", "BtnLv1", "PromoteTitle", "PromoteInfo", "PInfo", "LvList" }) do
 			self:SetShown("Detail/" .. r, info)
 		end
+		self:SetShown("Detail/PHyper", hyperOn)
+		self:SetShown("Detail/HyperLock", hyper and not hyperOn)
 		if not info then self:SetShown("Detail/BtnUnlock", false) end
 		self:SetShown("Detail/PLevel", false)
 		for _, r in ipairs({ "Skills", "SkillInfo", "BList" }) do self:SetShown("Detail/" .. r, skill) end
@@ -2518,11 +2541,11 @@ script CharacterUILogic extends Logic
 		self:SetShown("Detail/PAcc", acc)
 		if not skill then self:SetShown("BreakPop", false) end
 		-- 레벨 탭(T3)은 정보 탭에 합쳐 꺼 둔다
-		local order = { "place", "info", "", "skill", "acc" }
+		local order = { "place", "info", "", "skill", "acc", "hyper" }
 		for i, k in ipairs(order) do if k ~= "" then _UIButtonLogic:SetSelected(self:E("Tabs/T" .. tostring(i)), k == pg) end end
 		-- 데이터 준비 전: 본문 판만 남기고 내용은 숨긴다 (RefreshDetail이 준비되면 다시 부른다)
 		if self._T.detailReady ~= true then
-			for _, r in ipairs({ "Msg", "CardL", "CardR", "BtnUnlock", "Skills", "SkillInfo", "BList", "PAcc", "PInfo" }) do
+			for _, r in ipairs({ "Msg", "CardL", "CardR", "BtnUnlock", "Skills", "SkillInfo", "BList", "PAcc", "PInfo", "PHyper", "HyperLock" }) do
 				self:SetShown("Detail/" .. r, false)
 			end
 			for _, r in ipairs({ "CardL/InfoCard", "AvatarBg", "TierName", "NameLv", "LvGauge", "BtnLv1", "PromoteTitle", "PromoteInfo", "LvList" }) do
@@ -2731,6 +2754,8 @@ script CharacterUILogic extends Logic
 			msg = "최고 레벨"
 		elseif code == "err_books" then
 			msg = "성장의 비약이 부족합니다"
+		elseif code == "err_hyper" then
+			msg = "하이퍼 성장의 비약이 부족합니다"
 		elseif code == "err_meso" then
 			msg = "메소가 부족합니다"
 		elseif code == "err_level" then
@@ -2744,6 +2769,11 @@ script CharacterUILogic extends Logic
 			msg = "전직 카드가 부족합니다"
 		elseif code == "err_party" then
 			msg = "편성할 수 없습니다 (중복 또는 잠긴 직업)"
+		end
+		if action == "hyper" then self:ShowHyperResult(code) end
+		if code == "ok_hyperex" then
+			_UISoundLogic:Play("success")
+			self._T.exN = 1
 		end
 		if msg ~= "" then
 			local color = self.BadColor
@@ -2764,14 +2794,15 @@ script CharacterUILogic extends Logic
 	@ExecSpace("ClientOnly")
 	method void BindTabs()
 		-- 오른쪽 탭 5개·스킬 거르기·장착 버튼·장신구 칸·거르기·넘김·합성·주문서·장착 연결.
-		local order = { "place", "info", "", "skill", "acc" }
-		for i = 1, 5 do
+		local order = { "place", "info", "", "skill", "acc", "hyper" }
+		for i = 1, 6 do
 			local key = order[i]
 			if key == "" then continue end
 			local t = self:E("Tabs/T" .. tostring(i))
 			_UIButtonLogic:UseTheme(t, "tab")
 			self:Bind(t, function() self:SetPage(key) end)
 		end
+		self:BindHyper()
 		self._T.skillFilter = 1
 		for k = 1, 4 do
 			local idx = k
@@ -2966,9 +2997,13 @@ script CharacterUILogic extends Logic
 		-- 적용됨 = 흰 줄·차콜 레벨 칸·진한 글자·체크, 잠김 = 회색 줄·흐린 레벨 칸·흐린 글자·자물쇠.
 		local rows = {}
 		local t = _DataService:GetTable("CharLevelEffectTable")
+		-- 하이퍼 줄(Lv.21~)은 하이퍼가 열린 계정에만 보인다
+		local ros = self:Roster()
+		local top = 99
+		if ros ~= nil and not ros:HyperOpen() then top = ros:MaxLevel() end
 		if t ~= nil then
 			for i = 1, t:GetRowCount() do
-				if t:GetCell(i, "JobId") == job then
+				if t:GetCell(i, "JobId") == job and (tonumber(t:GetCell(i, "Level")) or 0) <= top then
 					-- 이름표가 빈 줄은 같은 레벨 앞줄에 묶인 효과(공·방·체 한 줄 표시)
 					local lb = t:GetCell(i, "Label") or ""
 					if lb ~= "" then table.insert(rows, { lv = math.floor(tonumber(t:GetCell(i, "Level")) or 0), label = lb }) end
@@ -3031,6 +3066,213 @@ script CharacterUILogic extends Logic
 			self._T.levelLogKey = key
 			log("[VRF] charui level effects job=" .. job .. " lv=" .. tostring(level) .. " rows=" .. tostring(#rows) .. " got=" .. tostring(got))
 		end
+	end
+
+	-- ── 하이퍼 탭 (2027-01-01, Docs/Plans/20270101-Hyper.md)
+
+	@ExecSpace("ClientOnly")
+	method string FxRel()
+		-- 강화 연출(UpFx·UpFail)이 있는 묶음: 하이퍼 강화 중이면 하이퍼 탭, 아니면 스킬 탭.
+		if self._T.fxHyper == true then return "Detail/PHyper" end
+		return "Detail/SkillInfo"
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FillStats(string group, table vals)
+		-- 능력치 3칸(group/Stat1~3): 현재 값 + 증가량(초록)을 한 덩어리로 칸 가운데에 둔다. vals = { { 현재, 다음 또는 nil }, ... }
+		for k = 1, 3 do
+			local v = vals[k]
+			local rel = group .. "/Stat" .. tostring(k)
+			local now = self:Comma(math.floor(v[1] or 0))
+			local gain = ""
+			if v[2] ~= nil and v[2] > v[1] then gain = "+" .. self:Comma(math.floor(v[2] - v[1])) end
+			self:SetText(rel .. "/Val", now, nil)
+			self:SetText(rel .. "/Next", gain, self.GoodColor)
+			local ve = self:E(rel .. "/Val")
+			local ne = self:E(rel .. "/Next")
+			if isvalid(ve) and isvalid(ne) then
+				local wv = _IconLogic:TextWidth(ve.TextGUIRendererComponent, now)
+				local wn, gap = 0, 0
+				if gain ~= "" then wn = _IconLogic:TextWidth(ne.TextGUIRendererComponent, gain) gap = 8 end
+				local left = -(wv + gap + wn) / 2
+				ve.UITransformComponent.anchoredPosition = Vector2(left + wv / 2, -16)
+				ne.UITransformComponent.anchoredPosition = Vector2(left + wv + gap + ne.UITransformComponent.RectSize.x / 2, -16)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void BindHyper()
+		-- 하이퍼 탭 버튼·툴팁 연결.
+		local base = "Detail/PHyper/"
+		self._T.exN = 1
+		self._T.tipTargets = self._T.tipTargets or {}
+		self:Bind(self:E(base .. "BtnUp"), function() self:OnHyperUp() end)
+		self:Bind(self:E(base .. "BtnEx"), function() self:OnHyperExchange() end)
+		self:Bind(self:E(base .. "ExM10"), function() self:AddExchange(-10) end)
+		self:Bind(self:E(base .. "ExM1"), function() self:AddExchange(-1) end)
+		self:Bind(self:E(base .. "ExP1"), function() self:AddExchange(1) end)
+		self:Bind(self:E(base .. "ExP10"), function() self:AddExchange(10) end)
+		self:Bind(self:E(base .. "ExMax"), function() self:AddExchange(999999) end)
+		for i = 1, 5 do
+			local n = i
+			local chip = self:E(base .. "Stage" .. tostring(i))
+			if isvalid(chip) then
+				self:Bind(chip, function() self:ShowStageTip(n) end)
+				_TooltipLogic:Register(chip, function() self:ShowStageTip(n) end)
+				table.insert(self._T.tipTargets, chip)
+			end
+		end
+		for _, q in ipairs({ { "Potion", "hyper" }, { "ExTo", "hyper" }, { "ExFrom", "elixir" } }) do
+			local e = self:E(base .. q[1])
+			local kind = q[2]
+			if isvalid(e) then
+				local show = function()
+					local roster = self:Roster()
+					if roster == nil then return end
+					local have = kind == "hyper" and roster.HyperPotion or roster.BookS
+					_TooltipLogic:ShowItem(e, kind, kind == "hyper" and "하이퍼 성장의 비약" or "성장의 비약", "보유 " .. self:Comma(have) .. "개")
+				end
+				self:Bind(e, show)
+				_TooltipLogic:Register(e, show)
+				table.insert(self._T.tipTargets, e)
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void RefreshHyperPage(any roster, string job, integer level, integer tier, boolean busy)
+		-- 하이퍼 탭: 단계 5칸, 능력치(다음 단계 증가량), 비약 보유/필요, 강화 버튼(확률 + 메소), 교환.
+		local base = "Detail/PHyper/"
+		local maxLv = roster:HyperMaxLevel()
+		for i = 1, 5 do
+			local chip = self:E(base .. "Stage" .. tostring(i))
+			if isvalid(chip) then
+				if level >= roster:MaxLevel() + i then chip.SpriteGUIRendererComponent.Color = Color(0.2, 0.22, 0.26, 1) else chip.SpriteGUIRendererComponent.Color = Color(0.66, 0.68, 0.72, 1) end
+			end
+		end
+		local st = roster:CharStat(job, level, tier)
+		local nx = nil
+		if level < maxLv then nx = roster:CharStat(job, level + 1, tier) end
+		self:FillStats("Detail/PHyper", { { st.atk, nx ~= nil and nx.atk or nil }, { st.def, nx ~= nil and nx.def or nil }, { st.hp, nx ~= nil and nx.hp or nil } })
+		local gear = self:Gear()
+		local meso = gear ~= nil and gear.GoldMeso or 0
+		local row = roster:HyperRow(level)
+		local maxed = level >= maxLv or row == nil
+		self:SetShown(base .. "BtnUp/Cost", not maxed)
+		if maxed then
+			self:SetText(base .. "Need", self:Comma(roster.HyperPotion), self.TextColor)
+			self:BtnLabel("Detail/PHyper/BtnUp", "MAX")
+			for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+				local le = self:E("Detail/PHyper/BtnUp" .. q)
+				if isvalid(le) then le.UITransformComponent.anchoredPosition = Vector2(0, 0) end
+			end
+			self:SetButton(base .. "BtnUp", false)
+		else
+			local enough = roster.HyperPotion >= row.potion
+			self:SetText(base .. "Need", self:Comma(roster.HyperPotion) .. " / " .. self:Comma(row.potion), enough and self.TextColor or self.BadColor)
+			local pity = roster:HyperPityOf(job)
+			local rate = tostring(math.floor(row.rate)) .. "%"
+			if pity > 0 then rate = rate .. " (+" .. tostring(pity) .. "%)" end
+			self:BtnLabel("Detail/PHyper/BtnUp", rate)
+			self:SetText(base .. "BtnUp/Cost/MText", self:Comma(row.meso), meso >= row.meso and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
+			_CharGachaUILogic:CostLine(self:E(base .. "BtnUp"), self:E(base .. "BtnUp/Cost/Meso"), self:E(base .. "BtnUp/Cost/MText"))
+			self:SetButton(base .. "BtnUp", enough and meso >= row.meso and not busy)
+		end
+		-- 교환: 성장의 비약 보유 / 필요 → 하이퍼 성장의 비약 n
+		local cost = roster:HyperExchangeCost()
+		local most = math.floor(roster.BookS // cost)
+		local n = math.max(1, math.min(math.max(1, most), self._T.exN or 1))
+		self._T.exN = n
+		local ce = self:E(base .. "ExCost")
+		if isvalid(ce) then
+			local s = self:Comma(roster.BookS) .. " / " .. self:Comma(n * cost)
+			local tg = ce.TextGUIRendererComponent
+			tg.FontSize = 24
+			local w = _IconLogic:TextWidth(tg, s)
+			if w > 150 then tg.FontSize = math.max(18, math.floor(24 * 150 / w)) end
+			self:SetText(base .. "ExCost", s, most >= 1 and self.TextColor or self.BadColor)
+		end
+		self:SetText(base .. "ExN", self:Comma(n), nil)
+		self:SetButton(base .. "ExM10", n > 1 and not busy)
+		self:SetButton(base .. "ExM1", n > 1 and not busy)
+		self:SetButton(base .. "ExP1", n < most and not busy)
+		self:SetButton(base .. "ExP10", n < most and not busy)
+		self:SetButton(base .. "ExMax", n < most and not busy)
+		self:SetButton(base .. "BtnEx", most >= 1 and not busy)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AddExchange(integer d)
+		-- 교환 수량 바꾸기 (범위 보정은 RefreshHyperPage).
+		self._T.exN = math.max(1, (self._T.exN or 1) + d)
+		self:Refresh()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnHyperExchange()
+		-- 교환 요청.
+		local roster = self:Roster()
+		if roster == nil or self._T.pendingAt ~= nil or self._T.upHold == true then return end
+		local n = math.floor(self._T.exN or 1)
+		if roster.BookS < n * roster:HyperExchangeCost() then return end
+		self:MarkPending("hyperex", tostring(n))
+		roster:RequestHyperExchange(n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnHyperUp()
+		-- 하이퍼 강화 요청. 결과 연출이 끝날 무렵까지 화면을 고정한다(스킬 강화와 같은 방식).
+		local roster = self:Roster()
+		if roster == nil or self._T.pendingAt ~= nil or self._T.upHold == true then return end
+		local job = self._T.sel
+		self:MarkPending("hyper", job)
+		self._T.fxHyper = true
+		self._T.upHold = true
+		roster:RequestHyperUp(job)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowHyperResult(string code)
+		-- 강화 결과: 성공 = 소리 + 성공 이펙트, 실패 = 소리 + "실패" + 실패 이펙트. 그 밖(거절)은 고정만 풀고 문구는 HandleResult가 띄운다.
+		local show = self._T.upHold == true and self._T.fxHyper == true
+		if code ~= "ok_hyper" and code ~= "fail_hyper" then
+			_UISoundLogic:Play("fail")
+			if show then self._T.upHold = nil end
+			return
+		end
+		local ok = code == "ok_hyper"
+		_UISoundLogic:Play(ok and "success" or "fail")
+		if show then
+			if not ok then self:ShowUpFail() end
+			self:PlayUpFx(ok)
+			if self._T.upFx == nil then self._T.upHold = nil end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowStageTip(integer i)
+		-- 단계 칸 툴팁: 그 레벨의 효과 + (다음 단계면) 성공 확률과 실패 보정.
+		local e = self:E("Detail/PHyper/Stage" .. tostring(i))
+		local roster = self:Roster()
+		if not isvalid(e) or roster == nil then return end
+		local job = self._T.sel
+		local lv = roster:MaxLevel() + i
+		local lines = {}
+		local t = _DataService:GetTable("CharLevelEffectTable")
+		if t ~= nil then
+			for k = 1, t:GetRowCount() do
+				if t:GetCell(k, "JobId") == job and tonumber(t:GetCell(k, "Level")) == lv and (t:GetCell(k, "Label") or "") ~= "" then table.insert(lines, t:GetCell(k, "Label")) end
+			end
+		end
+		if i == 1 then table.insert(lines, "하이퍼 외형") end
+		local row = roster:HyperRow(lv - 1)
+		local c = self:CharOf(roster:ParseCharData(roster.CharData), job)
+		if row ~= nil and c.level == lv - 1 then
+			table.insert(lines, "성공 확률 " .. tostring(roster:HyperChance(job, c.level)) .. "%")
+			table.insert(lines, "실패할 때마다 +" .. tostring(math.floor(row.add)) .. "%p, 성공하면 초기화")
+		end
+		_TooltipLogic:ShowText(e, "Lv." .. tostring(lv), table.concat(lines, "\n"))
 	end
 
 	-- ── 장신구 탭
