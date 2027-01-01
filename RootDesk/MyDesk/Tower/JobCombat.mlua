@@ -109,6 +109,10 @@ script JobCombat extends Component
 	property string StatusText = ""
 	@Sync
 	property string SlotInfo = ""
+	-- 채널링(폭풍의 시): 준비 시간·화살 간격(초)·공짜 시전 발 수. 진행 시간은 RunConfig ChannelSec
+	property number ChannelPrep = 0.54
+	property number ChannelGap = 0.125
+	property integer ChannelShort = 10
 	-- 4-C: 이번 판 캐릭터 레벨·차수 이름 (HUD 구성원 줄)
 	@Sync
 	property integer RunLevel = 0
@@ -288,7 +292,7 @@ script JobCombat extends Component
 			A04_B1 = { dur = 30 }, A04_B2 = { set = { phoenixHeal = 3 } }, A04_B3 = { set = { knock = true } }, A04_B4 = { set = { burn = 100 } }, A04_B5 = { set = { endBurst = 400 } },
 			A05_B1 = { interval = 1 }, A05_B2 = { dur = 25 }, A05_B3 = { set = { knockEvery = 3 } }, A05_B4 = { set = { double = true } }, A05_B5 = { set = { resChance = 20 } },
 			-- 2026-12-09 보우마스터 빌드 개편 (Docs/Skills/Builds/Bowmaster.md): 소환·환영 돌파는 flag로 코드 처리
-			A06_B1 = { hits = 14 }, A06_B2 = { set = { useArrows = true } }, A06_B3 = { flag = "illuVolley" }, A06_B4 = { set = { knockEvery = 5 } }, A06_B5 = { flag = "aim" },
+			A06_B1 = { flag = "chanLong" }, A06_B2 = { set = { useArrows = true } }, A06_B3 = { flag = "illuVolley" }, A06_B4 = { set = { knockEvery = 5 } }, A06_B5 = { flag = "aim" },
 			A07_B1 = { dmg = 60 }, A07_B2 = { set = { knockMul = 2 } }, A07_B3 = { recast = 20 }, A07_B4 = { set = { dark = 50 } }, A07_B5 = { mana = 12, cd = 5 },
 			A08_B1 = { flag = "fullEye" }, A08_B2 = { flag = "squad" }, A08_B3 = { flag = "weakSpot" }, A08_B4 = { flag = "illuEye" }, A08_B5 = { flag = "hunterArrow" },
 			A09_B1 = { dur = 5 }, A09_B2 = { cd = 15 }, A09_B3 = { flag = "guardAlly" }, A09_B4 = { set = { counter = 150 } }, A09_B5 = { set = { healPct = 15 } },
@@ -341,6 +345,7 @@ script JobCombat extends Component
 	@ExecSpace("ServerOnly")
 	method void ClearState()
 		-- 판 상태 비우기.
+		self:ChannelStop("clear")
 		local t = self._T
 		t.equip = {}
 		t.ownLv = {}
@@ -399,6 +404,7 @@ script JobCombat extends Component
 		self._T.spec = nil
 		self:LoadSkills()
 		self:ClearState()
+		_CastRuleLogic:ResetProc(self)
 		self._T.mgr = mgr
 		local d = mgr:RunDataFor(self.JobId)
 		if d == nil then
@@ -522,6 +528,8 @@ script JobCombat extends Component
 				if t.mana >= 0 then sk.mana = t.mana end
 				-- 하이퍼: 쿨타임마다 자동 시전 (스티뮬레이트는 Auto 그대로, 쿨만 40)
 				if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+				-- 2026-12-31: 메인 칸은 확률 발동 (쿨타임·마나 없음)
+				_CastRuleLogic:ApplyProc(self, sk, rawId)
 				-- 궁극기: 게이지가 차면 시전 (일반 시전 분기에서 빠짐, 마나 0)
 				if t.triggerAs == "Ult" then
 					sk.trigger = "Ult"
@@ -571,6 +579,7 @@ script JobCombat extends Component
 		if t.cdSec > 0 then sk.cooldown = t.cdSec end
 		if t.mana >= 0 then sk.mana = t.mana end
 		if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+		_CastRuleLogic:ApplyProc(self, sk, newId)
 		if self._T.ultId == old then
 			sk.trigger = "Ult"
 			sk.mana = 0
@@ -839,7 +848,7 @@ script JobCombat extends Component
 	method number ManaCost(table sk)
 		-- 마나 비용 (돌파 반영).
 		-- 쿨타임 방식 직업은 마나를 쓰지 않는다
-		if self.CostMode == "cd" then return 0 end
+		if self.CostMode == "cd" and self._T.slotOf[sk.id] ~= "Sub" then return 0 end
 		-- 2026-12-13: 비용 ×1.8로 최대 마나를 넘으면 영영 못 쓰므로 최대 마나에서 멈춘다
 		if self.CostMode == "mana" then return math.ceil(math.min(math.ceil(self.ManaMax), math.ceil((self:Params(sk).mana or 0) * self.ManaModeCostMul)) * _BreakLogic:ManaMul(self._T.mgr, sk.id)) end
 		return math.ceil((self:Params(sk).mana or 0) * _BreakLogic:ManaMul(self._T.mgr, sk.id))
@@ -868,7 +877,7 @@ script JobCombat extends Component
 		local mgr = self._T.mgr
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - mgr:AccessoryBonus(self.Entity, "CdReduce") / 100) end
 		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
-		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
+		if self.CostMode == "mana" and sk.trigger == "Skill" and sk.id ~= _CastRuleLogic.ChannelId then cd = math.min(cd, self.ManaSkillGap) end
 		-- 공통 돌파 '신속': 다른 감소를 모두 적용한 뒤 곱한다 (넵투누스 최소 20초보다 앞)
 		cd = cd * _BreakLogic:CdMul(mgr, sk.id)
 		-- 2026-12-09 피드백: 넵투누스는 쿨 0·마나 0이라 궁극기 경로 밖(칸 시전)에서 1~2초마다 쓰이던 문제 → 최소 20초 (궁극기 경로는 Cooldown을 안 거침)
@@ -1574,16 +1583,17 @@ script JobCombat extends Component
 		local mgr = self._T.mgr
 		local a = sk.a
 		local p = self:Params(sk)
+		-- 2026-12-31: 공격 속도 배율을 동작·시전 이펙트·타격 시각에 곱한다 (버프·소환·궁극기·폭풍의 시 제외)
+		local rate = _CastRuleLogic:CastSpeed(self, sk, (p.kind or "strike") ~= "strike") / (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
 		local r = { hero = true, id = sk.id, sk = sk, p = p, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
-			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = p.targets or 1,
-			actionFrames = a.actionFrames, actionTime = a.actionTime * p.actionMul * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
+			hitSound = a.hitSound, useSound = a.useSound, gap = (a.gap or 0.12) / rate, targets = p.targets or 1,
+			actionFrames = _CastRuleLogic:ScaleFrames(a.actionFrames, rate), actionTime = a.actionTime * p.actionMul / rate, casterFx = a.casterFx,
 			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(string.match(a.ballClip or "", "^([^;]*)") or ""),
 			hitFront = a.hitFront or 0, hitBack = a.hitBack or 0,
 			-- BallClip "몸통;적중;끝" (원본 shootobj b1·c1·e1)
 			ballHitFx = string.match(a.ballClip or "", "^[^;]*;([^;]*)") or "", ballEndFx = string.match(a.ballClip or "", "^[^;]*;[^;]*;([^;]*)") or "" }
 		-- 스킬 V2: 원본에서 뽑은 타격 시각(서버가 직접 타격)·타 간격·시전 연출 시간표 (공격 속도 배율을 같이 곱함)
 		if (a.hitMs or 0) > 0 or (a.fxId or "") ~= "" then
-			local rate = 1 / math.max(0.5, 1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
 			r.fxId = a.fxId or ""
 			r.fxRate = rate
 			if (a.hitMs or 0) > 0 then r.hitMs = a.hitMs / rate end
@@ -1642,6 +1652,15 @@ script JobCombat extends Component
 			end
 		end
 		local hits = p.hits
+		-- 2026-12-31 폭풍의 시 = 채널링: 준비 → ChannelSec초 동안 ChannelGap초마다 1발. 공짜 시전(재발동·시험)은 옛 짧은 연사(ChannelShort발)
+		local chan = sk.id == _CastRuleLogic.ChannelId and not self._T.shortCast
+		if chan then
+			local sec = mgr.ChannelSec
+			if self:Flag("A06", "chanLong") then sec = sec + 2 end
+			hits = math.floor(sec / self.ChannelGap + 0.5)
+		elseif sk.id == _CastRuleLogic.ChannelId then
+			hits = self.ChannelShort
+		end
 		-- 피스트 인레이지 돌파 3 '충전 연타': 에너지 100이면 7타 → 10타 + 번개 그림 (SkillFxTable V24C, 에너지는 쓰지 않음)
 		if self.JobId == "Viper" and sk.id == "V24" and self.Res >= 100 and self:Has("V24", 3) then
 			hits = hits + 3
@@ -1656,11 +1675,12 @@ script JobCombat extends Component
 			bonus = bonus + p.useMarks * m
 			r.clearMarks = true
 		end
-		if p.useArrows then
+		if p.useArrows and (sk.id ~= _CastRuleLogic.ChannelId or chan) then
 			local n = self.Res
 			r.resUse = n
 			if p.halfUse then r.resUse = math.floor(n / 2) end
-			hits = hits + n
+			-- 폭풍의 시 '만궁': 강화 화살 1개당 3발 (같은 간격 → 그만큼 더 오래 쏜다)
+			if chan then hits = hits + 3 * n else hits = hits + n end
 			if sk.id == "A06" then self:BrkLog("A06_B2", "use=" .. tostring(n) .. " hits=" .. tostring(hits)) end
 		end
 		if p.useEnergy ~= nil then
@@ -1713,20 +1733,26 @@ script JobCombat extends Component
 			self._T.season = s
 			r.season = s
 		end
-		local gap = a.gap or 0.12
+		local gap = r.gap
 		-- 채널 스킬: 간격은 기본 타수 기준 (지속 돌파로 타수가 늘면 시간도 늘어난다)
 		if p.channel then gap = math.max(gap, (sk.buffTime > 0 and sk.buffTime or 4) / math.max(1, sk.hits)) end
 		-- 스킬 V2: 원본 타 간격(HitGapMs)이 있으면 그것을 쓴다
 		if (a.hitGapMs or 0) > 0 then gap = r.gap end
+		if chan then
+			gap = self.ChannelGap
+			r.gap = gap
+			r.chan = hits * gap
+			r.actionTime = self.ChannelPrep + r.chan
+		end
 		r.delays = {}
 		local forceCritLast = sk.id == "N06" and self:Flag("N06", "exposeCrit") and self:On("expose")
 		if forceCritLast then self:BrkLog("N06_B4", "expose sure crit last2 hits=" .. tostring(hits)) end
-		-- 2026-12-09 폭풍의 시 돌파 5 '정조준': 화살이 가득인 순간 시전하면 첫 5발 확정 치명 (화살 소비는 ApplyCast라 아직 가득)
+		-- 2026-12-09 폭풍의 시 돌파 5 '정조준': 화살이 가득인 순간 시전하면 첫 15발(공짜 시전은 5발) 확정 치명 (화살 소비는 ApplyCast라 아직 가득)
 		local aim = self.JobId == "Bowmaster" and sk.id == "A06" and self:Flag("A06", "aim") and self.ResMax > 0 and self.Res >= self.ResMax
 		if aim then self:BrkLog("A06_B5", "aim=true") end
 		for h = 1, hits do
 			if forceCritLast and h > hits - 2 then self._T.sureCrit = true end
-			if aim and h <= 5 then self._T.sureCrit = true end
+			if aim and h <= (chan and 15 or 5) then self._T.sureCrit = true end
 			local s = self:Strike(sk.id, sk.pct * p.dmgMul, bonus)
 			self._T.sureCrit = false
 			table.insert(r.hitDmg, s.dmg)
@@ -1952,7 +1978,11 @@ script JobCombat extends Component
 				end
 			end
 		end
+		-- 기본 공격에 붙여 채널링을 시작하지 않는다 (다음 행동으로)
+		self._T.inBasic = true
 		self:PickActed(mgr, self:RunSkills(mgr), list)
+		self._T.inBasic = false
+		_CastRuleLogic:Roll(self, mgr)
 		return self:FinishCasts(list)
 	end
 
@@ -2074,6 +2104,8 @@ script JobCombat extends Component
 		local acted = false
 		-- 2026-12-09: 비전서 옛 돌파 '완전한 비전'(약점 노출 중 최우선 시전)은 궁극기화·돌파 개편으로 삭제
 		local spec = self:Spec()
+		-- 2026-12-31: 확률이 걸려 준비된 메인 스킬 → 쿨타임형 → 마나형
+		if not acted then acted = _CastRuleLogic:PickReady(self, mgr, skills, list) end
 		if not acted then acted = self:PickCooldownCast(mgr, skills, list) end
 		if not acted then
 			local best = nil
@@ -2081,6 +2113,7 @@ script JobCombat extends Component
 				local ok = sk.trigger == "Skill" and (self._T.cd[sk.id] or 0) <= 0 and self.Mana >= self:ManaCost(sk)
 				local sp = spec[sk.id] or {}
 				if ok and (sp.useEnergyN or 0) > 0 and not self:Has(sk.id, 4) and self.Res < sp.useEnergyN then ok = false end
+				if ok and sk.id == _CastRuleLogic.ChannelId and self._T.inBasic then ok = false end
 				if ok and (best == nil or self:ManaCost(sk) > self:ManaCost(best)) then best = sk end
 			end
 			if best ~= nil then
@@ -2270,7 +2303,8 @@ script JobCombat extends Component
 		local n = #r.hitDmg
 		local tp = self.Entity:GetComponent("script.TowerPlayer")
 		local useBall = (r.ballClip or "") ~= "" and tp ~= nil
-		for h = 1, n do
+		-- 채널링은 화살을 ChannelShot 이 한 발씩 쏜다
+		for h = 1, (r.chan ~= nil and 0 or n) do
 			local hit = h
 			local d = (r.delays or {})[h]
 			if d == nil then d = (h - 1) * (r.gap or 0.12) end
@@ -2361,6 +2395,8 @@ script JobCombat extends Component
 				gainN = math.min(24, n * math.max(1, cnt))
 				self:BrkLog("N07_B3", "raid barrage count=" .. tostring(gainN) .. " targets=" .. tostring(cnt))
 			end
+			-- 채널링은 쏜 화살마다 굴린다 (ChannelShot)
+			if r.chan ~= nil then gainN = 0 end
 			self:GainRes(gainN, target)
 		end
 		if r.stunEnd ~= nil then
@@ -2375,7 +2411,10 @@ script JobCombat extends Component
 			local sk = r.sk
 			_SimLogic:Once(self, function()
 				if mgr.RunState ~= "FIGHT" then return end
+				if r.chanDead then return end
+				self._T.shortCast = true
 				local again = self:MakeCast(sk)
+				self._T.shortCast = false
 				again.recast = false
 				again.brkAgain = true
 				again.actionFrames = ""
@@ -3158,6 +3197,8 @@ script JobCombat extends Component
 		-- Auto(쿨타임마다 자동 버프)·Guard(위기 시 자동)·Buff형 Cooldown 스킬.
 		if mgr._T.sim ~= nil and not mgr._T.sim.auto then return end
 		if mgr.RunState ~= "FIGHT" then return end
+		-- 채널링 중에는 자동 버프도 쉰다 (끝나면 바로)
+		if self._T.chan ~= nil then return end
 		local hp = mgr:ActorHp(self.Entity)
 		local maxHp = mgr:ActorMaxHp(self.Entity)
 		for _, sk in ipairs(self:RunSkills(mgr)) do
@@ -3766,20 +3807,119 @@ script JobCombat extends Component
 		-- 폭풍의 시 돌파 3 '환영 연사': 환영 +1, 시전 끝에 환영 수만큼 첫 타 피해로 추가 사격
 		if r.id == "A06" and self:Flag("A06", "illuVolley") then
 			self:AddIllu(1)
-			local n = self._T.illu or 0
-			local dmg = (r.hitDmg or {})[1] or 0
-			if n > 0 and dmg > 0 then
-				local fx = self.MirageHitRUID
-				for k = 1, n do
-					_SimLogic:Once(self, function()
-						local mon = mgr:HeroMonster()
-						if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs("A06", false, mon, dmg, false, fx, 1, 0.3) end
-					end, (r.total or 0.3) + 0.35 + 0.1 * (k - 1))
-				end
-			end
-			self:BrkLog("A06_B3", "illu=" .. tostring(n) .. " echo=" .. tostring(n))
+			-- 채널링은 끝까지 쐈을 때 ChannelEnd 가 부른다
+			if r.chan == nil then self:IlluVolley(mgr, (r.total or 0.3) + 0.35) end
 		end
 		if r.id == "A06" and (p.knockEvery or 0) > 0 then self:BrkLog("A06_B4", "knock every " .. tostring(p.knockEvery)) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void IlluVolley(Component mgr, number delay)
+		-- 폭풍의 시 돌파 3 '환영 연사': 끝에 환영 1개당 추가타 300%.
+		local n = self._T.illu or 0
+		local fx = self.MirageHitRUID
+		for k = 1, n do
+			local s = self:Strike("A06", 300, 0)
+			_SimLogic:Once(self, function()
+				local mon = mgr:HeroMonster()
+				if mgr.RunState == "FIGHT" and isvalid(mon) then self:DealAs("A06", false, mon, s.dmg, s.crit, fx, 1, 0.3) end
+			end, delay + 0.1 * (k - 1))
+		end
+		self:BrkLog("A06_B3", "illu=" .. tostring(n) .. " echo=" .. tostring(n))
+	end
+
+	-- ───────── 채널링 (폭풍의 시, 2026-12-31) ─────────
+
+	@ExecSpace("ServerOnly")
+	method void ChannelBegin(Component mgr, table r, Entity target)
+		-- 채널링 시작: 준비(ChannelPrep초) → r.chan초 동안 한 발씩 → 종료. 그동안 이 캐릭터는 다른 행동을 하지 않는다 (SetBusy = actionTime).
+		self:ChannelStop("restart")
+		local tp = self.Entity:GetComponent("script.TowerPlayer")
+		if tp == nil then return end
+		local c = { r = r, t0 = self:Now(), fired = 0, skipped = 0 }
+		self._T.chan = c
+		tp:ChannelPlay(r.fxId or "", self.ChannelPrep, r.chan, r.useSound or "", tp:Uid())
+		local first = self.ChannelPrep + self.ChannelGap
+		_SimLogic:Once(self, function()
+			if self._T.chan ~= c then return end
+			-- 시전 1회 효과(자원 소비·돌파·장신구 등)는 첫 화살과 함께 한 번
+			local mon = mgr:HeroMonster()
+			if not isvalid(mon) then mon = target end
+			mgr:ApplyJobProcs({ r }, mon, self.Entity)
+		end, first)
+		for h = 1, #r.hitDmg do
+			local hit = h
+			_SimLogic:Once(self, function()
+				if self._T.chan == c then self:ChannelShot(mgr, c, hit) end
+			end, first + 0.01 + (h - 1) * self.ChannelGap)
+		end
+		_SimLogic:Once(self, function()
+			if self._T.chan == c then self:ChannelEnd(mgr, c) end
+		end, self.ChannelPrep + r.chan + 0.03)
+		local watch = nil
+		watch = function()
+			if self._T.chan ~= c then return end
+			local why = ""
+			if not isvalid(self.Entity) or self.Entity.CurrentMap ~= mgr.Entity then why = "map"
+			elseif mgr:IsDown(self.Entity) then why = "down"
+			elseif mgr.RunState ~= "FIGHT" and mgr.RunState ~= "CLEAR" then why = "state" end
+			if why ~= "" then
+				self:ChannelStop(why)
+				return
+			end
+			_SimLogic:Once(self, watch, 0.1)
+		end
+		_SimLogic:Once(self, watch, 0.1)
+		log("[CHAN] start hits=" .. tostring(#r.hitDmg) .. " sec=" .. string.format("%.2f", r.chan) .. " cd=" .. string.format("%.1f", self._T.cd[r.id] or 0) .. " mana=" .. tostring(math.floor(self.Mana)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ChannelShot(Component mgr, table c, integer h)
+		-- 화살 1발: 그때 살아 있는 맨 앞 몬스터를 다시 고른다. 없으면 쏘지 않고 시간만 흐른다.
+		local tp = self.Entity:GetComponent("script.TowerPlayer")
+		local mon = mgr:HeroMonster()
+		local mc = isvalid(mon) and mon:GetComponent("script.TowerMonster") or nil
+		if tp == nil or mgr.RunState ~= "FIGHT" or mc == nil or mc.IsDead or not mgr:InHitZone(mon) then
+			c.skipped = c.skipped + 1
+			return
+		end
+		c.fired = c.fired + 1
+		tp:LaunchBall(self, mgr, c.r, h)
+		self:GainRes(1, mon)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ChannelEnd(Component mgr, table c)
+		-- 끝까지 쐈을 때: 종료 이펙트와 끝 돌파(환영 연사·아이 오브 아퀼라).
+		self._T.chan = nil
+		local tp = self.Entity:GetComponent("script.TowerPlayer")
+		if tp ~= nil then tp:ChannelFxStop(tp:Uid()) end
+		log("[CHAN] end fired=" .. tostring(c.fired) .. " skipped=" .. tostring(c.skipped) .. " sec=" .. string.format("%.2f", self:Now() - c.t0) .. " cd=" .. string.format("%.1f", self._T.cd[c.r.id] or 0))
+		if mgr.RunState ~= "FIGHT" then return end
+		if self:Flag("A06", "illuVolley") then self:IlluVolley(mgr, 0.2) end
+		_BreakNewLogic:Aquila(self, 0.15)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ChannelStop(string why)
+		-- 중단(스테이지 클리어·판 종료·쓰러짐·맵 이동·판 비우기): 남은 화살 취소, 반복 이펙트 제거 + 종료 이펙트. 스테이지 클리어면 못 쓴 비율만큼 쿨타임을 돌려준다.
+		local c = self._T.chan
+		if c == nil then return end
+		self._T.chan = nil
+		c.r.chanDead = true
+		local mgr = self._T.mgr
+		local left = 0
+		if why == "stage" then
+			local sp = _SimLogic:Rate(self.Entity)
+			left = math.max(0, math.min(1, 1 - ((self:Now() - c.t0) * sp - self.ChannelPrep) / c.r.chan))
+			self._T.cd[c.r.id] = math.max(0, (self._T.cd[c.r.id] or 0) - left * self:Cooldown(c.r.sk))
+		end
+		if isvalid(self.Entity) then
+			local tp = self.Entity:GetComponent("script.TowerPlayer")
+			if tp ~= nil then tp:ChannelFxStop(tp:Uid()) end
+			if mgr ~= nil and why ~= "restart" and mgr._T.busy ~= nil then mgr._T.busy[self.Entity] = nil end
+		end
+		log("[CHAN] stop " .. why .. " fired=" .. tostring(c.fired) .. " skipped=" .. tostring(c.skipped) .. " left=" .. string.format("%.2f", left) .. " cd=" .. string.format("%.1f", (self._T.cd or {})[c.r.id] or 0))
 	end
 
 	@ExecSpace("ServerOnly")

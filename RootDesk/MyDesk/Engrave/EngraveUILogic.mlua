@@ -4,7 +4,8 @@ script EngraveUILogic extends Logic
 	-- 특성 화면 (EngraveUI.ui, 성장 2번 탭) — 4차 개편 2026-12-16 (Docs/Plans/20261216-Talent-V4-Branch.md 10-3·10-4).
 	-- 왼쪽: 공격/방어/특수 탭 + 선택 탭의 길 2열 × 4단 칸 트리(빌드 .builder-work/talent_v5/build.cjs, Route3·Route4·맞수 사슬은 꺼 둠). 오른쪽: 선택 칸 상세·점수·현재 탭 초기화·길 보너스.
 	-- 길 안 왼쪽 열 = 갈래 A, 오른쪽 열 = 갈래 B. 길 머리에 갈래 이름 두 개(RouteN/BranchA·BranchB): 그 열 1~3단에 BranchNeed칸 이상 찍히면 초록, 아니면 회색. 설명은 툴팁.
-	-- 칸을 한 번 누르면 선택, 선택된 칸을 다시 누르면 점수 1.
+	-- 칸을 한 번 누르면 선택, 선택된 칸을 다시 누르면 실행: 아직 안 연 칸 = 확인 창(_UIPopup) 뒤 다이아로 해금, 연 칸 = 점수 1.
+	-- 칸 상태(2027-01-01): 계정 레벨 부족 = 자물쇠 + "Lv.6" / 레벨은 되지만 안 연 칸 = 다이아 + 숫자 / 연 칸 = 레벨 숫자(순서 조건이 모자라면 자물쇠). 빌드 .builder-work/talent_unlock/build.cjs.
 	-- 같은 길·같은 단(4단 포함)의 두 칸은 짝: 한쪽에 점수가 있으면 다른 쪽은 비활성(키트 slot_disabled + 아이콘 알파 0.45), 이유는 툴팁.
 	-- 4단 핵심 칸은 같은 열 1~3단 칸 중 BranchNeed칸 이상에 점수가 있어야 열림(서버 err_branch와 같은 기준, 잠금 덮개는 그림만).
 	-- 데이터는 로컬 플레이어의 PlayerTalent(서버 동기화)와 TalentTable·TalentRouteTable에서 읽는다. 성장창은 Open/Close/dimEntity만 사용한다.
@@ -17,7 +18,9 @@ script EngraveUILogic extends Logic
 	property number MsgDuration = 2.5
 	property number RequestTimeout = 5.0
 	-- 단별 해금 루트 포인트 (표에 해금 열이 없을 때 사용)
-	property string TierReqs = "0,3,6,9"
+	property string TierReqs = "0,1,2,3"
+	-- 해금 순간 칸 테두리 빛이 사라지는 시간(초)
+	property number OpenFxSec = 0.8
 	-- 표 열 이름 뒤 숫자(Label5·Label10·Label15)와 실제 필요 길 점수(3차 개편 4·7·10, PlayerTalent.BonusNeed와 같게)
 	property string BonusSteps = "5,10,15"
 	property string BonusNeed = "4,7,10"
@@ -340,6 +343,11 @@ script EngraveUILogic extends Logic
 		-- 닫기: 화면을 숨기고 모아 둔 변경을 바로 저장 요청한다.
 		if not self._T.open then return end
 		self:SetOpen(false)
+		-- 해금 확인 창이 떠 있으면 같이 닫는다
+		if self._T.asking == true then
+			self._T.asking = false
+			_UIPopup:Close()
+		end
 		if _TooltipLogic:IsShowing(nil) then _TooltipLogic:Hide() end
 		local tal = self:GetTalent()
 		if tal ~= nil and tal.TalentLoaded then tal:RequestTalentSave() end
@@ -373,7 +381,7 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void OnNodeClick(integer r, integer t, integer k)
-		-- 처음 누르면 선택(오른쪽 상세 표시), 이미 선택된 칸을 다시 누르면 포인트 1을 찍는다.
+		-- 처음 누르면 선택(오른쪽 상세 표시), 이미 선택된 칸을 다시 누르면 실행한다(안 연 칸 = 해금 확인, 연 칸 = 포인트 1).
 		local routes = self:TabRoutes(self._T.tab)
 		local ro = routes[r]
 		if ro == nil then return end
@@ -381,7 +389,8 @@ script EngraveUILogic extends Logic
 		if n == nil then return end
 		if self._T.selected == n.id then
 			log("[VRF] talent node second click " .. n.id)
-			self:OnLevelUp()
+			local tal = self:GetTalent()
+			if tal ~= nil and tal.TalentLoaded and not self:Opened(tal, n) then self:AskUnlock(tal, n) else self:OnLevelUp() end
 			return
 		end
 		self._T.selected = n.id
@@ -398,7 +407,9 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method boolean PairBlocked(table levels, table n)
-		-- 짝 칸에 포인트가 있고 이 칸은 0레벨이면 막힌다.
+		-- 짝 칸에 포인트가 있고 이 칸은 0레벨이면 막힌다. 아직 안 연 칸은 막지 않는다(짝에 점수가 있어도 미리 해금할 수 있다).
+		local tal = self:GetTalent()
+		if tal ~= nil and not self:Opened(tal, n) then return false end
 		local p = self:PairNode(n)
 		return p ~= nil and (levels[p.id] or 0) > 0 and (levels[n.id] or 0) <= 0
 	end
@@ -450,6 +461,11 @@ script EngraveUILogic extends Logic
 		local code = tal.TalentMsg or ""
 		local detail = tal.TalentResult or ""
 		if code == "ok" then
+			local openId = string.match(detail, "^open:([^:]+)")
+			if openId ~= nil then
+				self:PlayOpenFx(openId)
+				return
+			end
 			if string.sub(detail, 1, 6) ~= "reset:" then
 				-- 레벨업 성공 연출: 오른쪽 아이콘 칸 위 fx_success + 성공음
 				_MainPanelLogic:UiFx(self:Get("Right/IconFrame/FxOk"), "fx_success")
@@ -509,9 +525,129 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method boolean NodeOpen(table levels, table n)
-		-- 칸 해금 = 단 점수 조건 + 갈래 핵심 조건 (서버 LockReason이 ""인지와 같은 기준).
+		-- 점수를 찍을 수 있는 칸 = 계정 레벨 + 해금 + 순서 조건 (서버 DoTalentUp과 같은 기준).
 		if n == nil then return false end
+		local tal = self:GetTalent()
+		return tal ~= nil and self:LevelOk(tal, n.tier) and self:Opened(tal, n) and self:RuleOk(levels, n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean RuleOk(table levels, table n)
+		-- 순서 조건 = 단 점수 조건 + 갈래 핵심 조건 (서버 LockReason이 ""인지와 같은 기준).
 		return self:TierOpen(levels, n.route, n.tier) and not self:BranchBlocked(levels, n)
+	end
+
+	-- ───────── 해금 (계정 레벨 + 다이아) ─────────
+
+	@ExecSpace("ClientOnly")
+	method integer AccountLv()
+		-- 내 계정 레벨 (못 읽으면 1).
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return 1 end
+		local eng = player:GetComponent("script.PlayerEngrave")
+		if eng == nil then return 1 end
+		return eng.AccountLevel
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer Dia()
+		-- 보유 다이아.
+		local player = _UserService.LocalPlayer
+		if not isvalid(player) then return 0 end
+		local roster = player:GetComponent("script.PlayerRoster")
+		if roster == nil then return 0 end
+		return roster.Diamonds
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean LevelOk(Component tal, integer tier)
+		-- 계정 레벨이 그 단에 닿았는지.
+		return self:AccountLv() >= tal:TierLevelOf(tier)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Opened(Component tal, table n)
+		-- 다이아로 연 칸인지 (동기화된 UnlockData "Id,Id", 같은 문자열이면 지난 결과 재사용).
+		local s = tal.UnlockData or ""
+		if self._T.openSrc ~= s or self._T.opened == nil then
+			local out = {}
+			for id in string.gmatch(s, "[^,]+") do out[id] = true end
+			self._T.openSrc = s
+			self._T.opened = out
+		end
+		return self._T.opened[n.id] == true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AskUnlock(Component tal, table n)
+		-- 안 연 칸을 다시 누름: 레벨·다이아가 되면 확인 창, 아니면 실패음 + 흔들림(이유는 오른쪽 상세의 빨간 글자).
+		if self._T.busy or self._T.asking == true then return end
+		local cost = tal:TierDiaOf(n.tier)
+		if not self:LevelOk(tal, n.tier) or self:Dia() < cost then
+			_UISoundLogic:Play("fail")
+			_MainPanelLogic:UiNudge(self:Get("Right/IconFrame"))
+			log("[VRF] talent unlock blocked " .. n.id .. " lv=" .. tostring(self:AccountLv()) .. " dia=" .. tostring(self:Dia()))
+			return
+		end
+		self._T.asking = true
+		_UIPopup:OpenCost(n.name .. " 해금", _CharGachaUILogic.DiaRUID, cost, function()
+			self._T.asking = false
+			local t = self:GetTalent()
+			if t == nil or not self._T.open or self._T.busy then return end
+			self:BeginRequest(t)
+			t:RequestTalentUnlock(n.id)
+			log("[VRF] talent unlock request " .. n.id .. " cost=" .. tostring(cost))
+		end, function()
+			self._T.asking = false
+		end)
+		log("[VRF] talent unlock ask " .. n.id .. " cost=" .. tostring(cost))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PlayOpenFx(string nodeId)
+		-- 해금 성공: 자물쇠 풀리는 소리 + 그 칸 테두리 빛이 서서히 사라짐(크기 변화 없음).
+		_UISoundLogic:Play("unlock")
+		local n = self._T.nodeById[nodeId]
+		if n == nil or n.tab ~= self._T.tab then return end
+		for r, ro in ipairs(self:TabRoutes(n.tab)) do
+			if ro.id == n.route and r <= self.RouteCount then
+				local e = self:NodeEntity(r, n.tier, n.col)
+				if isvalid(e) then _MainPanelLogic:UiFlash(_EntityService:GetEntityByPath(e.Path .. "/OpenFx"), self.OpenFxSec) end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetCost(Entity e, integer cost, boolean center)
+		-- 해금 비용(다이아 아이콘 + 숫자, 모자라면 빨강). center면 글자 수에 맞춰 가운데로 모은다(칸), 아니면 자리 고정(오른쪽 상세).
+		if not isvalid(e) then return end
+		local num = _EntityService:GetEntityByPath(e.Path .. "/Num")
+		if not isvalid(num) then return end
+		self:SetText(num, tostring(cost))
+		local c = self.TextDark
+		if self:Dia() < cost then c = self.TextBad end
+		self:SetColor(num, c)
+		if not center then return end
+		local icon = _EntityService:GetEntityByPath(e.Path .. "/Icon")
+		if not isvalid(icon) then return end
+		local iw = icon.UITransformComponent.RectSize.x
+		local tw = 12 * string.len(tostring(cost))
+		local left = -(iw + 3 + tw) / 2
+		local nx = left + iw + 3 + num.UITransformComponent.RectSize.x / 2
+		if math.abs(num.UITransformComponent.anchoredPosition.x - nx) > 0.1 then
+			icon.UITransformComponent.anchoredPosition = Vector2(left + iw / 2, 0)
+			num.UITransformComponent.anchoredPosition = Vector2(nx, 0)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean Actionable(Component tal, table levels, table n)
+		-- 알림 점: 점수가 남았고, 지금 찍을 수 있거나 다이아로 열면 바로 찍을 수 있는 칸.
+		if tal.TalentLeft <= 0 or (levels[n.id] or 0) >= n.max then return false end
+		if not self:LevelOk(tal, n.tier) or not self:RuleOk(levels, n) then return false end
+		local p = self:PairNode(n)
+		if p ~= nil and (levels[p.id] or 0) > 0 then return false end
+		return self:Opened(tal, n) or self:Dia() >= tal:TierDiaOf(n.tier)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -558,19 +694,14 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void ShowPointsTip(Entity target)
-		-- 점수 칸 툴팁: 계정 Lv N마다 1점 · 다음 점수 Lv.
+		-- 점수 칸 툴팁: 점수 주는 규칙 · 다음 점수 Lv (PlayerTalent.PointsAt 기준).
 		if not isvalid(target) then return end
 		local tal = self:GetTalent()
-		local per = 2
-		if tal ~= nil then per = math.max(1, tal.LvPerPoint) end
-		local lv = 1
-		local player = _UserService.LocalPlayer
-		if isvalid(player) then
-			local eng = player:GetComponent("script.PlayerEngrave")
-			if eng ~= nil then lv = eng.AccountLevel end
-		end
-		local nextLv = (math.floor(lv / per) + 1) * per
-		_TooltipLogic:ShowText(target, "특성 점수", "계정 Lv " .. tostring(per) .. "마다 1점 · 다음 점수 Lv." .. tostring(nextLv))
+		if tal == nil then return end
+		local lv = self:AccountLv()
+		local nextLv = lv + 1
+		while tal:PointsAt(nextLv) <= tal:PointsAt(lv) and nextLv < lv + 20 do nextLv = nextLv + 1 end
+		_TooltipLogic:ShowText(target, "특성 점수", "계정 Lv." .. tostring(tal.PointEveryUntil) .. "까지 레벨마다 1점, 그 뒤 " .. tostring(tal.LvPerPoint) .. "레벨마다 1점\n다음 점수 Lv." .. tostring(nextLv))
 		log("[VRF] talent points tip lv=" .. tostring(lv) .. " next=" .. tostring(nextLv))
 	end
 
@@ -736,12 +867,12 @@ script EngraveUILogic extends Logic
 					-- 세로 연결선 Link t = t단 → t+1단 (마지막 단 아래 Link는 빌드에서 꺼 둠), 가로 HLink t = t단 짝 사이
 					if t < self.TierCount then
 						local lc = self.LinkOffColor
-						if self:TierOpen(levels, ro.id, t + 1) then lc = self.LinkOnColor end
+						if ready and self:TierOpen(levels, ro.id, t + 1) and self:LevelOk(tal, t + 1) then lc = self.LinkOnColor end
 						local link = self:Get(base .. "/Link" .. tostring(t))
 						if isvalid(link) then link.SpriteGUIRendererComponent.Color = lc end
 					end
 					local hc = self.LinkOffColor
-					if self:TierOpen(levels, ro.id, t) then hc = self.LinkOnColor end
+					if ready and self:TierOpen(levels, ro.id, t) and self:LevelOk(tal, t) then hc = self.LinkOnColor end
 					local hlink = self:Get(base .. "/HLink" .. tostring(t))
 					if isvalid(hlink) then hlink.SpriteGUIRendererComponent.Color = hc end
 				end
@@ -757,12 +888,16 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshNode(Entity e, table n, table levels, integer left, boolean ready)
-		-- 칸 하나: 아이콘·레벨·잠금 덮개·찍을 수 있음 표시·선택 테두리.
+		-- 칸 하나: 아이콘·레벨(또는 해금 비용)·잠금 덮개·찍을 수 있음 표시·선택 테두리.
 		if not isvalid(e) then return end
 		self:SetOn(e, n ~= nil)
 		if n == nil then return end
 		local lv = levels[n.id] or 0
 		local open = self:NodeOpen(levels, n)
+		local tal = self:GetTalent()
+		local levelOk = ready and self:LevelOk(tal, n.tier)
+		local opened = ready and self:Opened(tal, n)
+		local ruleOk = self:RuleOk(levels, n)
 		local icon = _EntityService:GetEntityByPath(e.Path .. "/Icon")
 		local ruid = n.iconRuid
 		if ruid == "" then ruid = self.IconFallbackRUID end
@@ -788,6 +923,12 @@ script EngraveUILogic extends Logic
 		if lv >= n.max then lc = self.TextGood end
 		if blocked then lc = self.TextOff end
 		self:SetColor(lvText, lc)
+		self:SetOn(lvText, opened)
+		-- 레벨은 되지만 안 연 칸: 레벨 숫자 자리에 해금 비용
+		local costE = _EntityService:GetEntityByPath(e.Path .. "/Cost")
+		local showCost = levelOk and not opened
+		self:SetOn(costE, showCost)
+		if showCost then self:SetCost(costE, tal:TierDiaOf(n.tier), true) end
 		-- 짝 때문에 막힌 칸: 키트 비활성 그림 + 입력 차단 (UIButtonLogic.SetDisabled)
 		if self._T.blocked == nil then self._T.blocked = {} end
 		if self._T.blocked[e.Id] ~= blocked then
@@ -801,15 +942,21 @@ script EngraveUILogic extends Logic
 			if p ~= nil then self._T.selected = p.id end
 		end
 		local lock = _EntityService:GetEntityByPath(e.Path .. "/Lock")
-		self:SetOn(lock, not open)
-		if not open then
+		local locked = not levelOk or (opened and not ruleOk)
+		self:SetOn(lock, locked)
+		if locked then
 			local req = self:TierReq(n.tier)
 			local lockText = "아래 " .. tostring(req) .. "점"
+			if not ready then
+				lockText = ""
+			elseif not levelOk then
+				lockText = "Lv." .. tostring(tal:TierLevelOf(n.tier))
+			end
 			-- 점수는 채웠는데 갈래 조건(같은 열 아래 칸 수) 때문에 잠긴 핵심 칸은 글자 없이 잠금 그림만 (사유는 오른쪽 상세)
-			if self:TierOpen(levels, n.route, n.tier) then lockText = "" end
+			if levelOk and self:TierOpen(levels, n.route, n.tier) then lockText = "" end
 			self:SetText(_EntityService:GetEntityByPath(e.Path .. "/Lock/Text"), lockText)
 		end
-		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Dot"), ready and open and not blocked and lv < n.max and left > 0)
+		self:SetOn(_EntityService:GetEntityByPath(e.Path .. "/Dot"), ready and self:Actionable(tal, levels, n))
 		-- 선택 칸 강조: 키트 fx_select_loop 맥동
 		local sel = _EntityService:GetEntityByPath(e.Path .. "/Sel")
 		if isvalid(sel) then _MainPanelLogic:UiPulse(sel, n.id == self._T.selected) end
@@ -817,9 +964,22 @@ script EngraveUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method boolean HasPoints()
-		-- 성장 탭 알림: 각인 정보를 불러왔고 남은 포인트가 있는지.
+		-- 성장 탭 알림: 점수가 남았고, 찍을 수 있는 칸이나 다이아로 열어 바로 찍을 수 있는 칸이 하나라도 있는지. 값이 그대로면 지난 결과를 쓴다.
 		local tal = self:GetTalent()
-		return tal ~= nil and tal.TalentLoaded and tal.TalentLeft > 0
+		if tal == nil or not tal.TalentLoaded or tal.TalentLeft <= 0 or self._T.nodes == nil then return false end
+		local key = tal.TalentData .. "|" .. tal.UnlockData .. "|" .. tostring(self:AccountLv()) .. "|" .. tostring(self:Dia()) .. "|" .. tostring(tal.TalentLeft)
+		if self._T.hasKey == key then return self._T.hasVal == true end
+		local levels = self:Levels(tal)
+		local hit = false
+		for _, n in ipairs(self._T.nodes) do
+			if self:Actionable(tal, levels, n) then
+				hit = true
+				break
+			end
+		end
+		self._T.hasKey = key
+		self._T.hasVal = hit
+		return hit
 	end
 
 	@ExecSpace("ClientOnly")
@@ -835,9 +995,14 @@ script EngraveUILogic extends Logic
 		local msg = self:Get("Right/Msg")
 		-- 선택 전(열었을 때·탭 바꿨을 때)은 상세를 비운다: 빈 아이콘 틀만 남기고 글자·머리글·보너스 줄은 숨김
 		local shown = n ~= nil
-		for _, p in ipairs({ "IconFrame/Icon", "Name", "Where", "Level", "EffectBox/NowHead", "EffectBox/Now", "EffectBox/NextHead", "EffectBox/Next", "Cond", "Msg", "BonusHead", "Bonus1", "Bonus2", "Bonus3" }) do
+		for _, p in ipairs({ "IconFrame/Icon", "Name", "Where", "EffectBox/NowHead", "EffectBox/Now", "EffectBox/NextHead", "EffectBox/Next", "Cond", "Msg", "BonusHead", "Bonus1", "Bonus2", "Bonus3" }) do
 			self:SetOn(self:Get("Right/" .. p), shown)
 		end
+		-- 안 연 칸은 레벨 줄 자리에 해금 비용(다이아 + 숫자)
+		local needOpen = shown and ready and not self:Opened(tal, n)
+		self:SetOn(self:Get("Right/Cost"), needOpen)
+		self:SetOn(self:Get("Right/Level"), shown and not needOpen)
+		if needOpen then self:SetCost(self:Get("Right/Cost"), tal:TierDiaOf(n.tier), false) end
 		if n == nil then return end
 		local ro = self._T.routeById[n.route]
 		local routeName = ""
@@ -865,11 +1030,15 @@ script EngraveUILogic extends Logic
 		end
 		self:SetText(self:Get("Right/EffectBox/Next"), nextText)
 		self:SetColor(self:Get("Right/EffectBox/Next"), nextColor)
-		-- 해금 조건
+		-- 찍는 조건: 계정 레벨 → 아래 단 점수 → 핵심 갈래
 		local spent = self:RouteSpent(levels, n.route)
 		local condText = "" -- 조건을 채운 칸은 글자를 비운다
-		if n.tier > 1 and not open then
-			condText = "해금 조건: " .. routeName .. " 길 " .. tostring(n.tier - 1) .. "단 이하에 " .. tostring(self:TierReq(n.tier)) .. "점 (현재 " .. tostring(self:LowerSpent(levels, n.route, n.tier)) .. "점)"
+		local ruleOk = self:RuleOk(levels, n)
+		local levelOk = ready and self:LevelOk(tal, n.tier)
+		if ready and not levelOk then
+			condText = "계정 Lv." .. tostring(tal:TierLevelOf(n.tier))
+		elseif not ruleOk then
+			condText = "조건: " .. routeName .. " 길 " .. tostring(n.tier - 1) .. "단 이하에 " .. tostring(self:TierReq(n.tier)) .. "점 (현재 " .. tostring(self:LowerSpent(levels, n.route, n.tier)) .. "점)"
 			-- 4단 핵심: 단 점수는 채웠는데 같은 열 아래 칸이 부족하면 err_branch 문구
 			if self:TierOpen(levels, n.route, n.tier) and self:BranchBlocked(levels, n) and tal ~= nil then
 				condText = tal:TalentMsgText("err_branch") .. " (현재 " .. tostring(self:BranchCount(levels, n.route, n.col)) .. "칸)"
@@ -878,7 +1047,7 @@ script EngraveUILogic extends Logic
 		local cond = self:Get("Right/Cond")
 		self:SetText(cond, condText)
 		local cc = self.TextSub
-		if not open then cc = self.TextBad end
+		if not ruleOk or not levelOk then cc = self.TextBad end
 		self:SetColor(cond, cc)
 		-- 안내: 서버 응답 문구 우선, 없으면 레벨업할 수 없는 이유
 		local hint = ""

@@ -78,6 +78,8 @@ script PlayerEngrave extends Component
 	property boolean RelicLoaded = false
 	@Sync
 	property integer TowerKeys = 0
+	-- 새 유저의 처음 유물 세 개는 바로 체감되는 것으로 정해 준다: 공격력 → 최대 체력 → 스킬 피해 (2027-01-01)
+	property string FirstRelics = "RL01,RL17,RL05"
 	-- 보유 유물 "Id:레벨:보유개수:실패수|..." (레벨 0 = 미보유는 생략)
 	@Sync
 	property string RelicData = ""
@@ -1170,6 +1172,27 @@ script PlayerEngrave extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method any FirstRelic(table pool)
+		-- 가진 유물 수가 FirstRelics 길이보다 적으면 목록에서 아직 없는 첫 유물을 돌려준다. 다 줬으면 nil(무작위).
+		local own = 0
+		for _, st in pairs(self._T.relicState or {}) do
+			if (st.lv or 0) > 0 then own = own + 1 end
+		end
+		local n = 0
+		local pick = nil
+		for id in string.gmatch(self.FirstRelics, "[^,]+") do
+			n = n + 1
+			if pick == nil and self._T.relicState[id] == nil then
+				for _, r in ipairs(pool) do
+					if r.id == id then pick = r end
+				end
+			end
+		end
+		if own >= n then return nil end
+		return pick
+	end
+
+	@ExecSpace("ServerOnly")
 	method boolean DoRelicDraw(integer count)
 		-- 열쇠 뽑기 본체: 한 번마다 유물 또는 탑 장비(기능이 열렸을 때 RunGearDrawPct %). 종류·등급·대상은 전부 여기서 굴린다.
 		-- 유물 = 만렙이 아닌 유물 중 무작위(처음이면 Lv1, 중복이면 보유 개수 +1). 탑 장비 = RunGearRoll. 결과 글자: 유물 "RL01", 탑 장비 "G.SH07.N|U3|C".
@@ -1203,7 +1226,8 @@ script PlayerEngrave extends Component
 			end
 			if token == "" then
 				if #pool == 0 then break end
-				local r = pool[_UtilLogic:RandomIntegerRange(1, #pool)]
+				local r = self:FirstRelic(pool)
+				if r == nil then r = pool[_UtilLogic:RandomIntegerRange(1, #pool)] end
 				local st = self._T.relicState[r.id]
 				if st == nil then
 					st = { lv = 0, cnt = 0, fail = 0 }
@@ -1378,7 +1402,9 @@ script PlayerEngrave extends Component
 			local token = self:RunGearRoll()
 			if token == "" then break end
 			done = done + 1
-			if #got < 30 then table.insert(got, (string.gsub(token, "^G%.", ""))) end
+			local short = token
+			if string.sub(token, 1, 2) == "G." then short = string.sub(token, 3) end
+			if #got < 30 then table.insert(got, short) end
 		end
 		self:SyncRunGear()
 		log("[VRF] rungear dbgdraw n=" .. tostring(done) .. " floor=" .. tostring(self:RunGearFloor()) .. " pity=" .. tostring(self.RunGearPity) .. " got=" .. table.concat(got, ","))

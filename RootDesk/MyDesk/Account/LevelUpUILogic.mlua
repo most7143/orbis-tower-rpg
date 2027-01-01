@@ -13,7 +13,7 @@ script LevelUpUILogic extends Logic
 	property TextGUIRendererComponent diaText = "0ce7ca9a-71f6-4ed1-b49f-b7897d17dbe0"
 	property TextGUIRendererComponent unlockText = "f3c0f3af-1475-45ce-96c6-09938324ac35"
 	property Entity rewards = "23a60d79-ba36-4ea6-bcd3-d620617c9197"
-	-- 특성 점수 보상(3차 개편, 계정 Lv PlayerTalent.LvPerPoint마다 1점): 아이콘 + "+N" (빌드 .builder-work/talent_v3/levelup.cjs)
+	-- 특성 점수 보상(PlayerTalent.PointsAt이 늘어난 만큼): 아이콘 + "+N" (빌드 .builder-work/talent_v3/levelup.cjs)
 	property Entity talentIcon = "f9068c3b-8016-416c-bcc8-a11fbc2b25f8"
 	property TextGUIRendererComponent talentText = "f38cf268-2372-4d41-8e87-c006517a988e"
 	-- 보상 줄 가로 자리: 특성 칸이 없을 때(메소·다이아 2칸) / 있을 때(3칸) 아이콘 x (글자는 아이콘 x + 40)
@@ -42,6 +42,7 @@ script LevelUpUILogic extends Logic
 	property Entity tierFace = "2e2138a2-712f-415e-868e-0a895f86e5c8"
 	property TextGUIRendererComponent tierMulText = "d5178c04-ea51-4f83-bafb-5d5fd970df05"
 	property Entity tierPower = "c4d76155-6be7-4994-b9c3-884bf45388af"
+	property Entity tierSkills = "0836d5bf-96ad-440a-85d1-ed1ac58af37c"
 	property TextGUIRendererComponent tierPowerText = "4a1925f5-cb5f-48b1-be11-3132d1ff8065"
 	property number TierCountSec = 0.8
 	property number TierCountDelay = 0.3
@@ -241,14 +242,13 @@ script LevelUpUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void LayoutTalent(integer oldLv, integer newLv)
-		-- 특성 점수가 늘었으면(계정 Lv LvPerPoint마다 1점) 보상 줄에 특성 아이콘 + "+N"을 켜고 3칸 배치, 아니면 2칸 배치.
+		-- 특성 점수가 늘었으면(PlayerTalent.PointsAt 차이) 보상 줄에 특성 아이콘 + "+N"을 켜고 3칸 배치, 아니면 2칸 배치.
 		local gain = 0
 		local player = _UserService.LocalPlayer
 		if isvalid(player) then
 			local tal = player:GetComponent("script.PlayerTalent")
 			if tal ~= nil then
-				local per = math.max(1, tal.LvPerPoint)
-				gain = math.floor(newLv / per) - math.floor(math.max(0, oldLv) / per)
+				gain = tal:PointsAt(newLv) - tal:PointsAt(math.max(0, oldLv))
 			end
 		end
 		local show = gain > 0 and isvalid(self.talentIcon) and isvalid(self.talentText)
@@ -347,6 +347,36 @@ script LevelUpUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void ShowTierSkills(Entity player, string job, integer oldTier, integer newTier)
+		-- 전직으로 새로 열린 스킬(최대 2개)을 전투력 아래 한 줄로: 아이콘 + 이름, 가운데 정렬.
+		if not isvalid(self.tierSkills) then return end
+		---@type PlayerSkillDeck
+		local deck = isvalid(player) and player:GetComponent("script.PlayerSkillDeck") or nil
+		local list = {}
+		if deck ~= nil then list = deck:TierUnlocks(job, oldTier, newTier) end
+		local n = math.min(2, #list)
+		for i = 1, 2 do
+			local c = self.tierSkills:GetChildByName("S" .. tostring(i))
+			if isvalid(c) then
+				c:SetEnable(i <= n)
+				if i <= n then
+					-- 아이콘+이름 묶음의 실제 중심이 칸 중심보다 왼쪽이라 오른쪽으로 45 보정
+					local x = 45
+					if n == 2 then x = i == 1 and -125 or 215 end
+					c.UITransformComponent.anchoredPosition = Vector2(x, 0)
+					local ic = c:GetChildByName("Icon")
+					ic:SetEnable(list[i].icon ~= "")
+					if list[i].icon ~= "" then _IconLogic:Set(ic, list[i].icon) end
+					c:GetChildByName("Name").TextGUIRendererComponent.Text = list[i].name
+				end
+			end
+		end
+		self.tierSkills:SetEnable(n > 0)
+		if n > 0 then _MainPanelLogic:UiRiseIn(self.tierSkills, 0.3, 20, 0.25) end
+		log("[VRF] tierup skills n=" .. tostring(#list))
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ShowTier(string body)
 		-- 전직 창: 제목 = 새 차수 이름, 직업 얼굴 + 초록 "×배율", 전투력 옛 → 새 굴림. 해금 줄 끔. 이펙트·소리는 레벨업과 같음.
 		local job, ot, nt, op, np = string.match(body, "^([^:]*):(%d+):(%d+):(%-?%d+):(%-?%d+)$")
@@ -388,6 +418,7 @@ script LevelUpUILogic extends Logic
 			self.tierPower.UITransformComponent.UIScale = Vector3(1, 1, 1)
 			_MainPanelLogic:UiRiseIn(self.tierPower, 0.12, 20, 0.25)
 		end
+		self:ShowTierSkills(player, job, oldTier, newTier)
 		log("[VRF] tierup banner show job=" .. job .. " tier " .. tostring(oldTier) .. "->" .. tostring(newTier) .. " name=" .. name .. " mul=" .. string.format("%.2f", mul) .. " power " .. tostring(oldP) .. "->" .. tostring(newP))
 	end
 

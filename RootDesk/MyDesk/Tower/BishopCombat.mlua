@@ -263,6 +263,7 @@ script BishopCombat extends Component
 		-- 칸 수치 덮어쓰기(쿨·마나·발동 방식)가 판마다 쌓이지 않게 스킬표를 다시 읽어 원래 값으로 되돌린다.
 		self:LoadSkills()
 		self:ClearState()
+		_CastRuleLogic:ResetProc(self)
 		self._T.mgr = mgr
 		local d = mgr:RunDataFor(self.JobId)
 		if d == nil then
@@ -374,6 +375,8 @@ script BishopCombat extends Component
 				if t.mana >= 0 then sk.mana = t.mana end
 				-- 하이퍼: 쿨타임마다 자동 시전 (헤븐즈 도어 Skill → Cooldown)
 				if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+				-- 2026-12-31: 메인 칸은 확률 발동 (쿨타임·마나 없음)
+				_CastRuleLogic:ApplyProc(self, sk, rawId)
 				-- 궁극기: 게이지가 차면 시전 (일반 시전 분기에서 빠짐, 마나 0)
 				if t.triggerAs == "Ult" then
 					sk.trigger = "Ult"
@@ -423,6 +426,7 @@ script BishopCombat extends Component
 		if t.cdSec > 0 then sk.cooldown = t.cdSec end
 		if t.mana >= 0 then sk.mana = t.mana end
 		if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+		_CastRuleLogic:ApplyProc(self, sk, newId)
 		if self._T.ultId == old then
 			sk.trigger = "Ult"
 			sk.mana = 0
@@ -581,7 +585,7 @@ script BishopCombat extends Component
 		if sk.id == "B07" and self:Has("B07", 4) then cost = 10 end
 		if sk.id == "B13" and self:Has("B13", 2) then cost = 30 end
 		if sk.id == "B14" and self:Has("B14", 3) then cost = 7 end
-		if self.CostMode == "cd" then cost = 0 end
+		if self.CostMode == "cd" and self._T.slotOf[sk.id] ~= "Sub" then cost = 0 end
 		if self.CostMode == "mana" then cost = cost * self.ManaModeCostMul end
 		-- 2026-12-13: 비용 ×1.8로 최대 마나(기본 100)를 넘으면 헤븐즈 도어·디바인 퍼니시먼트를 영영 못 쓰므로 최대 마나에서 멈춘다
 		return math.ceil(math.min(math.ceil(self.ManaMax), math.ceil(cost)) * _BreakLogic:ManaMul(self._T.mgr, sk.id))
@@ -1093,14 +1097,16 @@ script BishopCombat extends Component
 	method table MakeCast(table sk)
 		-- 시전 1회 결과를 미리 계산 (TowerPlayer가 공격 동작과 함께 넘겨주고, 타격 순간 ApplyCast로 돌아온다).
 		local a = sk.a
+		-- 2026-12-31: 공격 속도 배율을 동작·시전 이펙트·타격 시각에 곱한다 (버프·궁극기 제외)
+		local still = sk.id == "B05" or sk.id == "B08" or sk.id == "B11" or sk.id == "B12"
+		local rate = _CastRuleLogic:CastSpeed(self, sk, still) / (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
 		local r = { hero = true, id = sk.id, sk = sk, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
-			hitSound = a.hitSound, useSound = a.useSound, gap = a.gap, targets = (a.targets or 1) + _BreakLogic:Wider(self._T.mgr, sk.id),
-			actionFrames = a.actionFrames, actionTime = a.actionTime * (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100)), casterFx = a.casterFx,
+			hitSound = a.hitSound, useSound = a.useSound, gap = (a.gap or 0.12) / rate, targets = (a.targets or 1) + _BreakLogic:Wider(self._T.mgr, sk.id),
+			actionFrames = _CastRuleLogic:ScaleFrames(a.actionFrames, rate), actionTime = a.actionTime / rate, casterFx = a.casterFx,
 			rangeCells = a.rangeCells or 0, hitJitter = a.hitJitter or 0, hitAngle = a.hitAngle == true, ballClip = self:BallClipOf(a.ballClip or ""),
 			hitFront = a.hitFront or 0, hitBack = a.hitBack or 0 }
 		-- 스킬 V2: 원본에서 뽑은 타격 시각(서버가 직접 타격)·타 간격·시전 연출 시간표 (공격 속도 배율을 같이 곱함)
 		if (a.hitMs or 0) > 0 or (a.fxId or "") ~= "" then
-			local rate = 1 / math.max(0.5, 1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
 			r.fxId = a.fxId or ""
 			r.fxRate = rate
 			if (a.hitMs or 0) > 0 then r.hitMs = a.hitMs / rate end
@@ -1147,7 +1153,7 @@ script BishopCombat extends Component
 				bonus = bonus + 15 * mc
 				log("[VRF] bishop final judgment miracle=" .. tostring(mc) .. " bonus=" .. tostring(15 * mc))
 			end
-			r.invuln = (r.actionTime or 1) + hits * (a.gap or 0.15) + 0.3
+			r.invuln = (r.actionTime or 1) + hits * (a.gap or 0.15) / rate + 0.3
 			-- 돌파 4 '가호의 성역': 시전 중 가호 대상도 무적 (예전 파티 피해 −50%는 삭제)
 			if self:Has("B15", 4) then r.guardInv = r.invuln end
 			-- 돌파 6 '낙인 처형' (스킬 Lv.7): 신성 낙인 중인 몬스터가 맞은 뒤 체력 15% 이하면 즉시 쓰러짐 (정예·보스 제외)
@@ -1245,6 +1251,7 @@ script BishopCombat extends Component
 			if self:Has("B13", 1) then volleys = 3 end
 		end
 		r.delays = {}
+		local gap0 = (a.gap or 0.12) / rate
 		for v = 1, volleys do
 			for h = 1, hits do
 				local s = self:Strike(sk.id, sk.pct, bonus)
@@ -1252,13 +1259,13 @@ script BishopCombat extends Component
 				if sk.id == "B07" and self:Has("B07", 1) and self._T.mgr ~= nil and self._T.mgr.MonsterHp <= self._T.mgr.MonsterMaxHp * 0.5 then s.dmg = s.dmg * 2 end
 				table.insert(r.hitDmg, s.dmg)
 				table.insert(r.hitCrit, s.crit)
-				table.insert(r.delays, (v - 1) * (self.GeminiSecondDelay + (hits - 1) * (a.gap or 0.12)) + (h - 1) * (a.gap or 0.12))
+				table.insert(r.delays, (v - 1) * (self.GeminiSecondDelay + (hits - 1) * gap0) + (h - 1) * gap0)
 			end
 		end
 		if sk.id == "B13" then
 			local s = self:Strike(sk.id, sk.comboBonus, 0)
 			r.finisher = s
-			r.finisherDelay = (volleys - 1) * (self.GeminiSecondDelay + (hits - 1) * (a.gap or 0.12)) + hits * (a.gap or 0.12) + 0.2
+			r.finisherDelay = (volleys - 1) * (self.GeminiSecondDelay + (hits - 1) * gap0) + hits * gap0 + 0.2
 		end
 		log("[VRF] bishop cast " .. sk.id .. " hits=" .. tostring(#r.hitDmg) .. " dmg1=" .. tostring(r.hitDmg[1] or 0) .. " holy=" .. tostring(self.HolyWater) .. " mana=" .. tostring(math.floor(self.Mana)))
 		return r
@@ -1347,6 +1354,7 @@ script BishopCombat extends Component
 				hitSound = "", useSound = "", gap = 0.1, targets = 1, actionFrames = "", actionTime = 0, casterFx = "", delay = 0.15 })
 		end
 		self:PickActed(mgr, self:RunSkills(mgr), list)
+		_CastRuleLogic:Roll(self, mgr)
 		return self:FinishCasts(list)
 	end
 
@@ -1459,6 +1467,8 @@ script BishopCombat extends Component
 				end
 			end
 		end
+		-- 2026-12-31: 확률이 걸려 준비된 메인 스킬 → 쿨타임형 → 마나형
+		if not acted then acted = _CastRuleLogic:PickReady(self, mgr, skills, list) end
 		if not acted then acted = self:PickCooldownCast(mgr, skills, list) end
 		if not acted then
 			local best = nil

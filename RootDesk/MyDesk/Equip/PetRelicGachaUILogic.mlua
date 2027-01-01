@@ -38,6 +38,14 @@ script PetRelicGachaUILogic extends Logic
 		self:Bind(self:E("/Pet/Info/Buy1"), function() self:BuyTicket(1) end)
 		self:Bind(self:E("/Pet/Info/Buy10"), function() self:BuyTicket(10) end)
 		self:Bind(self:E("/Pet/Info/BtnRates"), function() self:ShowPetRates() end)
+		-- 천장(2026-12-31): 게이지 옆 칸 = 설명 툴팁, 고르기 창 5칸 + [선택]
+		self:Bind(self:E("/Pet/Info/PityIcon"), function() self:ShowPityTip() end)
+		self:Bind(self:E("/Pet/Pick/Body/BtnOk"), function() self:OnPickOk() end)
+		for i = 1, 5 do
+			local index = i
+			local cell = self:E("/Pet/Pick/Body/Pet" .. tostring(i))
+			self:Bind(cell, function() self:OnPickCell(index) end)
+		end
 		self:Bind(self:E("/Pet/Result/BtnOne"), function() self:DrawPet(1) end)
 		self:Bind(self:E("/Pet/Result/BtnTen"), function() self:DrawPet(10) end)
 		self:Bind(self:E("/Relic/Info/BtnRates"), function() self:ShowRelicRates() end)
@@ -125,6 +133,7 @@ script PetRelicGachaUILogic extends Logic
 		if tab == 2 then
 			if next(self._T.petItems) == nil then self:ClearPetCells() end
 			self:RefreshPet()
+			if pet ~= nil and pet.PetPick > 0 then self:OpenPick(pet) end
 		elseif tab == 3 then
 			if next(self._T.relicItems) == nil then self:ClearRelicCards() end
 			self:SetChest()
@@ -169,6 +178,12 @@ script PetRelicGachaUILogic extends Logic
 		end
 		local fill = self:E("/Pet/Info/Gauge/Fill")
 		if isvalid(fill) then _GaugeLogic:Width(fill, 480, ratio, 1) end
+		-- 천장 게이지 (고르기가 남아 있으면 꽉 찬 채로)
+		local cap = pet:PityDraws()
+		local pity = pet.PetPick > 0 and cap or pet.PetPity
+		self:SetText("/Pet/Info/Pity/Text", tostring(pity) .. " / " .. tostring(cap))
+		local pf = self:E("/Pet/Info/Pity/Fill")
+		if isvalid(pf) then _GaugeLogic:Width(pf, 432, pity / cap, 1) end
 		local tickets = pet.PetTickets
 		self:SetText("/Pet/Info/Tickets", self:Comma(tickets))
 		local p1 = _PetUILogic:Price(pet, 1)
@@ -228,6 +243,10 @@ script PetRelicGachaUILogic extends Logic
 	method void DrawPet(integer n)
 		local pet = self:Comp("script.PlayerPet")
 		if pet == nil or self:Busy() or pet.PetTickets < n then return end
+		if pet.PetPick > 0 then
+			self:OpenPick(pet)
+			return
+		end
 		self._T.busy = self.BusyTimeout
 		self:ClearPetCells()
 		local btn = "/Pet/Result/BtnOne"
@@ -251,6 +270,12 @@ script PetRelicGachaUILogic extends Logic
 		if code ~= "ok" then
 			_CharGachaUILogic:GxFail(self._T.petBtn, self:E("/Pet/Result"), _PetUILogic:ErrText(code))
 			self:RefreshPet()
+			local box = self:E("/Pet/Pick")
+			if isvalid(box) and box.Enable then self:DrawPick() end
+			return
+		end
+		if f[1] == "pick" then
+			self:PickDone(pet, f[3] or "")
 			return
 		end
 		if f[1] == "buy" then
@@ -271,8 +296,14 @@ script PetRelicGachaUILogic extends Logic
 			for tok in string.gmatch(f[3] or "", "[^,]+") do
 				local a, b = string.find(tok, ".", 1, true)
 				if a ~= nil then
-					local p = pet:PetInfo(string.sub(tok, 1, a - 1))
-					if p ~= nil and i < 10 then
+					local pid = string.sub(tok, 1, a - 1)
+					local p = pet:PetInfo(pid)
+					if pid == "PICK" and i < 10 then
+						-- 천장 칸: 레전더리 뒷면 그림으로 공개하고, 다 열리면 고르기 창
+						i = i + 1
+						self._T.petItems[i] = { pick = true, p = { grade = 5, name = "레전더리 선택" }, tag = "P" }
+						best = 5
+					elseif p ~= nil and i < 10 then
 						i = i + 1
 						self._T.petItems[i] = { p = p, tag = string.sub(tok, b + 1) }
 						best = math.max(best, self:PetTier(p))
@@ -305,12 +336,16 @@ script PetRelicGachaUILogic extends Logic
 		if rec == nil or not isvalid(c) then return "" end
 		local egg = c:GetChildByName("Egg")
 		if isvalid(egg) and egg.Enable then egg:SetEnable(false) end
-		_PetUILogic:SetIcon(c:GetChildByName("Icon"), rec.p, Color(1, 1, 1, 1), 100)
+		if rec.pick then
+			if isvalid(egg) then egg:SetEnable(true) end
+		else
+			_PetUILogic:SetIcon(c:GetChildByName("Icon"), rec.p, Color(1, 1, 1, 1), 100)
+		end
 		local key = _CharGachaUILogic:GxReveal(c, self:PetTier(rec.p), quiet)
-		if string.sub(rec.tag, 1, 1) == "U" then
-			_CharGachaUILogic:GxBadge(c, "up", "Lv." .. string.sub(rec.tag, 2), "")
-		elseif rec.tag == "M" then
-			_CharGachaUILogic:GxBadge(c, "up", "MAX", "")
+		if string.sub(rec.tag, 1, 1) == "C" then
+			_CharGachaUILogic:GxBadge(c, "up", "×" .. string.sub(rec.tag, 2), "")
+		elseif rec.pick then
+			_CharGachaUILogic:GxBadge(c, "", "", "")
 		else
 			_CharGachaUILogic:GxBadge(c, "new", "", "")
 		end
@@ -331,6 +366,109 @@ script PetRelicGachaUILogic extends Logic
 			end
 		end
 		_TooltipLogic:ShowText(self:E("/Pet/Info/BtnRates"), "펫 뽑기 확률", table.concat(lines, "\n"))
+	end
+
+	-- ───────── 천장 고르기 창 (2026-12-31 펫 개편) ─────────
+
+	@ExecSpace("ClientOnly")
+	method void ShowPityTip()
+		-- 천장 설명 툴팁.
+		local pet = self:Comp("script.PlayerPet")
+		if pet == nil then return end
+		_TooltipLogic:ShowText(self:E("/Pet/Info/PityIcon"), "레전더리 확정", tostring(pet:PityDraws()) .. "번 동안 레전더리가 없으면 원하는 레전더리를 고릅니다")
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OpenPick(Component pet)
+		-- 고르기 창 열기: 레전더리 5종, 처음에는 고른 것 없음.
+		local box = self:E("/Pet/Pick")
+		if not isvalid(box) or box.Enable then return end
+		self._T.pickSel = 0
+		self._T.pickList = {}
+		for _, p in ipairs(pet:PetList()) do
+			if p.grade == 5 and #self._T.pickList < 5 then table.insert(self._T.pickList, p) end
+		end
+		for i = 1, 5 do
+			local p = self._T.pickList[i]
+			local rel = "/Pet/Pick/Body/Pet" .. tostring(i)
+			local c = self:E(rel)
+			c:SetEnable(p ~= nil)
+			if p ~= nil then
+				_PetUILogic:SetIcon(self:E(rel .. "/Icon"), p, Color(1, 1, 1, 1), 100)
+				self:SetText(rel .. "/Name", p.name)
+			end
+		end
+		self:DrawPick()
+		self:E("/Pet/PickDim"):SetEnable(true)
+		box:SetEnable(true)
+		_MainPanelLogic:PopupOpen(box)
+		log("[VRF] pet pick open n=" .. tostring(#self._T.pickList))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPick()
+		-- 고른 칸 강조, [선택] 켬/끔.
+		for i = 1, 5 do
+			local on = i == self._T.pickSel
+			local c = self:E("/Pet/Pick/Body/Pet" .. tostring(i))
+			_UIButtonLogic:SetSelected(c, on)
+			_MainPanelLogic:UiPulse(c:GetChildByName("Sel"), on)
+		end
+		_UIButtonLogic:SetDisabled(self:E("/Pet/Pick/Body/BtnOk"), self._T.pickSel == 0 or self._T.busy > 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPickCell(integer i)
+		-- 레전더리 칸: 고르고 효과 툴팁(최대 레벨 값).
+		local pet = self:Comp("script.PlayerPet")
+		local p = (self._T.pickList or {})[i]
+		if pet == nil or p == nil then return end
+		self._T.pickSel = i
+		self:DrawPick()
+		local sk = pet:PetSkillsOf(p.id)
+		local lines = { pet:PetDesc(p.id, 1) }
+		if sk ~= nil and sk.passive ~= nil then table.insert(lines, pet:PetSkillText(sk.passive, 1)) end
+		if sk ~= nil and sk.active ~= nil then table.insert(lines, pet:PetSkillText(sk.active, 1)) end
+		_TooltipLogic:ShowText(self:E("/Pet/Pick/Body/Pet" .. tostring(i)), p.name, table.concat(lines, "\n"))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPickOk()
+		-- 고른 레전더리 받기 요청.
+		local pet = self:Comp("script.PlayerPet")
+		local p = (self._T.pickList or {})[self._T.pickSel or 0]
+		if pet == nil or p == nil or self._T.busy > 0 then return end
+		self._T.busy = self.BusyTimeout
+		self._T.petBtn = self:E("/Pet/Pick/Body/BtnOk")
+		_TooltipLogic:Hide()
+		self:DrawPick()
+		pet:RequestPetPick(p.id)
+		log("[VRF] pet pick ui " .. p.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void PickDone(Component pet, string tok)
+		-- 고르기 성공: 창 닫고 결과 첫 칸(또는 천장 칸)에 그 펫을 공개. 남은 고르기가 있으면 다시 연다.
+		local a, b = string.find(tok, ".", 1, true)
+		local p = nil
+		if a ~= nil then p = pet:PetInfo(string.sub(tok, 1, a - 1)) end
+		local at = 0
+		for i, rec in pairs(self._T.petItems) do
+			if rec.pick and (at == 0 or i < at) then at = i end
+		end
+		if at == 0 then
+			self:ClearPetCells()
+			at = 1
+		end
+		self:E("/Pet/PickDim"):SetEnable(false)
+		_MainPanelLogic:PopupClose(self:E("/Pet/Pick"), function()
+			if self._T.tab == 2 and pet.PetPick > 0 then self:OpenPick(pet) end
+		end)
+		if p ~= nil then
+			self._T.petItems[at] = { p = p, tag = string.sub(tok, b + 1) }
+			self:RevealPet(at, false)
+		end
+		self:RefreshPet()
 	end
 
 	@ExecSpace("ClientOnly")
@@ -617,6 +755,8 @@ script PetRelicGachaUILogic extends Logic
 		self._T.petSummary = ""
 		self:RefreshPet()
 		self:RefreshRelic()
+		local pp = self:Comp("script.PlayerPet")
+		if self._T.tab == 2 and pp ~= nil and pp.PetPick > 0 then self:OpenPick(pp) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -649,6 +789,8 @@ script PetRelicGachaUILogic extends Logic
 				self._T.busy = 0
 				self:RefreshPet()
 				self:RefreshRelic()
+				local box = self:E("/Pet/Pick")
+				if isvalid(box) and box.Enable then self:DrawPick() end
 			end
 		end
 		local pet = self:Comp("script.PlayerPet")
@@ -687,7 +829,7 @@ script PetRelicGachaUILogic extends Logic
 		-- 재화·데이터 변화
 		local roster = self:Comp("script.PlayerRoster")
 		local sig = tostring(self._T.tab)
-		if pet ~= nil then sig = sig .. "|" .. tostring(pet.PetTickets) .. "|" .. tostring(pet.PetGachaLevel) .. "|" .. tostring(pet.PetGachaExp) end
+		if pet ~= nil then sig = sig .. "|" .. tostring(pet.PetTickets) .. "|" .. tostring(pet.PetGachaLevel) .. "|" .. tostring(pet.PetGachaExp) .. "|" .. tostring(pet.PetPity) .. "|" .. tostring(pet.PetPick) end
 		if eng ~= nil then sig = sig .. "|" .. tostring(eng.TowerKeys) .. "|" .. (eng.RelicData or "") .. "|" .. tostring(eng.RunGearSeq) end
 		if roster ~= nil then sig = sig .. "|" .. tostring(roster.Diamonds) end
 		if sig ~= self._T.sig then

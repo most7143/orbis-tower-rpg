@@ -609,6 +609,7 @@ script HeroCombat extends Component
 		-- 칸 수치 덮어쓰기(쿨·마나·발동 방식)가 판마다 쌓이지 않게 스킬표를 다시 읽어 원래 값으로 되돌린다.
 		self:LoadSkills()
 		self:ClearState()
+		_CastRuleLogic:ResetProc(self)
 		self._T.mgr = mgr
 		local d = mgr:RunDataFor(self.JobId)
 		if d == nil then
@@ -740,6 +741,8 @@ script HeroCombat extends Component
 				if t.mana >= 0 then sk.mana = t.mana end
 				-- 하이퍼: 쿨타임마다 자동 시전
 				if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+				-- 2026-12-31: 메인 칸은 확률 발동 (쿨타임·마나 없음)
+				_CastRuleLogic:ApplyProc(self, sk, rawId)
 				-- 궁극기: 게이지가 차면 시전 (일반 시전 분기에서 빠짐, 마나 0)
 				if t.triggerAs == "Ult" then
 					sk.trigger = "Ult"
@@ -790,6 +793,7 @@ script HeroCombat extends Component
 		if t.cdSec > 0 then sk.cooldown = t.cdSec end
 		if t.mana >= 0 then sk.mana = t.mana end
 		if t.triggerAs == "Cooldown" then sk.trigger = "Cooldown" end
+		_CastRuleLogic:ApplyProc(self, sk, newId)
 		if self._T.ultId == old then
 			sk.trigger = "Ult"
 			sk.mana = 0
@@ -1113,8 +1117,8 @@ script HeroCombat extends Component
 		-- 2026-12-09: 업라이징 '맨손의 분노'·레이징/인사이징 '날렵함' 폐지 (칸이 화염 폭발·연쇄 반동·되풀이 절개로 바뀜)
 		-- 코마 '완전한 제압': 마나 소모 없음
 		if sk.id == "H04" and self:Has("H04", 4) then cost = 0 end
-		-- 쿨타임 방식 직업은 마나를 쓰지 않는다
-		if self.CostMode == "cd" then cost = 0 end
+		-- 쿨타임 방식 직업은 마나를 쓰지 않는다 (2026-12-31: 서브 칸은 마나로 쓴다)
+		if self.CostMode == "cd" and self._T.slotOf[sk.id] ~= "Sub" then cost = 0 end
 		-- 공통 돌파 '절약'
 		return math.ceil(cost * _BreakLogic:ManaMul(self._T.mgr, sk.id))
 	end
@@ -1228,6 +1232,7 @@ script HeroCombat extends Component
 		-- 동작(액션)이 있는 스킬은 공격 1회에 하나만: 쿨타임형 → 마나형 → 확률형 순으로 먼저 걸린 하나.
 		-- 못 나간 쿨타임·마나 스킬은 자원을 쓰지 않고 다음 공격에 다시 노린다. (동작 없는 인스팅트·균열은 항상 동반)
 		self:PickActed(mgr, self:RunSkills(mgr), list)
+		_CastRuleLogic:Roll(self, mgr)
 		return self:FinishCasts(list)
 	end
 
@@ -1352,6 +1357,8 @@ script HeroCombat extends Component
 				end
 			end
 		end
+		-- 2026-12-31: 확률이 걸려 준비된 메인 스킬 → 쿨타임형 → 마나형
+		if not acted then acted = _CastRuleLogic:PickReady(self, mgr, skills, list) end
 		if not acted then acted = self:PickCooldownCast(mgr, skills, list) end
 		-- 공격 스킬(Skill): 마나 + 쿨타임. 쿨타임이 끝났고 마나가 되는 스킬 중 마나 비용이 큰(강한) 것부터 하나.
 		if not acted then
@@ -1410,17 +1417,7 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method string ScaleFrames(string frames, number speedPct)
 		-- 동작 프레임 시간을 공격 동작 속도만큼 줄인다 ("액션:프레임:ms|...").
-		if speedPct <= 0 or frames == "" then return frames end
-		local parts = {}
-		for action, frame, ms in string.gmatch(frames, "([^:|]+):(%d+):(-?%d+)") do
-			-- 음수(타격 전 프레임) 표시는 그대로 두고 크기만 줄인다
-			local v = tonumber(ms)
-			local sign = v < 0 and -1 or 1
-			local scaled = math.floor(math.abs(v) / (1 + speedPct / 100) + 0.5)
-			if v ~= 0 then scaled = math.max(20, scaled) end
-			table.insert(parts, action .. ":" .. frame .. ":" .. tostring(sign * scaled))
-		end
-		return table.concat(parts, "|")
+		return _CastRuleLogic:ScaleFrames(frames, 1 + speedPct / 100)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1449,7 +1446,9 @@ script HeroCombat extends Component
 	method table NewCast(table sk)
 		-- 시전 1회의 공통 틀 (연출 값 포함). TowerRunManager.ApplyJobProcs와 TowerPlayer가 쓰는 필드 이름을 맞춘다.
 		local p = sk.proc
-		local speed = self:Star(sk.id, "StarTempo")
+		-- 2026-12-31: 공격 속도 배율을 동작·시전 이펙트·타격 시각에 곱한다 (버프·소환·충전·궁극기 제외)
+		local still = sk.kind == "버프" or sk.kind == "소환" or sk.kind == "충전"
+		local speed = ((1 + self:Star(sk.id, "StarTempo") / 100) * _CastRuleLogic:CastSpeed(self, sk, still) - 1) * 100
 		local r = { hero = true, id = sk.id, name = sk.name, sk = sk, m = {}, dmg = 0, hits = 0, heal = 0, freeze = 0, meso = 0, crit = false,
 			hitDmg = {}, hitCrit = {}, after = {},
 			fx = p.fx or "", fxScale = p.fxScale or 1, policy = p.policy or "per_hit", hitSound = p.hitSound or "", useSound = p.useSound or "",
@@ -1918,10 +1917,13 @@ script HeroCombat extends Component
 			-- 돌파 3 '투지의 칼날': 시전 순간 콤보 최대일 때만 이 스킬 공격(동작) 속도 +50%
 			if self:Has(id, 3) then log("[VRF] brk H08_B3 speed full=" .. tostring(r.fullAtCast)) end
 			if self:Has(id, 3) and r.fullAtCast then
-				local speed = self:Star(id, "StarTempo") + self.RagingSpeedPct
-				r.actionFrames = self:ScaleFrames(p.actionFrames or "", speed)
-				r.actionTime = (p.actionTime or 0.8) / (1 + speed / 100)
-				r.gap = (p.hitGap or 0.12) / (1 + speed / 100)
+				local rate = (1 + (self:Star(id, "StarTempo") + self.RagingSpeedPct) / 100) * _CastRuleLogic:CastSpeed(self, sk, false)
+				r.actionFrames = _CastRuleLogic:ScaleFrames(p.actionFrames or "", rate)
+				r.actionTime = (p.actionTime or 0.8) / rate
+				r.gap = (p.hitGap or 0.12) / rate
+				if (p.hitGapMs or 0) > 0 then r.gap = p.hitGapMs / 1000 / rate end
+				if (p.hitMs or 0) > 0 then r.hitMs = p.hitMs / rate end
+				r.fxRate = rate
 			end
 			self:AddHits(r, hits, p.pct, 0, false)
 			-- 돌파 4 '자상 폭발': 마지막 타격 뒤 쌓인 자상 전부 폭발 (ApplyStrikes)

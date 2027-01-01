@@ -807,7 +807,7 @@ script CharacterUILogic extends Logic
 					self._T.nextTierShown = nt
 					_IconLogic:Set(nte, self._T.tierIcons[nt])
 				end
-				self._T.nextTierTip = { lv = roster:TierStartLevel(nt), mul = roster:TierAtkMul(nt - 1, nt) }
+				self._T.nextTierTip = { job = job, tier = nt, lv = roster:TierStartLevel(nt), mul = roster:TierAtkMul(nt - 1, nt) }
 			else
 				self._T.nextTierTip = nil
 			end
@@ -815,10 +815,14 @@ script CharacterUILogic extends Logic
 		self:SetText("Detail/BtnLv1/Cost/Text", self:Comma(needMeso), mesoHave >= needMeso and Color(1, 1, 1, 1) or Color(1, 0.6, 0.55, 1))
 		self:SetShown("Detail/BtnLv1/Cost", not maxed)
 		self:BtnLabel("Detail/BtnLv1", maxed and "MAX" or "레벨업")
-		-- MAX일 때는 아래 메소 줄이 없으니 글자를 버튼 가운데로 내린다 (Labels는 공용 버튼이 눌림 위치로 쓰므로 그 안의 글자만 옮김)
-		for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
-			local le = self:E("Detail/BtnLv1" .. q)
-			if isvalid(le) then le.UITransformComponent.anchoredPosition = Vector2(0, maxed and -16 or 0) end
+		-- 글자·메소를 한 줄로 묶어 가운데 (MAX는 글자만 가운데)
+		if maxed then
+			for _, q in ipairs({ "/Labels/Front", "/Labels/Glow" }) do
+				local le = self:E("Detail/BtnLv1" .. q)
+				if isvalid(le) then le.UITransformComponent.anchoredPosition = Vector2(0, 0) end
+			end
+		else
+			_CharGachaUILogic:CostLine(self:E("Detail/BtnLv1"), self:E("Detail/BtnLv1/Cost/Icon"), self:E("Detail/BtnLv1/Cost/Text"))
 		end
 		self:SetButton("Detail/BtnLv1", canOne and not busy and not maxed)
 		log("[VRF] char lv max=" .. tostring(maxed) .. " lv=" .. tostring(level))
@@ -1491,6 +1495,7 @@ script CharacterUILogic extends Logic
 			local rateText = tostring(deck:UpRate(lv)) .. "%"
 			if pity > 0 then rateText = rateText .. " (+" .. tostring(pity) .. "%)" end
 			self:BtnLabel("Detail/SkillInfo/BtnUp", rateText)
+			_CharGachaUILogic:CostLine(self:E("Detail/SkillInfo/BtnUp"), self:E("Detail/SkillInfo/BtnUp/Cost/Meso"), self:E("Detail/SkillInfo/BtnUp/Cost/MText"))
 			self:SetButton("Detail/SkillInfo/BtnUp", mesoOk and self._T.upPending == nil and not self._T.previewing)
 		end
 		self:SetShown("Detail/SkillInfo/BtnEquip", false)
@@ -1664,7 +1669,14 @@ script CharacterUILogic extends Logic
 		local t = self._T.nextTierTip
 		local e = self:E("Detail/LvGauge/NextTier")
 		if t == nil or not isvalid(e) then return end
-		_TooltipLogic:ShowText(e, "Lv" .. tostring(t.lv) .. " 전직", "공격력 ×" .. string.format("%.2f", t.mul))
+		local body = "공격력 ×" .. string.format("%.2f", t.mul)
+		local lp = _UserService.LocalPlayer
+		---@type PlayerSkillDeck
+		local dk = isvalid(lp) and lp:GetComponent("script.PlayerSkillDeck") or nil
+		if dk ~= nil and t.job ~= nil then
+			for _, u in ipairs(dk:TierUnlocks(t.job, t.tier - 1, t.tier)) do body = body .. "\n" .. u.name end
+		end
+		_TooltipLogic:ShowText(e, "Lv" .. tostring(t.lv) .. " 전직", body)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2289,8 +2301,16 @@ script CharacterUILogic extends Logic
 			local direct = trig == "" or trig == "Skill"
 			-- 마나 방식 직업은 전투와 같은 배율(×1.8, 전투 컴포넌트 ManaModeCostMul)로 보여 준다
 			if mode == "mana" then mana = math.ceil(mana * 1.8) end
-			if mode ~= "cd" and direct and mana > 0 then table.insert(first, "마나 " .. tostring(math.floor(mana)) .. " 소비") end
-			if (info.cd or 0) > 0 and (mode ~= "mana" or not direct) then table.insert(first, "쿨타임 " .. self:NumText(info.cd) .. "초") end
+			-- 2026-12-31: 메인 = 발동 확률, 서브 = 마나, 테크 = 쿨타임, 폭풍의 시(채널링) = 마나 + 쿨타임
+			local proc = _CastRuleLogic:ProcText(info.id)
+			local sub = _CastRuleLogic:SlotOf(info.id) == "Sub"
+			local chan = info.id == _CastRuleLogic.ChannelId
+			if proc ~= "" then table.insert(first, proc)
+			else
+				local useMana = direct and mana > 0 and (mode ~= "cd" or sub)
+				if useMana then table.insert(first, "마나 " .. tostring(math.floor(mana)) .. " 소비") end
+				if (info.cd or 0) > 0 and (chan or not useMana) then table.insert(first, "쿨타임 " .. self:NumText(info.cd) .. "초") end
+			end
 		end
 		if atkLine ~= "" then table.insert(first, atkLine) end
 		if #first > 0 then table.insert(lines, table.concat(first, ", ")) end
@@ -2901,7 +2921,7 @@ script CharacterUILogic extends Logic
 		if (info.skillLv or 0) > 0 then nm = nm .. "  Lv." .. tostring(info.skillLv) end
 		local cd = 0
 		if L.key ~= "Ult" and L.cell ~= 1 then cd = info.cd or 0 end
-		_TooltipLogic:ShowSkillSide(lk, { icon = info.icon or "", name = nm, kind = info.kind, cooldown = cd, desc = info.desc or "" }, "rightTop")
+		_TooltipLogic:ShowSkillSide(lk, { icon = info.icon or "", name = nm, kind = info.kind, cooldown = cd, cooldownText = _CastRuleLogic:ProcText(info.id or ""), desc = info.desc or "" }, "rightTop")
 		log("[VRF] charui skill link tip job=" .. L.job .. " id=" .. (L.id or "") .. " cell=" .. tostring(L.cell))
 	end
 

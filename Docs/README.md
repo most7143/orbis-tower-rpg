@@ -26,6 +26,8 @@
 | [Plans/20261212-Abyss-Accessory-Set.md](Plans/20261212-Abyss-Accessory-Set.md) | 장신구 63종·별 합성·세트 10개, 심연 모드(지역 선택 [심연] 탭·깊이 14·구역 맵), 심연 전투 화면(6-8 A안), 재화 탭 심연 상점, 장신구 뽑기 폐지 | 구현 완료, 일부 수치 확인은 tester 차례 |
 | [Plans/20261212-Grade-Unify.md](Plans/20261212-Grade-Unify.md) | 등급 5단계 통일(일반·레어·에픽·유니크·레전더리) | 구현·확인 완료 |
 | [Plans/20261215-Nickname.md](Plans/20261215-Nickname.md) | 닉네임: 첫 입장 이프 대화창(이름 입력·검사·중복 금지), 저장 키·랭킹이 읽는 함수(5-6절), 이름 없으면 판 입장 거절 | 구현·Maker 확인 완료(한글 입력은 사람 확인 필요) |
+| [Plans/20270101-First-Hour-Growth.md](Plans/20270101-First-Hour-Growth.md) | 첫 1시간 성장 · 전직 재배치 · 특성(다이아 해금·계정 레벨) 개편 |
+| [Plans/20270101-Weekly-Monthly-Packages.md](Plans/20270101-Weekly-Monthly-Packages.md) | 주간·월간 패키지 |
 | [Plans/20261222-Growth-Feel.md](Plans/20261222-Growth-Feel.md) | 판 밖 성장 체감 개편: A 파티 전투력 판(`PowerCalc`·`PowerUI`, 강화창 초록 빛 판 C안, 오를 때 굴림·▲N/▼N) · B 판 밖 공격력 % 축별 곱(`OutAxisRate` 0.42, 레벨 효과 축 1.0) · C 레벨업은 작게·전직 때 크게(`LvAtkRateAfter` 0.32, 차수 `AtkPct` 10/44/57/82/101, 전직 띠) + 스킬 레벨 위력 표 `LvDmgList` (D 소탕·E 허수아비는 사용자 결정으로 삭제). 환산 표·디버그 방법 | 구현·통합 테스트 완료, 소탕·허수아비 삭제 |
 
 ## 1. 게임 개요·로드맵
@@ -75,7 +77,7 @@
 |---|---|
 | [Equip-Gacha-Fusion-Design.md](Equip-Gacha-Fusion-Design.md) | 장비 합성·단계 (장비 뽑기 폐지, 장비 = 탑 드롭) |
 | ★ [Potential-Maple-Like-Design.md](Potential-Maple-Like-Design.md) | 잠재능력·큐브 |
-| [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 등급·효과 (메투스·은하·눈냥냥·쁘띠 초롱 = 하단 상점 효과) |
+| [Pet/Pet-Spec.md](Pet/Pet-Spec.md) | 펫 31종·30레벨 강화(개수+메소)·스킬·말풍선·천장. 구현 기록 [Plans/20261231-Pet-Rework.md](Plans/20261231-Pet-Rework.md) |
 | [Relic-Draw-Animation.md](Relic-Draw-Animation.md) | 유물 뽑기 연출 |
 | [Engrave/Engrave-Redesign-Spec.md](Engrave/Engrave-Redesign-Spec.md) | 특성(각인) 현재 기준: 탭 3 × 길 2(공격 상태이상·전투, 방어 생존·회복, 특수 재물·운명) × 4단 × 2칸 = 48칸, 길 안 왼쪽·오른쪽 = 상반되는 두 갈래, 4단 핵심은 같은 갈래 아래 2칸 이상, 계정 2레벨마다 1점, 저장 `OrbisTalentV4`, 규칙 칸(`TalentTable`) |
 | [Plans/20261225-Combat-Tempo.md](Plans/20261225-Combat-Tempo.md) | 전투 템포 개편: 기본 공격 1초, 몬스터 모두 맨 앞 칸(사거리는 대상 선택만), 캐릭터 체력 −30%, 1·2층 몬스터 체력 ×0.5·×0.75, 휴식 3초·걷는 속도 3.5, 직업별 기본 공격 동작(나이트로드 표창 던지기) — 구현 완료, Maker 확인 전 |

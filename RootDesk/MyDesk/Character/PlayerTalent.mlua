@@ -4,18 +4,25 @@ script PlayerTalent extends Component
 	-- 특성 계정 데이터 — 5차(2026-12-17, 6길). 저장 키 OrbisTalentV4 (옛 OrbisTalentV3·V2·V1은 읽지도 지우지도 않는다 → 모두 0점부터).
 	-- 탭 3(공격·방어·특수) × 길 2 × 4단 × 칸 2 = 48칸. 길 안 왼쪽 열(Col 1) = 갈래 A, 오른쪽 열(Col 2) = 갈래 B(상반되는 두 갈래).
 	-- 1~3단 칸 최대 3레벨, 4단(핵심) 칸 1레벨. 모든 단에서 두 칸 중 하나만(짝 규칙 err_pair). 표: TalentTable / TalentRouteTable(BranchA·BranchB·DescA·DescB).
-	-- 해금: 그 길의 아래 단에 쓴 점수 2단 3·3단 6·4단 9. 길 보너스: 길 점수 4·7·10 (표 열 이름 Key5/Key10/Key15는 그대로, 실제 필요 점수는 BonusNeed).
+	-- 찍는 조건(2027-01-01 개편, Docs/Plans/20270101-First-Hour-Growth.md 3절): ① 계정 레벨 TierLevel(단별) ② 칸 해금(다이아 TierDia, 칸마다 처음 한 번·초기화해도 유지) ③ 그 길의 아래 단에 쓴 점수 TierNeed(2단 1·3단 2·4단 3).
+	-- 해금은 아래 단 점수·짝과 상관없이 계정 레벨만 되면 살 수 있다(짝의 양쪽 칸 모두 가능). 길 보너스: 길 점수 4·7·10 (표 열 이름 Key5/Key10/Key15는 그대로, 실제 필요 점수는 BonusNeed).
 	-- 갈래 핵심 규칙: 4단 칸은 같은 열 1~3단 칸 중 BranchNeed(2)칸 이상에 점수가 있어야 열린다(err_branch). 길 사이 맞수 규칙은 4차에서 없앴다.
-	-- 총 점수 = 계정 레벨 ÷ LvPerPoint (내림, PlayerEngrave.AccountLevel 읽기만). 쓴 점수가 총점보다 많아도 판에는 그대로 반영하고 레벨업만 막는다.
+	-- 총 점수 = PointsAt(계정 레벨): PointEveryUntil(20)레벨까지 레벨마다 1점, 그 뒤 LvPerPoint(2)레벨마다 1점(PlayerEngrave.AccountLevel 읽기만). 쓴 점수가 총점보다 많아도 판에는 그대로 반영하고 레벨업만 막는다.
 	-- 초기화는 항상 무료 (탭별 또는 전체). 판에는 TalentRunData()로 효과 합계(키별)와 핵심 칸 목록을 넘긴다(상태이상 레벨 키 BurnLv 등도 values에 그대로 실린다).
 	property string TalentKey = "OrbisTalentV4"
-	-- 계정 레벨 몇 레벨마다 특성 점수 1점 (설계 B-2 권장 2, 사용자 예시 3)
+	-- 이 계정 레벨까지는 레벨마다 특성 점수 1점
+	property integer PointEveryUntil = 20
+	-- 그 뒤로는 계정 레벨 몇 레벨마다 특성 점수 1점
 	property integer LvPerPoint = 2
 	property string NodeTableName = "TalentTable"
 	property string RouteTableName = "TalentRouteTable"
 	property string LobbyMapName = "Lobby"
 	-- 단계별 해금에 필요한 루트 포인트 (그 단보다 아래 단에 쓴 포인트 합, 1단부터)
-	property string TierNeed = "0,3,6,9"
+	property string TierNeed = "0,1,2,3"
+	-- 단별 필요 계정 레벨 (1단부터). 다이아가 많아도 레벨이 모자라면 해금할 수 없다
+	property string TierLevel = "1,6,12,20"
+	-- 단별 칸 해금 다이아 (칸마다 처음 한 번)
+	property string TierDia = "50,150,300,700"
 	-- 길 보너스 3단계의 필요 길 점수 (표 열 Key5·Key10·Key15 순서와 짝, 3차 개편 4·7·10)
 	property string BonusNeed = "4,7,10"
 	-- 4단 핵심을 여는 데 필요한 같은 열(갈래) 1~3단 칸 수 (3이면 순수 빌드만 핵심)
@@ -34,7 +41,10 @@ script PlayerTalent extends Component
 	-- 칸 레벨 "Status_1_1:3,Status_4_1:1" (TalentTable 순서, 0레벨은 생략)
 	@Sync
 	property string TalentData = ""
-	-- 총 점수 (계정 레벨 ÷ LvPerPoint, TotalPoints)
+	-- 다이아로 연 칸 "Status_1_1,Status_1_2" (TalentTable 순서)
+	@Sync
+	property string UnlockData = ""
+	-- 총 점수 (TotalPoints)
 	@Sync
 	property integer TalentTotal = 0
 	@Sync
@@ -47,7 +57,7 @@ script PlayerTalent extends Component
 	-- 마지막 결과 코드 (ok / err_*), 한국어 변환은 UI에서 TalentMsgText로
 	@Sync
 	property string TalentMsg = ""
-	-- 마지막 결과 상세 ("up:Status_1_1:2", "reset:Atk:6" 등)
+	-- 마지막 결과 상세 ("up:Status_1_1:2", "open:Status_1_1:50", "reset:Atk:6" 등)
 	@Sync
 	property string TalentResult = ""
 
@@ -215,6 +225,26 @@ script PlayerTalent extends Component
 		return math.floor(self._T.need[tier] or 0)
 	end
 
+	method number TierValue(string list, integer tier)
+		-- 쉼표 목록 "1,6,12,20"에서 tier번째 값 (없으면 0).
+		local i = 0
+		for v in string.gmatch(list, "[^,]+") do
+			i = i + 1
+			if i == tier then return tonumber(v) or 0 end
+		end
+		return 0
+	end
+
+	method integer TierLevelOf(integer tier)
+		-- 그 단에 필요한 계정 레벨.
+		return math.floor(self:TierValue(self.TierLevel, tier))
+	end
+
+	method integer TierDiaOf(integer tier)
+		-- 그 단 칸 하나를 여는 다이아.
+		return math.floor(self:TierValue(self.TierDia, tier))
+	end
+
 	method table ParseLevels(string data)
 		-- "Id:레벨,..." → { [Id] = 레벨 } (표에 있는 칸만, 최대 레벨로 자름). 클라이언트는 TalentData를 넣어 쓴다.
 		self:EnsureTables()
@@ -352,13 +382,14 @@ script PlayerTalent extends Component
 			ok = "", err_locked = _UnlockRules:LockText("Engrave"), err_lobby = "로비에서만 바꿀 수 있습니다",
 			err_node = "없는 특성입니다", err_max = "이미 최대 레벨입니다", err_tier = "이 길의 아래 단에 점수가 더 필요합니다",
 			err_branch = "핵심은 같은 쪽 칸을 아래에 2개 이상 찍어야 열려요", err_points = "남은 특성 점수가 없습니다", err_empty = "돌려받을 점수가 없습니다",
+			err_level = "계정 레벨이 부족합니다", err_closed = "먼저 해금해야 합니다", err_opened = "이미 해금한 특성입니다", err_dia = "다이아가 부족합니다",
 			err_loading = "특성 정보를 불러오는 중입니다", err_pair = "짝 특성에 이미 점수가 있습니다",
 		}
 		return map[code] or ""
 	end
 
 	method integer TotalPoints()
-		-- 총 점수 = floor(계정 레벨 / LvPerPoint) (3차 개편, PlayerEngrave.AccountLevel 읽기만). 계정 정보를 불러오기 전이면 0. 점수 출처는 이 함수 한 곳에서만 정한다.
+		-- 총 점수 = PointsAt(계정 레벨) (PlayerEngrave.AccountLevel 읽기만). 계정 정보를 불러오기 전이면 0. 점수 출처는 이 함수 한 곳에서만 정한다.
 		---@type PlayerEngrave
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng == nil or not eng.AccountLoaded then return 0 end
@@ -366,9 +397,10 @@ script PlayerTalent extends Component
 	end
 
 	method integer PointsAt(integer accountLevel)
-		-- 계정 레벨 → 총 점수 (LvPerPoint 레벨마다 1점). 레벨업 창 "특성 +1" 판정에도 쓴다.
+		-- 계정 레벨 → 총 점수: PointEveryUntil 까지 레벨마다 1점, 그 뒤 LvPerPoint 레벨마다 1점 (Lv.100 = 60점). 레벨업 창 "특성 +1"·점수 툴팁도 이 함수를 쓴다.
 		local per = math.max(1, self.LvPerPoint)
-		return math.max(0, math.floor(accountLevel / per))
+		local lv = math.max(0, accountLevel)
+		return math.floor(math.min(lv, self.PointEveryUntil) + math.floor(math.max(0, lv - self.PointEveryUntil) / per))
 	end
 
 	-- ───────────────────────── 저장 (서버) ─────────────────────────
@@ -400,14 +432,17 @@ script PlayerTalent extends Component
 	method void ResetState()
 		-- 서버 상태를 빈 값으로.
 		self._T.lv = {}
+		self._T.open = {}
 		self._T.unknownNodes = {}
+		self._T.unknownOpen = {}
 		self._T.extra = {}
 		self._T.extraKeys = {}
 	end
 
 	@ExecSpace("ServerOnly")
 	method void Decode(string raw)
-		-- 저장 문자열 "v=3;n=Id:레벨,..." 을 읽는다. 모르는 키와 표에 없는 칸은 원문 그대로 보관한다.
+		-- 저장 문자열 "v=4;n=Id:레벨,...;u=Id,Id" 을 읽는다. 모르는 키와 표에 없는 칸은 원문 그대로 보관한다.
+		-- u = 다이아로 연 칸. 옛 저장(v=3, u 없음)은 점수가 있는 칸을 연 것으로 본다(점수 있는 칸은 항상 열린 칸에 포함).
 		self:ResetState()
 		for part in string.gmatch(raw, "[^;]+") do
 			local eq, _ = string.find(part, "=", 1, true)
@@ -421,10 +456,17 @@ script PlayerTalent extends Component
 						local n = self._T.nodeById[id]
 						if n ~= nil and c ~= nil then
 							local lvl = math.floor(tonumber(string.sub(entry, c + 1)) or 0)
-							if lvl > 0 then self._T.lv[id] = math.min(n.max, lvl) end
+							if lvl > 0 then
+								self._T.lv[id] = math.min(n.max, lvl)
+								self._T.open[id] = true
+							end
 						elseif entry ~= "" then
 							table.insert(self._T.unknownNodes, entry)
 						end
+					end
+				elseif k == "u" then
+					for id in string.gmatch(v, "[^,]+") do
+						if self._T.nodeById[id] ~= nil then self._T.open[id] = true else table.insert(self._T.unknownOpen, id) end
 					end
 				elseif k ~= "v" and k ~= "" then
 					if self._T.extra[k] == nil then table.insert(self._T.extraKeys, k) end
@@ -438,14 +480,36 @@ script PlayerTalent extends Component
 	method boolean FixLocked()
 		-- 표가 바뀌어 해금 조건이 안 맞는 칸은 0레벨로 돌린다 (단 순서대로 반복). 돌려준 것이 있으면 true.
 		-- 4단 핵심의 갈래 규칙(err_branch) 위반도 잠김 반복 루프에서 함께 돌린다.
-		return self:PruneLevels(self._T.lv, "talent refund")
+		-- 계정 레벨·칸 해금은 여기서 보지 않는다(계정 정보가 아직 안 왔을 수 있고, 레벨은 내려가지 않는다).
+		return self:PruneLevels(self._T.lv, "talent refund", false)
 	end
 
 	@ExecSpace("ServerOnly")
-	method boolean PruneLevels(table lv, string tag)
+	method boolean LevelOpen(integer tier)
+		-- 계정 레벨이 그 단에 닿았는지. 계정 정보를 불러오기 전이거나 테스트(DebugTalentSet)면 막지 않는다.
+		if self._T.debugLevel == true then return true end
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		if eng == nil or not eng.AccountLoaded then return true end
+		return eng.AccountLevel >= self:TierLevelOf(tier)
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean PruneLevels(table lv, string tag, boolean run)
 		-- 짝·해금(단 점수·갈래 핵심) 규칙에 어긋나는 칸을 lv 에서 지운다(FixLocked·TalentRunData 공용). 지운 것이 있으면 true.
 		-- 판 시작(TalentRunData)도 같은 규칙으로 걸러, 잠긴 칸 효과는 판에 들어가지 않는다.
+		-- run = 판 반영용: 계정 레벨이 모자라거나 해금하지 않은 칸도 뺀다.
 		local changed = false
+		local quiet = _PowerCalc._T.quiet == true
+		if run then
+			for _, n in ipairs(self._T.nodes) do
+				if (lv[n.id] or 0) > 0 and ((self._T.open or {})[n.id] ~= true or not self:LevelOpen(n.tier)) then
+					lv[n.id] = nil
+					changed = true
+					if not quiet then log("[VRF] " .. tag .. " closed node " .. n.id) end
+				end
+			end
+		end
 		-- 짝 규칙 위반(같은 길·같은 단 두 칸 모두 점수)은 2번 칸을 돌린다.
 		for _, n in ipairs(self._T.nodes) do
 			if n.col >= 2 and (lv[n.id] or 0) > 0 then
@@ -453,7 +517,7 @@ script PlayerTalent extends Component
 					if p.route == n.route and p.tier == n.tier and p.id ~= n.id and p.col < n.col and (lv[p.id] or 0) > 0 then
 						lv[n.id] = nil
 						changed = true
-						log("[VRF] " .. tag .. " pair " .. n.id)
+						if not quiet then log("[VRF] " .. tag .. " pair " .. n.id) end
 						break
 					end
 				end
@@ -468,7 +532,7 @@ script PlayerTalent extends Component
 						lv[n.id] = nil
 						changed = true
 						again = true
-						log("[VRF] " .. tag .. " locked node " .. n.id)
+						if not quiet then log("[VRF] " .. tag .. " locked node " .. n.id) end
 					end
 				end
 			end
@@ -491,9 +555,22 @@ script PlayerTalent extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method string EncodeOpen(boolean withUnknown)
+		-- 연 칸 "Id,Id" (표 순서, 저장용이면 모르는 칸 원문도).
+		local parts = {}
+		for _, n in ipairs(self._T.nodes or {}) do
+			if (self._T.open or {})[n.id] == true then table.insert(parts, n.id) end
+		end
+		if withUnknown then
+			for _, e in ipairs(self._T.unknownOpen or {}) do table.insert(parts, e) end
+		end
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
 	method string Encode()
-		-- 저장 문자열 "v=3;n=칸레벨" + 모르는 키.
-		local parts = { "v=3", "n=" .. self:EncodeLevels(true) }
+		-- 저장 문자열 "v=4;n=칸레벨;u=연 칸" + 모르는 키.
+		local parts = { "v=4", "n=" .. self:EncodeLevels(true), "u=" .. self:EncodeOpen(true) }
 		for _, k in ipairs(self._T.extraKeys or {}) do table.insert(parts, k .. "=" .. tostring(self._T.extra[k])) end
 		return table.concat(parts, ";")
 	end
@@ -513,6 +590,7 @@ script PlayerTalent extends Component
 	method void SyncTalent()
 		-- 서버 상태를 Sync 값으로 다시 쓴다.
 		self.TalentData = self:EncodeLevels(false)
+		self.UnlockData = self:EncodeOpen(false)
 		self:SyncPoints()
 	end
 
@@ -585,6 +663,13 @@ script PlayerTalent extends Component
 	end
 
 	@ExecSpace("Server")
+	method void RequestTalentUnlock(string nodeId)
+		-- 클라이언트 요청: 다이아로 칸 해금 (본인·로비 전용, 계정 레벨·다이아 서버 검증).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		self:DoTalentUnlock(nodeId)
+	end
+
+	@ExecSpace("Server")
 	method void RequestTalentReset(string tab)
 		-- 클라이언트 요청: 무료 초기화. tab = Atk/Def/Util, "" = 전체 (본인·로비 전용).
 		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
@@ -600,6 +685,30 @@ script PlayerTalent extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method string DoTalentUnlock(string nodeId)
+		-- 칸 해금 본체. 모든 검사를 마친 뒤 PlayerRoster:SpendDiamonds가 성공할 때만 열고 바로 저장한다(실패하면 OnUpdate가 다시 저장, 펫 뽑기권 구매와 같은 방식).
+		local res = "open:" .. nodeId
+		local err = self:CheckEdit()
+		if err ~= "" then return self:Reply(err, res) end
+		local n = self._T.nodeById[nodeId]
+		if n == nil then return self:Reply("err_node", res) end
+		if self._T.open[nodeId] == true then return self:Reply("err_opened", res) end
+		---@type PlayerEngrave
+		local eng = self.Entity:GetComponent("script.PlayerEngrave")
+		---@type PlayerRoster
+		local roster = self.Entity:GetComponent("script.PlayerRoster")
+		if eng == nil or not eng.AccountLoaded or roster == nil or not roster.RosterLoaded then return self:Reply("err_loading", res) end
+		if eng.AccountLevel < self:TierLevelOf(n.tier) then return self:Reply("err_level", res) end
+		local cost = self:TierDiaOf(n.tier)
+		if not roster:SpendDiamonds(cost) then return self:Reply("err_dia", res) end
+		self._T.open[nodeId] = true
+		self:SyncTalent()
+		self:MarkDirty(0)
+		log("[VRF] talent unlock " .. nodeId .. " cost=" .. tostring(cost) .. " dia=" .. tostring(roster.Diamonds))
+		return self:Reply("ok", res .. ":" .. tostring(cost))
+	end
+
+	@ExecSpace("ServerOnly")
 	method string DoTalentUp(string nodeId)
 		-- 칸 레벨 +1. 결과 코드를 돌려준다.
 		local err = self:CheckEdit()
@@ -608,6 +717,8 @@ script PlayerTalent extends Component
 		if n == nil then return self:Reply("err_node", "up:" .. nodeId) end
 		local lv = self._T.lv[nodeId] or 0
 		if lv >= n.max then return self:Reply("err_max", "up:" .. nodeId) end
+		if not self:LevelOpen(n.tier) then return self:Reply("err_level", "up:" .. nodeId) end
+		if self._T.open[nodeId] ~= true then return self:Reply("err_closed", "up:" .. nodeId) end
 		local lock = self:LockReason(self._T.lv, nodeId)
 		if lock ~= "" then return self:Reply(lock, "up:" .. nodeId) end
 		-- 짝 칸(같은 길·같은 단의 다른 칸, 4단 포함)에 점수가 있으면 찍을 수 없다. 저장된 레벨은 건드리지 않는다.
@@ -627,7 +738,7 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method string DoTalentReset(string tab)
-		-- 탭(또는 전체) 칸을 모두 0레벨로 (무료). 결과 코드를 돌려준다.
+		-- 탭(또는 전체) 칸을 모두 0레벨로 (무료, 다이아로 연 칸은 그대로 열려 있다). 결과 코드를 돌려준다.
 		local err = self:CheckEdit()
 		if err ~= "" then return self:Reply(err, "reset:" .. tab) end
 		local back = 0
@@ -654,8 +765,8 @@ script PlayerTalent extends Component
 		self:EnsureTables()
 		local lv = {}
 		for k, v in pairs(self._T.lv or {}) do lv[k] = v end
-		local pruned = self:PruneLevels(lv, "talent run skip")
-		if pruned then log("[VRF] talent run data pruned (locked nodes excluded)") end
+		local pruned = self:PruneLevels(lv, "talent run skip", true)
+		if pruned and _PowerCalc._T.quiet ~= true then log("[VRF] talent run data pruned (locked nodes excluded)") end
 		local data = self:ComputeValues(lv)
 		data.status = {}
 		local sparts = {}
@@ -690,23 +801,27 @@ script PlayerTalent extends Component
 
 	@ExecSpace("ServerOnly")
 	method string DebugPoints()
-		-- 테스트: 계정 레벨 10·11·12·지금의 총 점수 (완료 조건 12: 5·5·6).
+		-- 테스트: 계정 레벨 1·19·20·21·22·100·지금의 총 점수 (기대 1·19·20·20·21·60).
 		---@type PlayerEngrave
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		local now = 0
 		if eng ~= nil then now = eng.AccountLevel end
-		local s = "lv10=" .. tostring(self:PointsAt(10)) .. " lv11=" .. tostring(self:PointsAt(11)) .. " lv12=" .. tostring(self:PointsAt(12)) .. " now=" .. tostring(now) .. ":" .. tostring(self:TotalPoints())
+		local s = ""
+		for _, l in ipairs({ 1, 19, 20, 21, 22, 100 }) do s = s .. "lv" .. tostring(l) .. "=" .. tostring(self:PointsAt(l)) .. " " end
+		s = s .. "now=" .. tostring(now) .. ":" .. tostring(self:TotalPoints())
 		log("[VRF] talent points " .. s)
 		return s
 	end
 
 	@ExecSpace("ServerOnly")
 	method void DebugTalentSet(string data)
-		-- 테스트: 칸 레벨을 "Id:레벨,..."로 통째로 바꾼다 (해금 검사 없음) 후 저장.
+		-- 테스트: 칸 레벨을 "Id:레벨,..."로 통째로 바꾼다 (해금 검사 없음) 후 저장. 넣은 칸은 해금한 것으로 하고, 이번 접속 동안 서버의 계정 레벨 조건은 무시한다(판 반영까지 되게).
 		if not self.TalentLoaded then return end
 		local unknown = self._T.unknownNodes
 		local extra, extraKeys = self._T.extra, self._T.extraKeys
 		self._T.lv = self:ParseLevels(data)
+		for id, _ in pairs(self._T.lv) do self._T.open[id] = true end
+		self._T.debugLevel = true
 		self._T.unknownNodes = unknown
 		self._T.extra, self._T.extraKeys = extra, extraKeys
 		self:SyncTalent()
@@ -715,9 +830,20 @@ script PlayerTalent extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void DebugTalentUnlockAll()
+		-- 테스트: 모든 칸을 다이아 없이 해금하고 저장한다(계정 레벨 조건은 그대로). 되돌리기는 DebugTalentRestore.
+		if not self.TalentLoaded then return end
+		for _, n in ipairs(self._T.nodes) do self._T.open[n.id] = true end
+		self:SyncTalent()
+		self:MarkDirty(0)
+		log("[VRF] talent debug unlock all n=" .. tostring(#self._T.nodes))
+	end
+
+	@ExecSpace("ServerOnly")
 	method void DebugTalentRestore(string raw)
 		-- 테스트: DebugTalentRaw로 받아 둔 원문으로 되돌린다. "<none>"이면 저장 키를 지워 원래 없던 상태로 (메모리는 빈 상태).
 		if raw == nil or raw == "" then return end
+		self._T.debugLevel = nil
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
 		self._T.saveGen = (self._T.saveGen or 0) + 1
 		self.SaveTimer = 0

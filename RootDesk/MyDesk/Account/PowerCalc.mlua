@@ -17,6 +17,8 @@ script PowerCalc extends Logic
 	property number PowerAtkW = 1
 	property number PowerHpW = 0.1
 	property number PowerDefW = 0.5
+	-- 조건부 효과 하나(값 1)가 전투력을 몇 % 올리는지 (2027-01-01: 특성·유물·펫을 얻으면 전투력이 바로 오르게)
+	property string PowerFxList = "NormalDmg=0.6|EliteDmg=0.4|BasicDmg=0.4|SkillDmg=0.6|Speed=0.5|Crit=1|CritDmg=0.3|CdReduce=0.5|DotDmg=0.3|HexDmg=0.5|StatusDmg=0.5|ElemDmg=0.5|SingleDmg=0.4|AoeDmg=0.5|FarDmg=0.5|NearDmg=0.5|DotLv=4|HexLv=4|StatusLv=5|DotTimePct=0.15|HexTimePct=0.15|DotSpread=12|HexBurst=0.5|ExtraTargets=3|FewTargetDmg=0.3|BasicAoe=4|HalfTargets=0.3|CastRefund=0.35|CritOverflow=6|DmgReduce=1|Evade=1|MonSlow=0.5|EvadeHeal=1.5|Thorns=0.12|EvadeCounter=0.05|LifestealPct=2|ClearHeal=0.4|KillHeal=2|HitHeal=0.5|BossHeal=0.4|Bulwark=0.2|CritHeal=5|HitShield=0.7|EliteReduce=0.5|HighHpReduce=0.5|HitNullify=0.8|HealRecv=0.15|InterestMax=3|BloodPrice=3|OpenSale=1.5|SpecialSooner=3|TreasureExtra=0.1|TwinSkill=0.7|Compound=12|EdgeMeso=1.5|BlessPower=0.12|FreeReroll=1|BreakBoth=0.35|RerollOne=3|BlessExtraStage=0.1|ExtraPick=0.4|BlessDouble=12|BlessFour=0.12|StartMeso=1|StageMeso=3|GoldMesoPct=0.1|Reroll=3|BlessMeso=0.1|BreakMeso=3|RelicMana=0.3|ShopDiscount=0.8|MesoPct=0.6|ShopEpic=1.5|HealthyDmg=0.4|FirstGuard=0.5|UltDmg=0.15|MainDmg=0.3|EliteMeso=1|StageSpeed=0.15|UltGainPct=0.1"
 	property number PowerRecalcSec = 0.5
 	-- 판 시작 장비 1단계 기본값 계산용 (TowerRunManager 와 같은 키)
 	property number SlotStatStep = 0.1
@@ -143,6 +145,22 @@ script PowerCalc extends Logic
 		end
 	end
 
+	method number FxMul(table src)
+		-- 공격력·체력·방어력 말고 조건이 붙은 효과(특성·유물·은총·펫)를 전투력에 넣는 배수. 값 × 가중치(%) 를 더한다. 표시용이고 실제 피해 계산에는 쓰지 않는다.
+		if self._T.fxW == nil then
+			self._T.fxW = {}
+			for k, w in string.gmatch(self.PowerFxList, "([%w]+)=([%d%.]+)") do self._T.fxW[k] = tonumber(w) end
+		end
+		local sum = 0
+		for _, t in ipairs(src) do
+			for k, v in pairs(t) do
+				local w = self._T.fxW[k]
+				if w ~= nil then sum = sum + (tonumber(v) or 0) * w end
+			end
+		end
+		return 1 + math.max(0, sum) / 100
+	end
+
 	method any Calc(Entity player)
 		-- 파티 전투력 = 반올림(Σ 구성원 (공격 점수 × PowerAtkW + 체력 점수 × PowerHpW + 방어 점수 × PowerDefW)).
 		-- 공격 점수 = A0 × OutMul × SkMul × JobMul. 판 안 상점·돌파·버프는 넣지 않는다. 불러오기 전이면 nil.
@@ -225,8 +243,9 @@ script PowerCalc extends Logic
 			for _, r in ipairs(self._T.lvRows) do
 				if r.job == job and r.lv <= (d.level or 0) and r.eff ~= "" and r.eff ~= "PassiveUp" and r.eff ~= "SkillPct" then lvFx[r.eff] = (lvFx[r.eff] or 0) + r.v end
 			end
-			local petAtk = tonumber(pr.atkPct) or 0
 			local petEff = pr.eff or {}
+			-- 펫 개편(2026-12-31): 보유 펫 공격력 합 + 장착 펫의 공격력 효과
+			local petAtk = (tonumber(pr.atkPct) or 0) + (tonumber(petEff.AtkPct) or 0)
 			local axes = {
 				Gear = (slotBonus.AtkPct or 0) + (tonumber(pot.AtkPct) or 0),
 				Acc = accFx.AtkPct or 0,
@@ -269,6 +288,9 @@ script PowerCalc extends Logic
 			table.insert(dataParts, job .. ":" .. tostring(math.floor(atkOut + 0.5)))
 			table.insert(logParts, "m" .. tostring(no) .. "=" .. job .. ":a0=" .. string.format("%.1f", a0) .. ",mul=" .. string.format("%.4f", outMul) .. ",sk=" .. string.format("%.3f", skMul) .. ",job=" .. tostring(jobMul) .. ",hp=" .. string.format("%.0f", hp) .. ",def=" .. string.format("%.1f", def) .. ",axes=" .. self:AxisText(axes))
 		end
+		local fxMul = self:FxMul({ talent, relic, grace, pr.eff or {} })
+		power = power * fxMul
+		table.insert(logParts, "fx=" .. string.format("%.3f", fxMul))
 		return { power = math.floor(power + 0.5), data = table.concat(dataParts, "|"), members = members, logText = table.concat(logParts, " ") }
 	end
 end

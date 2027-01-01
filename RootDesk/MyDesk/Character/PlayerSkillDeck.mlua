@@ -10,7 +10,7 @@ script PlayerSkillDeck extends Component
 	property string DeckKey = "OrbisSkillDeck"
 	property string PoolTableName = "CharSkillPoolTable"
 	property string LobbyMapName = "Lobby"
-	property string SlotLevels = "Main=1,P2=1,Sub=6,P3=12,Tech=18,P4=24,Ult=30"
+	property string SlotLevels = "Main=1,P2=1,Sub=5,P3=10,Tech=10,Ult=16,P4=24"
 	property integer BreakCap = 8
 	property integer RefundBooks = 2
 	property number LoadRetryDelay = 5
@@ -163,6 +163,46 @@ script PlayerSkillDeck extends Component
 	method any SkillInfo(string id)
 		-- 풀 행 (없으면 nil).
 		return (self._T.byId or {})[id]
+	end
+
+	method table TierUnlocks(string job, integer oldTier, integer newTier)
+		-- 전직(oldTier → newTier)으로 새로 열리는 것 목록 { {icon, name} }: 그 레벨 구간에 열리는 스킬 칸 + 고유 패시브 레벨 상승.
+		local out = {}
+		local lo, hi = 1, 1
+		local tt = _DataService:GetTable("CharTierTable")
+		if tt == nil then return out end
+		for r = 1, tt:GetRowCount() do
+			local n = math.floor(tonumber(tt:GetCell(r, "Tier")) or 0)
+			local lv = math.floor(tonumber(tt:GetCell(r, "StartLevel")) or 1)
+			if n == oldTier then lo = lv end
+			if n == newTier then hi = lv end
+		end
+		local js = _DataService:GetTable("JobSkillTable")
+		for _, key in ipairs(self:SlotKeys()) do
+			local need = self:SlotLevel(key)
+			if need > lo and need <= hi then
+				for _, sk in ipairs(self:PoolOf(job)) do
+					if sk.slot == key and js ~= nil then
+						for r = 1, js:GetRowCount() do
+							if js:GetCell(r, "SkillId") == sk.id then
+								table.insert(out, { icon = js:GetCell(r, "IconRUID") or "", name = js:GetCell(r, "Name") or "" })
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+		local le = _DataService:GetTable("CharLevelEffectTable")
+		if le ~= nil then
+			for r = 1, le:GetRowCount() do
+				local lv = math.floor(tonumber(le:GetCell(r, "Level")) or 0)
+				if le:GetCell(r, "JobId") == job and le:GetCell(r, "Effect") == "PassiveUp" and lv > lo and lv <= hi then
+					table.insert(out, { icon = "", name = le:GetCell(r, "Label") or "" })
+				end
+			end
+		end
+		return out
 	end
 
 	method integer BreakMax(string id)

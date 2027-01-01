@@ -28,6 +28,17 @@ script ShopUILogic extends Logic
 	-- 패키지 패널 누리 대사 (말풍선을 누르면 다음)
 	property string PkgLines = "여기는 <color=#2F7FE0>패키지</color> 코너예요. 한 번 사면 계속 효과가 남아요!|<color=#2F7FE0>3배·5배 입장</color>은 보상도 에너지도 그만큼 많이 써요. 에너지 통도 같이 커지니까 걱정 마요.|5배 패키지에는 3배도 들어 있어요. 고민되면 5배로 한 번에, 헤헤."
 
+	-- 2027-01-01: 패키지 하위 분류 알약 버튼 [주간][월간][영구] (List/PSeg/P1~P3) = 표 Group. 주간·월간은 해금된 것만 보이고, 남은 횟수는 빨간 이름표에 n/n, 초기화까지 남은 시간은 List/PTime.
+	property string PkgPageKeys = "pkgw|pkgm|pkg"
+	property string PkgLineW = "<color=#2F7FE0>주간 패키지</color>예요. 월요일 0시마다 다시 살 수 있어요!"
+	property string PkgLineM = "<color=#2F7FE0>월간 패키지</color>예요. 매달 1일 0시에 다시 들어와요. 양이 훨씬 넉넉해요!"
+	-- 주간·월간 이름 띠 색 (첫 내용물 기준. 해금 전 칸이 빠져도 색이 바뀌지 않게)
+	property string PkgKindColors = "key=#8A5AD2|petticket=#D6961E|elixir=#3CA078"
+	-- 아이콘 그림의 가로÷세로 (output/ui/currency_clean/manifest.json 캔버스 기준, 없으면 1)
+	property string PkgIconRatios = "key=0.8889|meso=1.1667"
+	-- 영구 패키지 구성품 칸 그림 (보상 상자 · 에너지)
+	property string PkgRewardRUID = "1627474ee0ba4d5781c1ff4075826ded"
+	property string PkgEnergyRUID = "3d5c35546d4944598ed6e1be129ff12b"
 	property integer PkgCells = 3
 	property number PkgDragStep = 120
 	property string PkgBandColors = "#548CD2|#D6961E|#8A5AD2|#3CA078"
@@ -51,6 +62,7 @@ script ShopUILogic extends Logic
 		self._T.pkgTop = 0
 		self._T.pkgHover = 0
 		self._T.pkgCellId = {}
+		self._T.pkgPage = "pkgw"
 		self._T.scrollFix = 0
 		self:Setup()
 		log("[VRF] ShopUILogic begin ready=" .. tostring(self._T.ready))
@@ -101,6 +113,16 @@ script ShopUILogic extends Logic
 		if isvalid(toast) then toast:SetEnable(false) end
 		-- 패키지 패널
 		self:Bind(self:PE("Npc/Talk"), function() self:NextPkgLine() end)
+		local pkeys = self:PkgKeys()
+		for i = 1, #pkeys do
+			local pk = pkeys[i]
+			self:Bind(self:PE("List/PSeg/P" .. tostring(i)), function() _UISoundLogic:PlayClick() self:SetPkgPage(pk) end)
+		end
+		local ptime = self:PE("List/PTime")
+		if isvalid(ptime) then
+			local h = ptime:ConnectEvent(UITouchDownEvent, function() _UISoundLogic:PlayClick() self:ShowPkgTimeTip() end)
+			table.insert(self.clickHandlers, { e = ptime, h = h, evt = UITouchDownEvent })
+		end
 		local function hoverOn() self._T.pkgHover = (self._T.pkgHover or 0) + 1 end
 		local function hoverOff() self._T.pkgHover = math.max(0, (self._T.pkgHover or 0) - 1) end
 		local function down() self._T.pkgDragAcc = 0 end
@@ -405,15 +427,115 @@ script ShopUILogic extends Logic
 					if isvalid(c) and _UILogic:GetSiblingIndex(c.UITransformComponent) ~= i then _UILogic:SetSiblingIndex(c.UITransformComponent, i) end
 				end
 			end
-			self._T.pkgLine = 1
-			self:SayPkg()
 			self._T.pkgSig = ""
 			local roster = self:Roster()
 			if roster ~= nil then self._T.lastSeq = roster.ShopSeq end
-			self:RefreshPkg()
+			self:SetPkgPage("pkgw")
 			log("[VRF] pkg open")
 		end
 		if not on and not self._T.show then _TooltipLogic:Hide() end
+	end
+
+	@ExecSpace("ClientOnly")
+	method table PkgKeys()
+		-- 패키지 알약 버튼 순서의 분류(표 Group).
+		local out = {}
+		for k in string.gmatch(self.PkgPageKeys, "[^|]+") do table.insert(out, k) end
+		return out
+	end
+
+	@ExecSpace("ClientOnly")
+	method void SetPkgPage(string key)
+		-- 패키지 분류 선택: 버튼 선택 표시 → 맨 앞부터 다시 채움 → 누리 한마디.
+		self._T.pkgPage = key
+		self._T.pkgTop = 0
+		self._T.pkgLine = 1
+		_TooltipLogic:Hide()
+		local keys = self:PkgKeys()
+		for i = 1, #keys do _UIButtonLogic:SetSelected(self:PE("List/PSeg/P" .. tostring(i)), keys[i] == key) end
+		self:RefreshPkg()
+		self:SayPkg()
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PkgMapVal(string data, string key)
+		-- "키=값|키=값" 글에서 값 찾기 (없으면 "").
+		for k, v in string.gmatch(data, "([^|=]+)=([^|]+)") do
+			if k == key then return v end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method string KindRUID(any roster, string kind)
+		-- 내용물 아이콘: 상점 표에서 같은 종류를 파는 줄의 그림.
+		for _, g in ipairs({ "daily", "meso", "dia", "pay" }) do
+			for _, r in ipairs(roster:ShopRowsOf(g)) do
+				if r.kind == kind and r.icon ~= "" then return r.icon end
+			end
+		end
+		return ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void FitIcon(Entity icon, string ruid, string kind, number size)
+		-- 아이콘을 넣고 그림 비율에 맞춰 size 정사각 안에 채운다.
+		if not isvalid(icon) then return end
+		_IconLogic:Set(icon, ruid)
+		local ratio = tonumber(self:PkgMapVal(self.PkgIconRatios, kind)) or 1
+		local w = size
+		local h = size
+		if ratio < 1 then w = size * ratio else h = size / ratio end
+		icon.UITransformComponent.RectSize = Vector2(w, h)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string ShortNum(integer n)
+		-- 내용물 수량: 만 단위로 떨어지면 "20만", 아니면 쉼표 숫자 (임무 창과 같은 표기).
+		if n >= 10000 and n % 10000 == 0 then return tostring(math.floor(n / 10000)) .. "만" end
+		return self:Comma(n)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PkgLeftText(integer sec)
+		-- 남은 시간 짧게: "3일 4시간" / "4시간 12분" / "12분".
+		local d = sec // 86400
+		local h = sec % 86400 // 3600
+		local m = sec % 3600 // 60
+		if d > 0 then return tostring(d) .. "일 " .. tostring(h) .. "시간" end
+		if h > 0 then return tostring(h) .. "시간 " .. tostring(m) .. "분" end
+		return tostring(math.max(1, m)) .. "분"
+	end
+
+	@ExecSpace("ClientOnly")
+	method void UpdatePkgTimer(any roster)
+		-- 알약 버튼 줄 오른쪽 남은 시간 (영구 분류에서는 숨김).
+		local e = self:PE("List/PTime")
+		if not isvalid(e) then return end
+		local on = self._T.pkgPage ~= "pkg"
+		if e.Enable ~= on then e:SetEnable(on) end
+		if on then self:SetText(self:Child(e, "Text"), self:PkgLeftText(roster:PkgPeriodLeft(self._T.pkgPage)), nil) end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowPkgTimeTip()
+		-- 남은 시간 툴팁: 언제 다시 살 수 있는지.
+		local e = self:PE("List/PTime")
+		if not isvalid(e) or self._T.pkgPage == "pkg" then return end
+		local title, body = "주간 패키지", "월요일 0시에 다시 살 수 있어요."
+		if self._T.pkgPage == "pkgm" then title, body = "월간 패키지", "매달 1일 0시에 다시 살 수 있어요." end
+		_TooltipLogic:ShowText(e, title, body)
+		_TooltipLogic:Register(e, function() self:ShowPkgTimeTip() end)
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PkgSignature(any roster)
+		-- 패키지 화면을 다시 그려야 하는지 판단하는 값: 분류·단계·재화·산 횟수·기간 번호·보이는 패키지(해금).
+		local page = self._T.pkgPage
+		local parts = { page, tostring(roster.RosterLoaded), tostring(roster.PkgLevel), tostring(roster.RedDiamonds), tostring(roster.Diamonds), tostring(self:Have("meso")), roster.PkgBuysW, roster.PkgBuysM }
+		if page ~= "pkg" then table.insert(parts, tostring(roster:PkgPeriodNo(page))) end
+		for _, r in ipairs(roster:PkgRows(page)) do table.insert(parts, r.id) end
+		return table.concat(parts, "|")
 	end
 
 	@ExecSpace("ClientOnly")
@@ -442,11 +564,12 @@ script ShopUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void RefreshPkg()
-		-- 패키지 카드: 표 pkg 행을 (시작 번호 + 칸 번호) 순서로 고정 3칸에 채운다. 산 것은 흐림막 + [구매 완료] 비활성. 5배를 사면 3배도 보유로 본다.
+		-- 패키지 카드: 지금 분류(주간·월간·영구)의 표 행을 (시작 번호 + 칸 번호) 순서로 고정 3칸에 채운다. 산 것은 흐림막 + [구매 완료] 비활성. 5배를 사면 3배도 보유로 본다.
 		local roster = self:Roster()
 		if roster == nil or not roster.RosterLoaded then return end
 		self:RefreshWallet(roster)
-		local list = roster:ShopRowsOf("pkg")
+		self:UpdatePkgTimer(roster)
+		local list = roster:PkgRows(self._T.pkgPage)
 		local maxTop = math.max(0, #list - self.PkgCells)
 		local top = math.max(0, math.min(maxTop, self._T.pkgTop or 0))
 		self._T.pkgTop = top
@@ -461,18 +584,58 @@ script ShopUILogic extends Logic
 				if card.Enable ~= (row ~= nil) then card:SetEnable(row ~= nil) end
 				if row ~= nil then
 					self._T.pkgCellId[k] = row.id
+					local period = roster:IsPeriodPkg(row)
 					local hex = colors[(idx - 1) % math.max(1, #colors) + 1] or "#548CD2"
+					if period then
+						local kc = self:PkgMapVal(self.PkgKindColors, row.kind)
+						if kc ~= "" then hex = kc end
+					end
 					local band = self:Child(card, "Band")
 					if isvalid(band) then band.SpriteGUIRendererComponent.Color = self:HexColor(hex, 1) end
 					self:SetText(self:Child(card, "Band/Title"), row.name, nil)
 					local box = self:Child(card, "Box")
 					if isvalid(box) then box.SpriteGUIRendererComponent.Color = self:HexColor(hex, 0.45) end
 					local icon = self:Child(card, "Box/Icon")
-					if isvalid(icon) and row.icon ~= "" then _IconLogic:Set(icon, row.icon) end
-					local mul = roster:PkgLevelOf(row.kind)
-					self:SetText(self:Child(card, "Reward/Val"), "×" .. tostring(mul), nil)
-					self:SetText(self:Child(card, "Energy/Val"), "최대 " .. tostring(row.amount), nil)
-					local owned = roster.PkgLevel >= mul
+					local rewardE = self:Child(card, "Reward")
+					local energyE = self:Child(card, "Energy")
+					local tag = "1회 한정"
+					local owned = false
+					local two = true
+					if period then
+						-- 큰 그림 = 첫 내용물, 아래 칸 = 내용물 아이콘 + 수량, 이름표 = 남은 횟수
+						self:FitIcon(icon, row.icon, row.kind, 160)
+						local items = roster:PkgItems(row)
+						local cells = { rewardE, energyE }
+						for i = 1, 2 do
+							local it = items[i]
+							if it ~= nil then
+								self:FitIcon(self:Child(cells[i], "Icon"), self:KindRUID(roster, it.kind), it.kind, 64)
+								self:SetText(self:Child(cells[i], "Val"), self:ShortNum(it.amount), nil)
+							end
+						end
+						two = #items >= 2
+						local left = roster:PkgLeft(row)
+						tag = tostring(left) .. "/" .. tostring(row.limit)
+						owned = left <= 0
+					else
+						if isvalid(icon) and row.icon ~= "" then
+							_IconLogic:Set(icon, row.icon)
+							icon.UITransformComponent.RectSize = Vector2(168, 180)
+						end
+						local mul = roster:PkgLevelOf(row.kind)
+						self:FitIcon(self:Child(rewardE, "Icon"), self.PkgRewardRUID, "", 52)
+						self:FitIcon(self:Child(energyE, "Icon"), self.PkgEnergyRUID, "", 52)
+						self:SetText(self:Child(rewardE, "Val"), "×" .. tostring(mul), nil)
+						self:SetText(self:Child(energyE, "Val"), "최대 " .. tostring(row.amount), nil)
+						owned = roster.PkgLevel >= mul
+					end
+					-- 내용물이 한 가지면 칸 하나를 가운데로
+					if isvalid(rewardE) then
+						local rp = rewardE.UITransformComponent.anchoredPosition
+						rewardE.UITransformComponent.anchoredPosition = Vector2(two and -92 or 0, rp.y)
+					end
+					if isvalid(energyE) and energyE.Enable ~= two then energyE:SetEnable(two) end
+					self:SetText(self:Child(card, "Tag/Text"), tag, nil)
 					local btn = self:Child(card, "BuyAt/Buy")
 					self:SetCost(btn, row.cur, row.price, owned)
 					local cost = self:Child(btn, "Labels/Cost")
@@ -501,7 +664,7 @@ script ShopUILogic extends Logic
 				thumb.UITransformComponent.anchoredPosition = Vector2(-(Wd - w) / 2 + frac * (Wd - w), 0)
 			end
 		end
-		log("[VRF] pkg refresh n=" .. tostring(#list) .. " top=" .. tostring(top) .. " pk=" .. tostring(roster.PkgLevel))
+		log("[VRF] pkg refresh page=" .. self._T.pkgPage .. " n=" .. tostring(#list) .. " top=" .. tostring(top) .. " pk=" .. tostring(roster.PkgLevel))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -509,7 +672,7 @@ script ShopUILogic extends Logic
 		-- 한 칸 넘김 (+1 = 오른쪽 패키지가 들어온다). 칸은 그대로, 칸 안 내용만 바뀐다.
 		local roster = self:Roster()
 		if roster == nil then return end
-		local maxTop = math.max(0, #roster:ShopRowsOf("pkg") - self.PkgCells)
+		local maxTop = math.max(0, #roster:PkgRows(self._T.pkgPage) - self.PkgCells)
 		local top = math.max(0, math.min(maxTop, (self._T.pkgTop or 0) + dir))
 		if top == self._T.pkgTop then return end
 		self._T.pkgTop = top
@@ -688,7 +851,8 @@ script ShopUILogic extends Logic
 			self:UpdateTimer()
 		end
 		if self._T.pkgShow then
-			local psig = tostring(roster.PkgLevel) .. "|" .. tostring(roster.RedDiamonds) .. "|" .. tostring(roster.Diamonds) .. "|" .. tostring(roster.RosterLoaded)
+			self:UpdatePkgTimer(roster)
+			local psig = self:PkgSignature(roster)
 			if psig ~= self._T.pkgSig then
 				self._T.pkgSig = psig
 				self:RefreshPkg()
@@ -799,10 +963,18 @@ script ShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string PkgLinesNow()
+		-- 지금 분류의 누리 대사 묶음.
+		if self._T.pkgPage == "pkgw" then return self.PkgLineW end
+		if self._T.pkgPage == "pkgm" then return self.PkgLineM end
+		return self.PkgLines
+	end
+
+	@ExecSpace("ClientOnly")
 	method void SayPkg()
-		-- 패키지 패널 소개 대사.
+		-- 패키지 패널 소개 대사 (분류별).
 		local lines = {}
-		for part in string.gmatch(self.PkgLines, "[^|]+") do table.insert(lines, part) end
+		for part in string.gmatch(self:PkgLinesNow(), "[^|]+") do table.insert(lines, part) end
 		local i = self._T.pkgLine
 		if i < 1 or i > #lines then i = 1 end
 		self._T.pkgLine = i
@@ -813,10 +985,17 @@ script ShopUILogic extends Logic
 	method void NextPkgLine()
 		-- 패키지 말풍선 누르기 = 다음 대사.
 		local n = 0
-		for _ in string.gmatch(self.PkgLines, "[^|]+") do n = n + 1 end
+		for _ in string.gmatch(self:PkgLinesNow(), "[^|]+") do n = n + 1 end
 		self._T.pkgLine = self._T.pkgLine % math.max(1, n) + 1
 		_UISoundLogic:Play("click")
 		self:SayPkg()
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean IsPeriodId(string id)
+		-- 주간·월간 패키지 Id 인지.
+		local roster = self:Roster()
+		return roster ~= nil and roster:IsPeriodPkg(roster:ShopRow(id))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -828,8 +1007,11 @@ script ShopUILogic extends Logic
 		elseif code == "ok_refresh" then line = "짠! 새 물건을 꺼내 왔어요." snd = "success"
 		elseif string.sub(code, 1, 7) == "ok_pack" then line = "바꿔 드렸어요! 잘 쓰세요." snd = "buy"
 		elseif string.sub(code, 1, 6) == "ok_pay" then line = "충전 완료! 정말 고마워요." snd = "reward_get"
+		elseif string.sub(code, 1, 7) == "ok_pkg:" and self:IsPeriodId(string.sub(code, 8)) then line = "고마워요! 전부 바로 넣어 드렸어요." snd = "reward_get"
 		elseif string.sub(code, 1, 6) == "ok_pkg" then line = "고마워요! 이제 더 높은 배수로 들어갈 수 있어요. 에너지 통도 커졌어요!" snd = "reward_get"
 		elseif code == "err_owned" then line = "그 패키지는 이미 가지고 있어요!"
+		elseif code == "err_limit" then line = "그건 이번에 살 수 있는 만큼 다 샀어요. 다음에 또 와요!"
+		elseif code == "err_locked" then line = "그 패키지는 아직 준비가 안 됐어요."
 		elseif code == "err_dia" then line = "앗, 다이아가 조금 모자라요."
 		elseif code == "err_meso" then line = "메소가 모자라요. 탑에서 조금 더 모아 와요!"
 		elseif code == "err_red" then line = "레드 다이아가 모자라요."
@@ -888,6 +1070,14 @@ script ShopUILogic extends Logic
 		if roster == nil or not isvalid(card) then return end
 		local row = roster:ShopRow(id)
 		if row == nil then return end
+		if roster:IsPeriodPkg(row) then
+			local pbox = self:Child(card, "Box")
+			local when = "이번 주 "
+			if row.group == "pkgm" then when = "이번 달 " end
+			_TooltipLogic:ShowText(pbox, row.name, when .. tostring(row.limit) .. "번 중 " .. tostring(roster:PkgLeft(row)) .. "번 남았어요.")
+			_TooltipLogic:Register(pbox, function() self:ShowPkgTip(id) end)
+			return
+		end
 		local mul = roster:PkgLevelOf(row.kind)
 		local body = "입장 보상 " .. tostring(mul) .. "배를 고를 수 있어요 (에너지도 " .. tostring(mul) .. "배 소모).\n입장 에너지 최대치 30 → " .. tostring(row.amount) .. "\n한 번 사면 계속 적용돼요."
 		if mul >= 5 then body = body .. "\n3배 패키지 효과도 포함돼요." end
@@ -904,8 +1094,16 @@ script ShopUILogic extends Logic
 		if roster == nil or not isvalid(card) then return end
 		local row = roster:ShopRow(id)
 		if row == nil then return end
-		local mul = roster:PkgLevelOf(row.kind)
 		local target = self:Child(card, key)
+		if roster:IsPeriodPkg(row) then
+			-- 주간·월간: 그 칸 재화의 이름 + 쓰임 (공용 표)
+			local it = roster:PkgItems(row)[key == "Energy" and 2 or 1]
+			if it == nil then return end
+			_TooltipLogic:ShowItem(target, { it.kind }, "", "")
+			_TooltipLogic:Register(target, function() self:ShowPkgRowTip(id, key) end)
+			return
+		end
+		local mul = roster:PkgLevelOf(row.kind)
 		local title = "입장 보상 ×" .. tostring(mul)
 		local body = "지역 선택에서 ×" .. tostring(mul) .. "를 고르면 스테이지 보상을 " .. tostring(mul) .. "배로 받아요.\n입장 에너지도 " .. tostring(mul) .. "배 들어요."
 		if key == "Energy" then

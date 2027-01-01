@@ -60,6 +60,18 @@ script SimUILogic extends Logic
 		self:Bind("Top/S3", function() self:Cmd("speed", "0.25") end)
 		self:Bind("Left/Party", function() self:Cmd("party", self:Opt(6) == "1" and "0" or "1") end)
 		self:Bind("Party/Down", function() self:Cmd("down", "") end)
+		-- 펫 (2026-12-31): 고르는 판 여닫기 · 칸 켬/끔 · 레벨 · 바로 쓰기
+		self:Bind("Top/Pet", function() self:TogglePets() end)
+		self:Bind("Top/PetCast", function() self:Cmd("petcast", "") end)
+		for _, n in ipairs({ "1", "10", "20", "30" }) do
+			local lv = n
+			self:Bind("Pets/L" .. n, function() self:Cmd("petlv", lv) end)
+		end
+		for i = 1, 31 do
+			local k = i
+			self:Bind("Pets/P" .. tostring(i), function() self:OnPet(k) end)
+			self:Hover("Pets/P" .. tostring(i), function() self:HoverPet(k) end)
+		end
 		self:Bind("Top/Reset", function() self:Cmd("reset", "") end)
 		log("[SIM] ui begin buttons=" .. tostring(#self._T.handlers))
 	end
@@ -235,6 +247,101 @@ script SimUILogic extends Logic
 		self:Text("Strip/Desc", b.name .. "\n" .. b.desc)
 	end
 
+	-- ───────── 펫 ─────────
+
+	@ExecSpace("ClientOnly")
+	method Component PetComp()
+		-- 내 펫 데이터 (펫 표를 읽는 용도. 보유·장착은 쓰지 않는다).
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerPet")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table Pets()
+		-- 펫 31종 (등급 → 표 순서).
+		if self._T.petList ~= nil and #self._T.petList > 0 then return self._T.petList end
+		local pc = self:PetComp()
+		local list = {}
+		if pc ~= nil then
+			for g = 1, 5 do
+				for _, p in ipairs(pc:PetList()) do if p.grade == g then table.insert(list, p) end end
+			end
+		end
+		self._T.petList = list
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method string PetOn()
+		-- 켜 둔 펫 목록 ("P21,P30").
+		local m = self:Mgr()
+		if m == nil then return "" end
+		local a = string.find(m.SimPets, "|", 1, true)
+		return a ~= nil and string.sub(m.SimPets, a + 1) or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void TogglePets()
+		-- 펫 고르는 판 여닫기 (올라오며 나타나고, 올라가며 사라진다).
+		self._T.petsOpen = not self._T.petsOpen
+		self:Selected("Top/Pet", self._T.petsOpen)
+		local e = self:E("Pets")
+		if self._T.petsOpen then
+			self._T.keys.pets = nil
+			e:SetEnable(true)
+			_MainPanelLogic:UiRiseIn(e, 0, 24, 0.2)
+		else
+			_MainPanelLogic:UiRiseOut(e, 0, 16, 0.16, true, nil)
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnPet(integer k)
+		-- 펫 칸: 켬/끔 (최대 3마리).
+		local p = self:Pets()[k]
+		if p == nil then return end
+		self:Cmd(self:Has(self:PetOn(), p.id) and "petoff" or "peton", p.id)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void HoverPet(integer k)
+		-- 올려 둔 펫 이름과 효과 (고른 레벨 값).
+		local p = self:Pets()[k]
+		local pc = self:PetComp()
+		local m = self:Mgr()
+		if p == nil or pc == nil or m == nil then return end
+		local lv = math.floor(tonumber(string.match(m.SimPets, "^(%d+)|") or "30") or 30)
+		local s = p.name .. "\n" .. pc:PetDesc(p.id, lv)
+		local sk = pc:PetSkillsOf(p.id)
+		if sk ~= nil and sk.passive ~= nil then s = s .. "\n" .. pc:PetSkillText(sk.passive, lv) end
+		if sk ~= nil and sk.active ~= nil then s = s .. "\n" .. pc:PetSkillText(sk.active, lv) end
+		self:Text("Strip/Desc", s)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawPets(Component m)
+		-- 펫 칸: 켜짐 = 밝게 + 파란 테두리, 레벨 알약.
+		local on = self:PetOn()
+		local lv = string.match(m.SimPets, "^(%d+)|") or "30"
+		for _, n in ipairs({ "1", "10", "20", "30" }) do self:Selected("Pets/L" .. n, n == lv) end
+		local rings = {}
+		for id in string.gmatch(_PetUILogic.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
+		for i = 1, 31 do
+			local p = self:Pets()[i]
+			local base = "Pets/P" .. tostring(i)
+			self:Show(base, p ~= nil)
+			if p ~= nil then
+				local sel = self:Has(on, p.id)
+				_PetUILogic:SetIcon(self:E(base .. "/Icon"), p, sel and Color(1, 1, 1, 1) or Color(0.8, 0.8, 0.8, 1), 50)
+				self:Show(base .. "/Grade", p.grade >= 2)
+				if p.grade >= 2 then _IconLogic:Set(self:E(base .. "/Grade"), rings[p.grade - 1]) end
+				self:Show(base .. "/Ring", false)
+				self:Show(base .. "/Now", sel)
+			end
+		end
+	end
+
 	-- ───────── 그리기 ─────────
 
 	@ExecSpace("ClientOnly")
@@ -301,6 +408,8 @@ script SimUILogic extends Logic
 		if self:Changed("proc", m.SimProc .. "/" .. m.SimBreaks .. "/" .. m.SimSel) then self:DrawProcs(m) end
 		if self:Changed("opt", m.SimOpt) then self:DrawOpt() end
 		if self:Changed("stat", m.SimStat) then self:DrawStat(m) end
+		if self:Changed("petcast", m.SimPets) then _UIButtonLogic:SetDisabled(self:E("Top/PetCast"), self:PetOn() == "") end
+		if self._T.petsOpen and self:Changed("pets", m.SimPets) then self:DrawPets(m) end
 		if self:Changed("party", m.SimParty .. "/" .. self:Opt(6)) then self:DrawParty(m) end
 	end
 
@@ -314,6 +423,9 @@ script SimUILogic extends Logic
 		if show then
 			self._T.keys = {}
 			self._T.multi = false
+			self._T.petsOpen = false
+			self:Selected("Top/Pet", false)
+			self:Show("Pets", false)
 			root:SetEnable(true)
 			self:Selected("Left/Multi", false)
 			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
@@ -321,6 +433,7 @@ script SimUILogic extends Logic
 				_MainPanelLogic:UiRiseIn(self:E(p), (i - 1) * 0.04, 24, 0.22)
 			end
 		else
+			if self._T.petsOpen then self:TogglePets() end
 			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
 				local last = i == 5
 				_MainPanelLogic:UiRiseOut(self:E(p), 0, 16, 0.18, true, function()
@@ -442,6 +555,9 @@ script SimUILogic extends Logic
 		if key == "dot" then return "지속 피해" end
 		if key == "etc" then return "그 밖" end
 		if string.sub(key, 1, 2) == "M_" then return (self.JobNames[string.sub(key, 3)] or "") .. " 기본 공격" end
+		if string.sub(key, 1, 4) == "PET_" then
+			for _, p in ipairs(self:Pets()) do if p.id == string.sub(key, 5) then return p.name end end
+		end
 		if self._T.bname[key] ~= nil then return self._T.bname[key] end
 		local info = self._T.info[key]
 		return info ~= nil and info.name or key

@@ -1,7 +1,8 @@
 @Component
 script PlayerPet extends Component
 
-	-- 펫 계정 데이터(저장 키 OrbisPetV1): 보유 펫·레벨, 펫 뽑기 레벨·경험치, 펫 뽑기권, 장착 칸(최대 3, 펫 총레벨로 해금).
+	-- 펫 계정 데이터(저장 키 OrbisPetV1): 보유 펫·레벨·개수, 펫 뽑기 레벨·경험치·천장, 펫 뽑기권, 장착 칸(최대 3, 펫 총레벨로 해금).
+	-- 2026-12-31 펫 개편(Docs/Plans/20261231-Pet-Rework.md): 같은 펫은 개수로 쌓이고, 개수와 메소로 직접 올린다(최대 30레벨). 레전더리 없이 PityDraws 번째는 고르는 레전더리.
 	-- 로비 요청: 뽑기(1·10회), 다이아로 뽑기권 구매(PlayerRoster:SpendDiamonds), 장착·해제. 펫이 열리면 처음 뽑기권 지급(CheckPetRewards). 그 밖의 뽑기권은 AddTickets(누적 별 상자 추가 보상 등).
 	-- 판에는 PetRunData()로 보유 공격력% 합과 장착 펫 특수 효과를 넘긴다(P-C에서 사용).
 	property string PetKey = "OrbisPetV1"
@@ -26,6 +27,15 @@ script PlayerPet extends Component
 	-- 보유 펫 "P01:3,P07:1" (PetTable 순서, 보유한 것만)
 	@Sync
 	property string PetData = ""
+	-- 강화용 개수 "P01:3,P07:12" (0개는 뺀다)
+	@Sync
+	property string PetCount = ""
+	-- 레전더리 없이 뽑은 횟수 (PityDraws에 닿으면 고르기)
+	@Sync
+	property integer PetPity = 0
+	-- 아직 고르지 않은 확정 레전더리 수
+	@Sync
+	property integer PetPick = 0
 	-- 장착 칸 "P01,,P07" (칸 순서, 빈 칸은 빈 문자열, 항상 MaxSlots개)
 	@Sync
 	property string PetEquip = ""
@@ -96,11 +106,16 @@ script PlayerPet extends Component
 		-- PetTable / PetGachaTable / PetConfig를 self._T에 캐시한다.
 		-- 2차: _T.cfg를 _T.pets보다 먼저 채운다 (EnsureTables가 _T.pets만 보고 넘어간 사이 Cfg가 nil을 읽는 LEA-2007 방지)
 		self._T.cfg = {}
+		self._T.cfgRaw = {}
 		local cf = _DataService:GetTable("PetConfig")
 		if cf ~= nil then
 			for i = 1, cf:GetRowCount() do
 				local k = cf:GetCell(i, "Key")
-				if k ~= nil and k ~= "" then self._T.cfg[k] = tonumber(cf:GetCell(i, "Value")) or 0 end
+				if k ~= nil and k ~= "" then
+					local raw = cf:GetCell(i, "Value") or ""
+					self._T.cfgRaw[k] = tostring(raw)
+					self._T.cfg[k] = tonumber(raw) or 0
+				end
 			end
 		else
 			log_warning("[VRF] pet PetConfig missing")
@@ -118,9 +133,9 @@ script PlayerPet extends Component
 						gradeName = pt:GetCell(i, "GradeName") or "", name = pt:GetCell(i, "Name") or id,
 						pack = pt:GetCell(i, "PackId") or "", icon = pt:GetCell(i, "IconRUID") or "",
 						stand = pt:GetCell(i, "StandRUID") or "", move = pt:GetCell(i, "MoveRUID") or "",
-						atk1 = tonumber(pt:GetCell(i, "Atk1")) or 0, atk10 = tonumber(pt:GetCell(i, "Atk10")) or 0,
+						atk1 = tonumber(pt:GetCell(i, "Atk1")) or 0, atkMax = tonumber(pt:GetCell(i, "AtkMax")) or 0,
 						effKey = pt:GetCell(i, "EffectKey") or "", eff1 = tonumber(pt:GetCell(i, "Eff1")) or 0,
-						eff10 = tonumber(pt:GetCell(i, "Eff10")) or 0, desc = pt:GetCell(i, "Desc") or "",
+						effMax = tonumber(pt:GetCell(i, "EffMax")) or 0, desc = pt:GetCell(i, "Desc") or "",
 					}
 					table.insert(self._T.pets, p)
 					self._T.petMap[id] = p
@@ -153,7 +168,7 @@ script PlayerPet extends Component
 	-- ───────────────────────── 펫 스킬 (2026-12-16, Docs/Plans/20261216-Pet-Skills.md) ─────────────────────────
 
 	method void PetSkillLoadTable()
-		-- PetSkillTable을 펫 id별 { active = 행, passive = 행 }으로 캐시한다. 행 = { id, petId, kind, name, trigger, cd, v1, v10, dur, param, icon, castFx, castPos, hitFx, hitFx2, sfxUse, sfxHit, banner, tip }.
+		-- PetSkillTable을 펫 id별 { active = 행, passive = 행 }으로 캐시한다. 행 = { id, petId, kind, effKey, name, trigger, cd, vals(단계 값 목록), vals2, dur, param, icon, castFx, castPos, hitFx, hitFx2, sfxUse, sfxHit, banner, shout, balloon, box, color, tip }.
 		self._T.petSkills = {}
 		local st = _DataService:GetTable("PetSkillTable")
 		if st == nil then
@@ -165,18 +180,25 @@ script PlayerPet extends Component
 			if v == nil or v == "-" then return "" end
 			return v
 		end
+		local function nums(i, k)
+			local out = {}
+			for _, x in ipairs(self:Split(cell(i, k), "|")) do table.insert(out, tonumber(x) or 0) end
+			return out
+		end
 		local n = 0
 		for i = 1, st:GetRowCount() do
 			local id = cell(i, "Id")
 			local petId = cell(i, "PetId")
 			if id ~= "" and petId ~= "" then
 				local r = {
-					id = id, petId = petId, kind = cell(i, "Kind"), name = cell(i, "Name"), trigger = cell(i, "Trigger"),
-					cd = tonumber(cell(i, "Cd")) or 0, v1 = tonumber(cell(i, "V1")) or 0, v10 = tonumber(cell(i, "V10")) or 0,
+					id = id, petId = petId, kind = cell(i, "Kind"), effKey = cell(i, "EffKey"), name = cell(i, "Name"), trigger = cell(i, "Trigger"),
+					cd = tonumber(cell(i, "Cd")) or 0, vals = nums(i, "Vals"), vals2 = nums(i, "Vals2"),
 					dur = tonumber(cell(i, "Dur")) or 0, param = tonumber(cell(i, "Param")) or 0,
 					icon = cell(i, "IconRUID"), castFx = cell(i, "CastFxRUID"), castPos = cell(i, "CastFxPos"),
 					hitFx = cell(i, "HitFxRUID"), hitFx2 = cell(i, "HitFx2RUID"), sfxUse = cell(i, "SfxUseRUID"), sfxHit = cell(i, "SfxHitRUID"),
 					banner = math.floor(tonumber(cell(i, "Banner")) or 0), tip = cell(i, "Tip"),
+					shout = cell(i, "Shout"), balloon = cell(i, "BalloonRUID"), box = nums(i, "BalloonBox"), color = cell(i, "BalloonColor"),
+					pose = cell(i, "CastPoseRUID"), poseTime = tonumber(cell(i, "CastPoseTime")) or 1.4, headY = tonumber(cell(i, "HeadY")) or 40,
 				}
 				local slot = self._T.petSkills[petId]
 				if slot == nil then
@@ -197,11 +219,54 @@ script PlayerPet extends Component
 		return self._T.petSkills[petId or ""]
 	end
 
+	method table StepLevels(integer n)
+		-- 단계 값이 오르는 펫 레벨: 4단계 = 1/10/20/30, 7단계 = 1/5/10/15/20/25/30.
+		if n >= 7 then return { 1, 5, 10, 15, 20, 25, 30 } end
+		return { 1, 10, 20, 30 }
+	end
+
+	method integer StepOf(table vals, integer level)
+		-- 그 레벨의 단계 번호 (1부터).
+		local no = 1
+		for i, need in ipairs(self:StepLevels(#vals)) do
+			if level >= need and i <= #vals then no = i end
+		end
+		return no
+	end
+
+	method number StepValue(table vals, integer level)
+		-- 단계 값 (값이 없으면 0).
+		if vals == nil or #vals == 0 then return 0 end
+		return vals[self:StepOf(vals, level)] or 0
+	end
+
 	method number PetSkillValue(string petId, table row, integer level)
-		-- 스킬 수치 (액티브 = V1→V10 보간, 패시브 = 기존 특수 효과 값).
+		-- 스킬·고유 효과 수치 (그 레벨의 단계 값).
 		if row == nil then return 0 end
-		if row.kind == "Passive" then return self:PetEffect(petId, level) end
-		return self:LevelValue(row.v1, row.v10, level)
+		return self:StepValue(row.vals, level)
+	end
+
+	method integer PetSkillNextLv(table row, integer level)
+		-- 다음 단계가 열리는 펫 레벨 (없으면 0).
+		if row == nil or #row.vals == 0 then return 0 end
+		local no = self:StepOf(row.vals, level) + 1
+		if no > #row.vals then return 0 end
+		return self:StepLevels(#row.vals)[no] or 0
+	end
+
+	method string PetSkillText(table row, integer level)
+		-- 스킬·고유 효과 설명 ({cd} {v} {w}를 그 레벨 값으로).
+		if row == nil then return "" end
+		local s = self:Fill(row.tip, "{cd}", self:NumStr(row.cd))
+		s = self:Fill(s, "{v}", self:NumStr(self:StepValue(row.vals, level)))
+		return self:Fill(s, "{w}", self:NumStr(self:StepValue(row.vals2, level)))
+	end
+
+	method string Fill(string s, string key, string v)
+		-- 처음 나온 key를 v로 바꾼다 (string.gsub 금지).
+		local a, b = string.find(s, key, 1, true)
+		if a == nil then return s end
+		return string.sub(s, 1, a - 1) .. v .. string.sub(s, b + 1)
 	end
 
 	method void EnsureTables()
@@ -224,11 +289,11 @@ script PlayerPet extends Component
 
 	method integer MaxPetLevel()
 		-- 펫 최대 레벨.
-		return math.max(1, math.floor(self:Cfg("MaxPetLevel", 10)))
+		return math.max(1, math.floor(self:Cfg("MaxPetLevel", 30)))
 	end
 
 	method table PetList()
-		-- PetTable 행 목록 (표 순서). 행 = { id, grade, gradeName, name, pack, icon, stand, move, atk1, atk10, effKey, eff1, eff10, desc }.
+		-- PetTable 행 목록 (표 순서). 행 = { id, grade, gradeName, name, pack, icon, stand, move, atk1, atkMax, effKey, eff1, effMax, desc }.
 		self:EnsureTables()
 		return self._T.pets
 	end
@@ -284,12 +349,33 @@ script PlayerPet extends Component
 		return tostring(r)
 	end
 
-	method number LevelValue(number v1, number v10, integer level)
-		-- 1레벨·10레벨 값 사이 직선 보간 (소수 둘째 자리 반올림).
+	method integer NeedCount(integer grade, integer level)
+		-- level → level+1 강화에 필요한 개수 (최대 레벨이면 0). PetConfig Need1~Need5.
+		self:EnsureTables()
+		if level < 1 or level >= self:MaxPetLevel() then return 0 end
+		if self._T.need == nil then self._T.need = {} end
+		if self._T.need[grade] == nil then self._T.need[grade] = self:Split(self._T.cfgRaw["Need" .. tostring(grade)] or "", "|") end
+		local list = self._T.need[grade]
+		return math.max(1, self:ToInt(list[level] or list[#list] or 1))
+	end
+
+	method integer LevelCost(integer level)
+		-- level → level+1 강화 메소 = 현재 레벨 × LevelMeso.
+		if level >= self:MaxPetLevel() then return 0 end
+		return math.floor(level * self:Cfg("LevelMeso", 5000))
+	end
+
+	method integer PityDraws()
+		-- 천장 횟수.
+		return math.max(1, math.floor(self:Cfg("PityDraws", 100)))
+	end
+
+	method number LevelValue(number v1, number vMax, integer level)
+		-- 1레벨·최대 레벨 값 사이 직선 보간 (소수 둘째 자리 반올림).
 		local maxLv = self:MaxPetLevel()
 		local lv = math.max(1, math.min(maxLv, level))
 		local v = v1
-		if maxLv > 1 then v = v1 + (v10 - v1) * (lv - 1) / (maxLv - 1) end
+		if maxLv > 1 then v = v1 + (vMax - v1) * (lv - 1) / (maxLv - 1) end
 		return math.floor(v * 100 + 0.5) / 100
 	end
 
@@ -297,24 +383,23 @@ script PlayerPet extends Component
 		-- 그 펫·레벨의 보유 공격력%.
 		local p = self:PetInfo(petId)
 		if p == nil then return 0 end
-		return self:LevelValue(p.atk1, p.atk10, level)
+		return self:LevelValue(p.atk1, p.atkMax, level)
 	end
 
 	method number PetEffect(string petId, integer level)
 		-- 그 펫·레벨의 특수 효과 수치.
 		local p = self:PetInfo(petId)
 		if p == nil then return 0 end
-		return self:LevelValue(p.eff1, p.eff10, level)
+		local v = self:LevelValue(p.eff1, p.effMax, level)
+		if p.effKey == "EliteMeso" then v = math.floor(v) end
+		return v
 	end
 
 	method string PetDesc(string petId, integer level)
 		-- 특수 효과 설명 ({v} 치환, string.gsub 금지).
 		local p = self:PetInfo(petId)
 		if p == nil then return "" end
-		local v = self:NumStr(self:PetEffect(petId, level))
-		local a, b = string.find(p.desc, "{v}", 1, true)
-		if a == nil then return p.desc end
-		return string.sub(p.desc, 1, a - 1) .. v .. string.sub(p.desc, b + 1)
+		return self:Fill(p.desc, "{v}", self:NumStr(self:PetEffect(petId, level)))
 	end
 
 	method table ParseOwned(string data)
@@ -347,9 +432,18 @@ script PlayerPet extends Component
 	method integer SlotsForTotal(integer total)
 		-- 펫 총레벨 → 해금 칸 수 (Slot2TotalLv / Slot3TotalLv).
 		local n = 1
-		if total >= math.floor(self:Cfg("Slot2TotalLv", 30)) then n = 2 end
-		if total >= math.floor(self:Cfg("Slot3TotalLv", 60)) then n = 3 end
+		if total >= math.floor(self:Cfg("Slot2TotalLv", 50)) then n = 2 end
+		if total >= math.floor(self:Cfg("Slot3TotalLv", 150)) then n = 3 end
 		return math.min(n, self:MaxSlots())
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer SlotsNow()
+		-- 지금 열린 장착 칸 수: 총레벨 기준과 이미 열린 칸(저장 sl) 중 큰 값. 한 번 열린 칸은 닫히지 않는다.
+		local n = math.max(self:ToInt(self._T.slotOpen), self:SlotsForTotal(self:TotalLevelOf(self._T.owned or {})))
+		n = math.min(n, self:MaxSlots())
+		self._T.slotOpen = n
+		return n
 	end
 
 	method number OwnedAtkSum(table owned)
@@ -395,6 +489,11 @@ script PlayerPet extends Component
 		-- 서버 상태를 빈 값으로.
 		self._T.owned = {}
 		self._T.unknownPets = {}
+		self._T.count = {}
+		self._T.unknownCount = {}
+		self._T.pity = 0
+		self._T.pick = 0
+		self._T.slotOpen = 1
 		self._T.equip = {}
 		for i = 1, self:MaxSlots() do self._T.equip[i] = "" end
 		self._T.tickets = 0
@@ -448,7 +547,7 @@ script PlayerPet extends Component
 			if eq ~= nil then
 				local k = string.sub(part, 1, eq - 1)
 				local v = string.sub(part, eq + 1)
-				if k == "v" or k == "gift" or k == "t" or k == "gl" or k == "ge" or k == "gt" or k == "p" or k == "eq" or k == "bf" or k == "bs" then
+				if k == "v" or k == "gift" or k == "t" or k == "gl" or k == "ge" or k == "gt" or k == "p" or k == "eq" or k == "bf" or k == "bs" or k == "c" or k == "pt" or k == "pk" or k == "sl" then
 					kv[k] = v
 				elseif k ~= "" then
 					if self._T.extra[k] == nil then table.insert(self._T.extraKeys, k) end
@@ -470,6 +569,23 @@ script PlayerPet extends Component
 				table.insert(self._T.unknownPets, entry)
 			end
 		end
+		for _, entry in ipairs(self:Split(kv["c"] or "", ",")) do
+			local f = self:Split(entry, ":")
+			if #f >= 2 and self:PetInfo(f[1]) ~= nil then
+				self._T.count[f[1]] = self:ToInt(f[2])
+			elseif entry ~= "" then
+				table.insert(self._T.unknownCount, entry)
+			end
+		end
+		self._T.pity = self:ToInt(kv["pt"])
+		self._T.pick = self:ToInt(kv["pk"])
+		if kv["sl"] ~= nil then
+			self._T.slotOpen = math.max(1, self:ToInt(kv["sl"]))
+		else
+			-- 개편 전 저장: 옛 기준(총레벨 30 = 2칸, 60 = 3칸)으로 이미 열려 있던 칸을 그대로 둔다
+			local total = self:TotalLevelOf(self._T.owned)
+			if total >= 60 then self._T.slotOpen = 3 elseif total >= 30 then self._T.slotOpen = 2 end
+		end
 		local eqList = self:Split(kv["eq"] or "", ",")
 		for i = 1, self:MaxSlots() do
 			local id = eqList[i] or ""
@@ -487,7 +603,7 @@ script PlayerPet extends Component
 	@ExecSpace("ServerOnly")
 	method void FixEquip()
 		-- 해금되지 않은 칸·보유하지 않은 펫·중복 장착을 비운다.
-		local slots = self:SlotsForTotal(self:TotalLevelOf(self._T.owned))
+		local slots = self:SlotsNow()
 		local seen = {}
 		for i = 1, self:MaxSlots() do
 			local id = self._T.equip[i] or ""
@@ -509,6 +625,20 @@ script PlayerPet extends Component
 		end
 		if withUnknown then
 			for _, e in ipairs(self._T.unknownPets or {}) do table.insert(parts, e) end
+		end
+		return table.concat(parts, ",")
+	end
+
+	@ExecSpace("ServerOnly")
+	method string EncodeCount(boolean withUnknown)
+		-- 강화용 개수 "P01:3,..." (표 순서, 0개는 뺀다).
+		local parts = {}
+		for _, p in ipairs(self._T.pets or {}) do
+			local n = (self._T.count or {})[p.id] or 0
+			if n > 0 then table.insert(parts, p.id .. ":" .. tostring(math.floor(n))) end
+		end
+		if withUnknown then
+			for _, e in ipairs(self._T.unknownCount or {}) do table.insert(parts, e) end
 		end
 		return table.concat(parts, ",")
 	end
@@ -536,7 +666,7 @@ script PlayerPet extends Component
 
 	@ExecSpace("ServerOnly")
 	method string Encode()
-		-- 저장 문자열 "v=1;gift=1;t=뽑기권;gl=뽑기레벨;ge=경험치;gt=누적;p=보유;eq=장착;bf=첫클리어층;bs=별구간" + 모르는 키.
+		-- 저장 문자열 "v=1;gift=1;t=뽑기권;gl=뽑기레벨;ge=경험치;gt=누적;p=보유;eq=장착;bf=첫클리어층;bs=별구간;c=개수;pt=천장;pk=고르기;sl=열린 칸" + 모르는 키.
 		local parts = { "v=1" }
 		if self._T.gift == true then table.insert(parts, "gift=1") end
 		table.insert(parts, "t=" .. tostring(math.floor(self._T.tickets or 0)))
@@ -547,6 +677,10 @@ script PlayerPet extends Component
 		table.insert(parts, "eq=" .. self:EncodeEquip())
 		table.insert(parts, "bf=" .. tostring(math.floor(self._T.bf or 0)))
 		table.insert(parts, "bs=" .. self:EncodeSections())
+		table.insert(parts, "c=" .. self:EncodeCount(true))
+		table.insert(parts, "pt=" .. tostring(math.floor(self._T.pity or 0)))
+		table.insert(parts, "pk=" .. tostring(math.floor(self._T.pick or 0)))
+		table.insert(parts, "sl=" .. tostring(self:SlotsNow()))
 		for _, k in ipairs(self._T.extraKeys or {}) do
 			table.insert(parts, k .. "=" .. tostring(self._T.extra[k]))
 		end
@@ -562,7 +696,10 @@ script PlayerPet extends Component
 		self.PetDrawTotal = math.floor(self._T.gt or 0)
 		self.PetData = self:EncodeOwned(false)
 		self.PetEquip = self:EncodeEquip()
-		self.PetSlots = self:SlotsForTotal(self:TotalLevelOf(self._T.owned or {}))
+		self.PetSlots = self:SlotsNow()
+		self.PetCount = self:EncodeCount(false)
+		self.PetPity = math.floor(self._T.pity or 0)
+		self.PetPick = math.floor(self._T.pick or 0)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -640,34 +777,99 @@ script PlayerPet extends Component
 		self:DoEquip(slot, petId)
 	end
 
+	@ExecSpace("Server")
+	method void RequestPetLevelUp(string petId)
+		-- 클라이언트 요청: 개수와 메소로 펫 레벨 +1 (로비 전용).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		if not _UnlockRules:IsOpen(self.Entity, "Pet") then self:Reply("err_locked", "levelup:" .. petId) return end
+		self:DoLevelUp(petId)
+	end
+
+	@ExecSpace("Server")
+	method void RequestPetPick(string petId)
+		-- 클라이언트 요청: 천장 확정 레전더리 고르기 (로비 전용).
+		if senderUserId ~= self.Entity.PlayerComponent.UserId then return end
+		if not _UnlockRules:IsOpen(self.Entity, "Pet") then self:Reply("err_locked", "pick:" .. petId) return end
+		self:DoPick(petId)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoLevelUp(string petId)
+		-- 강화 본체: 개수와 메소가 모두 있을 때만 차감하고 레벨 +1. 실패 없음.
+		local res = "levelup:" .. petId
+		if not self.PetLoaded then return self:Reply("err_notready", res) end
+		if not self:InLobby() then return self:Reply("err_lobby", res) end
+		local p = self:PetInfo(petId)
+		if p == nil then return self:Reply("err_arg", res) end
+		local lv = self._T.owned[petId]
+		if lv == nil then return self:Reply("err_notown", res) end
+		if lv >= self:MaxPetLevel() then return self:Reply("err_max", res) end
+		local need = self:NeedCount(p.grade, lv)
+		if (self._T.count[petId] or 0) < need then return self:Reply("err_count", res) end
+		---@type PlayerGear
+		local gear = self.Entity:GetComponent("script.PlayerGear")
+		if gear == nil or not gear.GearLoaded then return self:Reply("err_notready", res) end
+		local cost = self:LevelCost(lv)
+		if not gear:SpendGoldMeso(cost) then return self:Reply("err_meso", res) end
+		self._T.count[petId] = self._T.count[petId] - need
+		self._T.owned[petId] = lv + 1
+		self:SavePet()
+		log("[VRF] pet levelup " .. petId .. " lv=" .. tostring(lv + 1) .. " need=" .. tostring(need) .. " cost=" .. tostring(cost) .. " left=" .. tostring(self._T.count[petId]) .. " slots=" .. tostring(self.PetSlots))
+		return self:Reply("ok", res .. ":" .. tostring(lv + 1))
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoPick(string petId)
+		-- 천장 고르기 본체: 레전더리만. 처음이면 1레벨로 보유, 있으면 개수 +1.
+		local res = "pick:" .. petId
+		if not self.PetLoaded then return self:Reply("err_notready", res) end
+		if not self:InLobby() then return self:Reply("err_lobby", res) end
+		local p = self:PetInfo(petId)
+		if p == nil or p.grade ~= 5 or (self._T.pick or 0) <= 0 then return self:Reply("err_arg", res) end
+		self._T.pick = self._T.pick - 1
+		local tag = self:GainPet(petId)
+		self:SavePet()
+		log("[VRF] pet pick " .. petId .. "." .. tag .. " left=" .. tostring(self._T.pick))
+		return self:Reply("ok", res .. ":" .. petId .. "." .. tag)
+	end
+
+	@ExecSpace("ServerOnly")
+	method string GainPet(string petId)
+		-- 펫 하나를 얻는다. 처음 = 1레벨 보유("N"), 이미 있으면 개수 +1("C<개수>"). 최대 레벨 뒤에도 개수는 쌓인다.
+		if self._T.owned[petId] == nil then
+			self._T.owned[petId] = 1
+			return "N"
+		end
+		self._T.count[petId] = (self._T.count[petId] or 0) + 1
+		return "C" .. tostring(self._T.count[petId])
+	end
+
 	@ExecSpace("ServerOnly")
 	method string DoDraw(integer n)
 		-- 뽑기 본체. 1회 뽑기를 n번 반복: 매번 현재 뽑기 레벨 확률로 등급 → 등급 안 균등 펫, 경험치 +1, 도중 레벨업이면 다음 뽑기부터 새 확률.
-		-- 신규 = 보유(1레벨), 중복 = 레벨 +1, 최대 레벨 중복 = 뽑기권 MaxDupRefund장 환급. 저장은 한 번.
+		-- 신규 = 보유(1레벨), 중복 = 개수 +1. 레전더리 없이 PityDraws번째는 고르기 대기(PICK.P), 레전더리가 나오면 0부터. 저장은 한 번.
 		local res = "draw:" .. tostring(n)
 		if not self.PetLoaded then return self:Reply("err_notready", res) end
 		if not self:InLobby() then return self:Reply("err_lobby", res) end
 		if n ~= 1 and n ~= 10 then return self:Reply("err_arg", res) end
 		if #(self._T.pets or {}) == 0 then return self:Reply("err_arg", res) end
+		if (self._T.pick or 0) > 0 then return self:Reply("err_pick", res) end
 		if (self._T.tickets or 0) < n then return self:Reply("err_ticket", res) end
 		self._T.tickets = self._T.tickets - n
 		local glBefore = self._T.gl
-		local maxLv = self:MaxPetLevel()
-		local refund = math.floor(self:Cfg("MaxDupRefund", 1))
 		local tokens = {}
+		local pityMax = self:PityDraws()
 		for i = 1, n do
-			local p = self:RollPet(self._T.gl)
-			if p ~= nil then
-				local cur = self._T.owned[p.id]
-				if cur == nil then
-					self._T.owned[p.id] = 1
-					table.insert(tokens, p.id .. ".N")
-				elseif cur < maxLv then
-					self._T.owned[p.id] = cur + 1
-					table.insert(tokens, p.id .. ".U" .. tostring(cur + 1))
-				else
-					self._T.tickets = self._T.tickets + refund
-					table.insert(tokens, p.id .. ".M")
+			self._T.pity = (self._T.pity or 0) + 1
+			if self._T.pity >= pityMax then
+				self._T.pity = 0
+				self._T.pick = (self._T.pick or 0) + 1
+				table.insert(tokens, "PICK.P")
+			else
+				local p = self:RollPet(self._T.gl)
+				if p ~= nil then
+					if p.grade >= 5 then self._T.pity = 0 end
+					table.insert(tokens, p.id .. "." .. self:GainPet(p.id))
 				end
 			end
 			self._T.gt = self._T.gt + 1
@@ -676,7 +878,7 @@ script PlayerPet extends Component
 		self:SavePet()
 		local joined = table.concat(tokens, ",")
 		log("[VRF] pet draw x" .. tostring(n) .. " gl=" .. tostring(glBefore) .. "->" .. tostring(self._T.gl) .. " ge=" .. tostring(self._T.ge) .. " t=" .. tostring(self._T.tickets)
-			.. " slots=" .. tostring(self.PetSlots) .. " tokens=" .. joined)
+			.. " pity=" .. tostring(self._T.pity) .. " pick=" .. tostring(self._T.pick) .. " tokens=" .. joined)
 		local quest = self.Entity:GetComponent("script.PlayerQuest") if quest ~= nil then quest:AddCount("pet", n) end -- 가이드 퀘스트 누적
 		return self:Reply("ok", res .. ":" .. joined .. ":" .. tostring(glBefore) .. ":" .. tostring(self._T.gl))
 	end
@@ -703,8 +905,8 @@ script PlayerPet extends Component
 		if not self.PetLoaded then return self:Reply("err_notready", res) end
 		if not self:InLobby() then return self:Reply("err_lobby", res) end
 		if n ~= 1 and n ~= 10 then return self:Reply("err_arg", res) end
-		local cost = math.floor(self:Cfg("TicketPrice1", 300))
-		if n == 10 then cost = math.floor(self:Cfg("TicketPrice10", 2700)) end
+		local cost = math.floor(self:Cfg("TicketPrice1", 100))
+		if n == 10 then cost = math.floor(self:Cfg("TicketPrice10", 900)) end
 		---@type PlayerRoster
 		local roster = self.Entity:GetComponent("script.PlayerRoster")
 		if roster == nil then return self:Reply("err_arg", res) end
@@ -722,7 +924,7 @@ script PlayerPet extends Component
 		if not self.PetLoaded then return self:Reply("err_notready", res) end
 		if not self:InLobby() then return self:Reply("err_lobby", res) end
 		if slot < 1 or slot > self:MaxSlots() then return self:Reply("err_arg", res) end
-		if slot > self:SlotsForTotal(self:TotalLevelOf(self._T.owned)) then return self:Reply("err_locked", res) end
+		if slot > self:SlotsNow() then return self:Reply("err_locked", res) end
 		if petId ~= "" then
 			if self:PetInfo(petId) == nil then return self:Reply("err_arg", res) end
 			if self._T.owned[petId] == nil then return self:Reply("err_notown", res) end
@@ -759,32 +961,56 @@ script PlayerPet extends Component
 
 	@ExecSpace("ServerOnly")
 	method table PetRunData()
-		-- 판 시작 시 반영할 펫 값. { atkPct = 보유 펫 공격력% 합, effects = { { slot, id, key, value } ... }(장착 칸 순서), eff = { [효과 키] = 합 }, pets = { { slot, id, stand, move } ... } }.
-		local data = { atkPct = 0, effects = {}, eff = {}, pets = {}, skills = {} }
-		if not self.PetLoaded then return data end
-		data.atkPct = self:OwnedAtkSum(self._T.owned)
-		local slots = self:SlotsForTotal(self:TotalLevelOf(self._T.owned))
-		for i = 1, slots do
+		-- 판 시작 시 반영할 펫 값 (계정 보유·장착 기준).
+		if not self.PetLoaded then return self:BuildRun({}, 0) end
+		local list = {}
+		for i = 1, self:SlotsNow() do
 			local id = self._T.equip[i] or ""
+			if id ~= "" and self._T.owned[id] ~= nil then table.insert(list, { id = id, lv = self._T.owned[id] }) end
+		end
+		return self:BuildRun(list, self:OwnedAtkSum(self._T.owned))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table PetSimData(table ids, integer level)
+		-- 스킬 시뮬레이션용: 고른 펫을 그 레벨로 장착한 값. 보유 공격력 합은 계정 보유에 고른 펫만 고른 레벨로 바꾼 값. 저장은 바꾸지 않는다.
+		local owned = {}
+		for id, lv in pairs(self._T.owned or {}) do owned[id] = lv end
+		local list = {}
+		for _, id in ipairs(ids) do
+			owned[id] = level
+			table.insert(list, { id = id, lv = level })
+		end
+		return self:BuildRun(list, self:OwnedAtkSum(owned))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table BuildRun(table list, number atkPct)
+		-- { atkPct = 보유 펫 공격력% 합, eff = { [효과 키] = 합 }(장착 효과 + 고유 효과 + 판 시작·클리어 스킬), pets = { { slot, id, stand, move } ... }, skills = 액티브 목록, cfg }.
+		local data = { atkPct = atkPct, eff = {}, pets = {}, skills = {} }
+		local function add(key, v)
+			if key ~= "" and v ~= 0 then data.eff[key] = (data.eff[key] or 0) + v end
+		end
+		for i, one in ipairs(list) do
+			local id, lv = one.id, one.lv
 			local p = self:PetInfo(id)
-			local lv = self._T.owned[id]
-			if p ~= nil and lv ~= nil then
-				local v = self:PetEffect(id, lv)
-				table.insert(data.effects, { slot = i, id = id, key = p.effKey, value = v })
-				data.eff[p.effKey] = (data.eff[p.effKey] or 0) + v
-				table.insert(data.pets, { slot = i, id = id, stand = p.stand, move = p.move })
-				-- 펫 스킬: 장착 칸 순서, 액티브만 (패시브는 기존 특수 효과 경로)
+			if p ~= nil then
+				add(p.effKey, self:PetEffect(id, lv))
+				table.insert(data.pets, { slot = i, id = id, name = p.name, stand = p.stand, move = p.move })
 				local sk = self:PetSkillsOf(id)
+				if sk ~= nil and sk.passive ~= nil then add(sk.passive.effKey, self:StepValue(sk.passive.vals, lv)) end
 				local a = sk ~= nil and sk.active or nil
 				if a ~= nil then
+					add(a.effKey, self:StepValue(a.vals, lv))
 					table.insert(data.skills, { slot = i, id = id, skillId = a.id, name = a.name, trigger = a.trigger, cd = a.cd,
-						value = self:LevelValue(a.v1, a.v10, lv), v10 = a.v10, dur = a.dur, param = a.param, icon = a.icon, castFx = a.castFx, castPos = a.castPos,
-						hitFx = a.hitFx, hitFx2 = a.hitFx2, sfxUse = a.sfxUse, sfxHit = a.sfxHit, banner = a.banner })
+						value = self:StepValue(a.vals, lv), value2 = self:StepValue(a.vals2, lv), dur = a.dur, param = a.param, icon = a.icon, castFx = a.castFx, castPos = a.castPos,
+						hitFx = a.hitFx, hitFx2 = a.hitFx2, sfxUse = a.sfxUse, sfxHit = a.sfxHit, banner = a.banner,
+						shout = a.shout, balloon = a.balloon, box = a.box, color = a.color, pose = a.pose, poseTime = a.poseTime, headY = a.headY })
 				end
 			end
 		end
 		data.cfg = { firstCd = self:Cfg("PetSkillFirstCd", 3), bossCd = self:Cfg("PetSkillBossCd", 1), gap = self:Cfg("PetSkillGap", 1.2),
-			healRatio = self:Cfg("PetHealHpRatio", 0.4), execPct = self:Cfg("PetExecuteHpPct", 20), iconRise = self:Cfg("PetIconRise", 0.3), iconTime = self:Cfg("PetIconTime", 0.9) }
+			execPct = self:Cfg("PetExecuteHpPct", 20), balloonTime = self:Cfg("PetBalloonTime", 1.2) }
 		return data
 	end
 
@@ -807,6 +1033,16 @@ script PlayerPet extends Component
 		self:FixEquip()
 		self:SavePet()
 		log("[VRF] pet debug set " .. petId .. "=" .. tostring(level) .. " p=" .. self:EncodeOwned(false) .. " slots=" .. tostring(self.PetSlots))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugSetCount(string petId, integer count, integer pity)
+		-- 테스트: 강화용 개수와 천장 횟수 설정(음수면 그대로) 후 저장.
+		if not self.PetLoaded then return end
+		if self:PetInfo(petId) ~= nil and count >= 0 then self._T.count[petId] = count end
+		if pity >= 0 then self._T.pity = pity end
+		self:SavePet()
+		log("[VRF] pet debug count " .. petId .. "=" .. tostring(count) .. " pity=" .. tostring(self._T.pity))
 	end
 
 	@ExecSpace("ServerOnly")

@@ -114,6 +114,12 @@ script PlayerRoster extends Component
 	-- 패키지 (2026-12-08): 산 패키지 단계 0·3·5 (3 = 3배 입장 + 에너지 최대 45, 5 = 5배 입장 + 에너지 최대 60). 저장은 추가 키 pk
 	@Sync
 	property integer PkgLevel = 0
+	-- 주간·월간 패키지 (2027-01-01): 산 횟수 "기간번호,행Id:횟수,..." (주 = 월요일 시작 주 번호, 월 = 연×100+월, 한국 시간). 저장은 추가 키 pw·pm 에 같은 글 그대로.
+	-- 기간 번호가 지금과 다르면 0회로 읽으므로 초기화 처리가 따로 없다.
+	@Sync
+	property string PkgBuysW = ""
+	@Sync
+	property string PkgBuysM = ""
 
 	-- 성장 체감 개편 A(2026-12-22, Docs/Plans/20261222-Growth-Feel.md 4-3): 파티 전투력 (판 밖 성장만, _PowerCalc:Calc). 저장 안 함, 로비에서만 PowerRecalcSec마다 다시 계산
 	@Sync
@@ -919,7 +925,7 @@ script PlayerRoster extends Component
 	-- ───────────────────────── 재화 탭: 레드 다이아 · 일일 상점 · 메소/다이아 구매 (2026-12-08) ─────────────────────────
 
 	method void LoadShopTable()
-		-- ShopTable 표를 읽어 캐시한다 (서버·클라이언트 공용). Group = daily / meso / dia / pay.
+		-- ShopTable 표를 읽어 캐시한다 (서버·클라이언트 공용). Group = daily / meso / dia / pay / pkg(영구) / pkgw(주간) / pkgm(월간).
 		if self._T.shopRows ~= nil then return end
 		self._T.shopRows = {}
 		self._T.shopById = {}
@@ -934,7 +940,9 @@ script PlayerRoster extends Component
 				amount = math.floor(tonumber(t:GetCell(i, "Amount")) or 0), cur = t:GetCell(i, "Cur") or "",
 				price = math.floor(tonumber(t:GetCell(i, "Price")) or 0), weight = tonumber(t:GetCell(i, "Weight")) or 0,
 				unlock = t:GetCell(i, "Unlock") or "", name = t:GetCell(i, "Name") or "", icon = t:GetCell(i, "IconRUID") or "",
-				product = t:GetCell(i, "ProductId") or ""
+				product = t:GetCell(i, "ProductId") or "",
+				kind2 = t:GetCell(i, "Kind2") or "", amount2 = math.floor(tonumber(t:GetCell(i, "Amount2") or "") or 0),
+				limit = math.floor(tonumber(t:GetCell(i, "Limit") or "") or 0)
 			}
 			if r.id ~= "" then
 				table.insert(self._T.shopRows, r)
@@ -1016,12 +1024,14 @@ script PlayerRoster extends Component
 		local pk = self:ToInt(self:ExtraGet("pk"))
 		if pk >= 5 then pk = 5 elseif pk >= 3 then pk = 3 else pk = 0 end
 		self.PkgLevel = pk
+		self.PkgBuysW = self:ExtraGet("pw")
+		self.PkgBuysM = self:ExtraGet("pm")
 		self:RefreshShop()
 		-- 날짜가 같아 다시 뽑지 않았어도 표시용 Sync 값(ShopData)을 채운다 (2026-12-08 목록이 비어 보이던 원인)
 		self:SyncShop()
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng ~= nil then eng:SyncEnergyCap() end
-		log("[VRF] shop loaded red=" .. tostring(self.RedDiamonds) .. " pk=" .. tostring(self.PkgLevel) .. " day=" .. tostring(self._T.shopDay) .. " dropped=" .. tostring(dropped) .. " data=" .. self.ShopData)
+		log("[VRF] shop loaded red=" .. tostring(self.RedDiamonds) .. " pk=" .. tostring(self.PkgLevel) .. " pw=" .. self.PkgBuysW .. " pm=" .. self.PkgBuysM .. " day=" .. tostring(self._T.shopDay) .. " dropped=" .. tostring(dropped) .. " data=" .. self.ShopData)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1331,7 +1341,7 @@ script PlayerRoster extends Component
 	method string DoShopPack(string id)
 		-- 묶음 구매 본체 (횟수 제한 없음, 고정 교환비). 패키지(pkg) Id면 DoShopPkg로 넘긴다.
 		local r = self:ShopRow(id)
-		if r ~= nil and r.group == "pkg" then return self:DoShopPkg(id) end
+		if r ~= nil and (r.group == "pkg" or self:IsPeriodPkg(r)) then return self:DoShopPkg(id) end
 		if r == nil or (r.group ~= "meso" and r.group ~= "dia") then return self:ShopReply("err_arg") end
 		local code = self:ShopTrade(r.cur, r.price, r.kind, r.amount, "")
 		if code ~= "ok" then return self:ShopReply(code) end
@@ -1425,7 +1435,7 @@ script PlayerRoster extends Component
 
 	@ExecSpace("Server")
 	method void RequestShopPkg(string id)
-		-- 패키지 구매 (레드 다이아로만, 영구 1회).
+		-- 패키지 구매 (레드 다이아로만, 영구 1회 / 주간·월간은 표 Limit 회).
 		if not self:CanEditRoster(senderUserId) then self:ShopReply("err_lobby") return end
 		self:DoShopPkg(id)
 	end
@@ -1434,6 +1444,7 @@ script PlayerRoster extends Component
 	method string DoShopPkg(string id)
 		-- 패키지 구매 본체: 이미 같은·높은 단계면 거절, 레드 다이아 차감 → 단계 저장(pk) → 에너지 최대치 갱신. 5배를 사면 3배도 포함.
 		local r = self:ShopRow(id)
+		if r ~= nil and self:IsPeriodPkg(r) then return self:DoShopPkgPeriod(id) end
 		if r == nil or r.group ~= "pkg" or r.cur ~= "red" then return self:ShopReply("err_arg") end
 		local lv = self:PkgLevelOf(r.kind)
 		if lv <= 0 then return self:ShopReply("err_arg") end
@@ -1467,6 +1478,181 @@ script PlayerRoster extends Component
 		local eng = self.Entity:GetComponent("script.PlayerEngrave")
 		if eng ~= nil then eng:SyncEnergyCap() end
 		log("[VRF] debug pkg reset")
+	end
+
+	-- ───────────────────────── 주간·월간 패키지 (2027-01-01, Docs/Plans/20270101-Weekly-Monthly-Packages.md) ─────────────────────────
+
+	method boolean IsPeriodPkg(any row)
+		-- 표 한 줄이 주간(pkgw)·월간(pkgm) 패키지인지. 서버·클라이언트 공용.
+		return row ~= nil and (row.group == "pkgw" or row.group == "pkgm")
+	end
+
+	method integer MonthOfDay(integer day)
+		-- 날짜 번호(0001-01-01 = 0, KstDay 와 같은 기준) → 연×100+월 (그레고리력, 3월을 한 해 시작으로 놓고 계산).
+		local z = day + 306
+		local era = z // 146097
+		local doe = z - era * 146097
+		local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+		local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+		local mp = (5 * doy + 2) // 153
+		local year = yoe + era * 400
+		local month = mp + 3
+		if month > 12 then
+			month = month - 12
+			year = year + 1
+		end
+		return year * 100 + month
+	end
+
+	method integer PkgPeriodNo(string group)
+		-- 지금 기간 번호 (한국 시간). 주간 = 월요일 시작 주 번호(PlayerQuest.MissionKeys 와 같은 식), 월간 = 연×100+월. 판정은 서버 시간, 클라이언트는 표시만.
+		local day = (math.floor(DateTime.UtcNow.Elapsed / 1000) + 9 * 3600) // 86400
+		if group == "pkgm" then return self:MonthOfDay(day) end
+		return day // 7
+	end
+
+	method integer PkgPeriodLeft(string group)
+		-- 다음 초기화까지 남은 초 (주간 = 다음 월요일 0시, 월간 = 다음 달 1일 0시, 한국 시간).
+		local sec = math.floor(DateTime.UtcNow.Elapsed / 1000) + 9 * 3600
+		local day = sec // 86400
+		local nextDay = (day // 7 + 1) * 7
+		if group == "pkgm" then
+			local cur = self:MonthOfDay(day)
+			nextDay = day + 1
+			while self:MonthOfDay(nextDay) == cur do nextDay = nextDay + 1 end
+		end
+		return nextDay * 86400 - sec
+	end
+
+	method table PkgBuysOf(string group)
+		-- 이번 기간에 산 횟수 { [행 Id] = 횟수 }. 저장된 기간 번호가 지금과 다르면(또는 옛 저장이라 비었으면) 빈 표.
+		local data = self.PkgBuysW
+		if group == "pkgm" then data = self.PkgBuysM end
+		local parts = self:Split(data, ",")
+		local out = {}
+		if self:ToInt(parts[1]) ~= self:PkgPeriodNo(group) then return out end
+		for i = 2, #parts do
+			local f = self:Split(parts[i], ":")
+			if #f >= 2 and f[1] ~= "" then out[f[1]] = self:ToInt(f[2]) end
+		end
+		return out
+	end
+
+	method integer PkgLeft(any row)
+		-- 이번 기간에 더 살 수 있는 횟수 (표 Limit − 산 횟수).
+		return math.max(0, row.limit - (self:PkgBuysOf(row.group)[row.id] or 0))
+	end
+
+	method boolean PkgOpen(any row)
+		-- 주간·월간 패키지가 열렸는지: 상점이 열려 있고, 표 Unlock 콘텐츠도 열렸을 때. 서버·클라이언트 공용.
+		if not _UnlockRules:IsOpen(self.Entity, "Shop") then return false end
+		return row.unlock == "" or _UnlockRules:IsOpen(self.Entity, row.unlock)
+	end
+
+	method table PkgRows(string group)
+		-- 화면에 보일 패키지 줄: 영구(pkg)는 전부, 주간·월간은 해금된 것만 (표 순서).
+		local rows = self:ShopRowsOf(group)
+		if group == "pkg" then return rows end
+		local out = {}
+		for _, r in ipairs(rows) do
+			if self:PkgOpen(r) then table.insert(out, r) end
+		end
+		return out
+	end
+
+	method table PkgItems(any row)
+		-- 패키지 내용물 { { kind, amount }, ... } (최대 2가지).
+		local out = {}
+		if row.kind ~= "" and row.amount > 0 then table.insert(out, { kind = row.kind, amount = row.amount }) end
+		if row.kind2 ~= "" and row.amount2 > 0 then table.insert(out, { kind = row.kind2, amount = row.amount2 }) end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SetPkgBuys(string group, integer period, table buys)
+		-- 산 횟수를 저장 키(pw·pm)와 표시용 Sync 에 쓴다 (표 순서, 표에 없는 Id 는 버림. 저장은 SaveRoster).
+		local parts = { tostring(period) }
+		for _, r in ipairs(self:ShopRowsOf(group)) do
+			local n = buys[r.id] or 0
+			if n > 0 then table.insert(parts, r.id .. ":" .. tostring(n)) end
+		end
+		local data = table.concat(parts, ",")
+		if group == "pkgm" then
+			self.PkgBuysM = data
+			self:ExtraSet("pm", data)
+		else
+			self.PkgBuysW = data
+			self:ExtraSet("pw", data)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method string DoShopPkgPeriod(string id)
+		-- 주간·월간 패키지 구매 본체: 해금 → 남은 횟수 → 지급 대상 불러오기 확인 → 레드 다이아 차감 + 횟수 기록 → 지급 → 저장.
+		-- 차감·횟수·지급이 기다림(Wait) 없이 한 번에 끝나고, 막힐 수 있는 조건은 모두 차감 전에 확인한다. 그래도 지급이 실패하면 레드 다이아를 되돌린다.
+		local r = self:ShopRow(id)
+		if r == nil or not self:IsPeriodPkg(r) or r.cur ~= "red" or r.price <= 0 then return self:ShopReply("err_arg") end
+		if not self.RosterLoaded then return self:ShopReply("err_notready") end
+		local items = self:PkgItems(r)
+		if #items == 0 then return self:ShopReply("err_arg") end
+		if not self:PkgOpen(r) then
+			log("[VRF] pkg period denied locked id=" .. id .. " unlock=" .. r.unlock)
+			return self:ShopReply("err_locked")
+		end
+		local period = self:PkgPeriodNo(r.group)
+		local buys = self:PkgBuysOf(r.group)
+		local before = buys[id] or 0
+		if before >= r.limit then
+			log("[VRF] pkg period denied limit id=" .. id .. " n=" .. tostring(before) .. "/" .. tostring(r.limit) .. " period=" .. tostring(period))
+			return self:ShopReply("err_limit")
+		end
+		for _, it in ipairs(items) do
+			if not self:ShopReady(it.kind) then return self:ShopReply("err_notready") end
+		end
+		if not self:ShopPay("red", r.price) then
+			log("[VRF] pkg period denied red id=" .. id .. " red=" .. tostring(self.RedDiamonds) .. " price=" .. tostring(r.price))
+			return self:ShopReply("err_red")
+		end
+		-- 비약 지급(GiveBooks)이 로스터를 바로 저장하므로, 차감·횟수를 먼저 저장 키에 적어 같은 저장에 들어가게 한다
+		buys[id] = before + 1
+		self:SetPkgBuys(r.group, period, buys)
+		self:WriteShopState()
+		local given = 0
+		for _, it in ipairs(items) do
+			if self:ShopGrant(it.kind, it.amount, "") then
+				given = given + 1
+			else
+				log_warning("[VRF] pkg period grant failed id=" .. id .. " kind=" .. it.kind)
+			end
+		end
+		if given < #items then
+			self:ShopRefund("red", r.price)
+			-- 하나도 못 받았으면 횟수도 되돌린다. 일부를 받았으면 반복해서 공짜로 받지 못하게 횟수는 남긴다
+			if given == 0 then
+				buys[id] = before
+				self:SetPkgBuys(r.group, period, buys)
+			end
+			self:WriteShopState()
+			self:SaveRoster()
+			return self:ShopReply("err_grant")
+		end
+		self:SaveRoster()
+		log("[VRF] pkg period buy ok id=" .. id .. " n=" .. tostring(before + 1) .. "/" .. tostring(r.limit) .. " period=" .. tostring(period) .. " red=" .. tostring(self.RedDiamonds) .. " pw=" .. self.PkgBuysW .. " pm=" .. self.PkgBuysM)
+		return self:ShopReply("ok_pkg:" .. id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void DebugPkgPeriod(string kind)
+		-- 테스트: 산 횟수를 초기화한다 (kind = "w" 주간 / "m" 월간 / "all" 둘 다). 산 기록의 기간 번호를 하나 앞으로 돌려 실제 기간이 바뀐 것과 같은 길로 초기화시킨다.
+		if not self.RosterLoaded then return end
+		for _, g in ipairs({ "pkgw", "pkgm" }) do
+			if kind == "all" or kind == g or "pkg" .. kind == g then
+				local buys = self:PkgBuysOf(g)
+				self:SetPkgBuys(g, self:PkgPeriodNo(g) - 1, buys)
+			end
+		end
+		self:SaveRoster()
+		log("[VRF] debug pkg period " .. kind .. " week=" .. tostring(self:PkgPeriodNo("pkgw")) .. " month=" .. tostring(self:PkgPeriodNo("pkgm")) .. " leftW=" .. tostring(self:PkgPeriodLeft("pkgw")) .. " leftM=" .. tostring(self:PkgPeriodLeft("pkgm")) .. " pw=" .. self.PkgBuysW .. " pm=" .. self.PkgBuysM)
 	end
 
 	-- ───────────────────────── 레벨업 ─────────────────────────

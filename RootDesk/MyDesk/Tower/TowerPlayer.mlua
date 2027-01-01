@@ -145,6 +145,15 @@ script TowerPlayer extends AttackComponent
 	@ExecSpace("ServerOnly")
 	method void DoCast(Entity target, table procs)
 		-- 스킬 단독 시전 (기본 공격 쿨타임과 별개): 기본 타격 없이 스킬 동작·효과만 적용한다.
+		-- 채널링(폭풍의 시)은 자기 진행표로 따로 돈다 (JobCombat.ChannelBegin)
+		for _, r in ipairs(procs) do
+			if r.chan ~= nil then
+				local jc = self.Entity:GetComponent("script.JobCombat")
+				local mgr = self.Entity.CurrentMap:GetComponent("script.TowerRunManager")
+				if jc ~= nil and mgr ~= nil then jc:ChannelBegin(mgr, r, target) end
+				return
+			end
+		end
 		self:DoAttack(target, 0, 0, 0, procs)
 		local p = self._T.pending[self.HitSeq]
 		if p ~= nil then p.skillOnly = true end
@@ -1217,7 +1226,7 @@ script TowerPlayer extends AttackComponent
 			local ox, oy = string.match(off or "", "^([^,]*),?(.*)$")
 			local x = tonumber(ox) or 0
 			local y = tonumber(oy) or 0
-			_EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), y, 0), 0, Vector3(s, s, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0 })
+			_EffectService:PlayEffectAttached(ruid, self.Entity, Vector3(x * (self.Entity.TransformComponent.Scale.x < 0 and -1 or 1), y, 0), 0, Vector3(s, s, 1), false, { FlipX = self.Entity.TransformComponent.Scale.x > 0, PlayRate = math.max(0.1, fxRate or 1) })
 		end
 		-- C7: 지금 동작이 끝나는 시각 (자동 발동 동작이 이 동작을 끊지 않게)
 		-- 2026-12-13: 기본 공격은 basicRate(공격 속도) 배로 재생 → 동작 길이도 그만큼 짧아진다 (0 = 원래 속도)
@@ -1354,8 +1363,9 @@ script TowerPlayer extends AttackComponent
 		end
 		if ev.kind == "shake" then
 			local cam = _CameraService:GetCurrentCameraComponent()
+			local sdur = math.max(0.1, ev.dur / rate)
 			if isvalid(cam) then
-				cam:ShakeCamera(ev.scale, math.max(0.1, ev.dur))
+				cam:ShakeCamera(ev.scale, sdur)
 				-- 전투 개편 C5: 실제로 화면이 흔들리는지 화면 가운데의 월드 좌표 변화(최대 이동)로 잰다
 				local sw = _UILogic.ScreenWidth
 				local sh = _UILogic.ScreenHeight
@@ -1369,7 +1379,7 @@ script TowerPlayer extends AttackComponent
 					local d = math.sqrt((c.x - c0.x) ^ 2 + (c.y - c0.y) ^ 2)
 					if d > st.maxD then st.maxD = d end
 					st.n = st.n + 1
-					if st.n * 0.02 >= math.max(0.1, ev.dur) + 0.1 then
+					if st.n * 0.02 >= sdur + 0.1 then
 						_TimerService:ClearTimer(tid)
 						if self._T.shakeTids ~= nil then self._T.shakeTids[tid] = nil end
 						log("[VRF] shake measured maxMove=" .. string.format("%.3f", st.maxD) .. " samples=" .. tostring(st.n))
@@ -1377,7 +1387,7 @@ script TowerPlayer extends AttackComponent
 				end, 0.02)
 				self._T.shakeTids[tid] = true
 			end
-			log("[VRF] shake scale=" .. string.format("%.3f", ev.scale) .. " dur=" .. string.format("%.2f", math.max(0.1, ev.dur)) .. " cam=" .. tostring(isvalid(cam)))
+			log("[VRF] shake scale=" .. string.format("%.3f", ev.scale) .. " dur=" .. string.format("%.2f", sdur) .. " cam=" .. tostring(isvalid(cam)))
 		elseif ev.kind == "screen" then
 			-- 전투 개편 B: 원본 screen 노드 = 화면 전체 연출 → 카메라 중앙에 고정, 다른 이펙트보다 위 층
 			-- Scale = 기본 화면 폭(12.8) 기준 배율, 확대·축소(ZoomRatio)로 보이는 폭이 달라지면 그만큼 곱한다
@@ -1397,10 +1407,74 @@ script TowerPlayer extends AttackComponent
 			_EffectService:PlayEffect(ev.clip, self.Entity, Vector3(wp.x + dx, wp.y + dy, wp.z), 0, sc, false, opts)
 		elseif ev.kind == "attachLoop" then
 			local serial = _EffectService:PlayEffectAttached(ev.clip, self.Entity, Vector3(dx, dy, 0), 0, sc, true, opts)
-			if ev.dur > 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, ev.dur) end
+			if ev.dur > 0 then _TimerService:SetTimerOnce(function() _EffectService:RemoveEffect(serial) end, ev.dur / rate) end
+			self._T.lastLoop = serial
 		else
 			_EffectService:PlayEffectAttached(ev.clip, self.Entity, Vector3(dx, dy, 0), 0, sc, false, opts)
 		end
+	end
+
+	@ExecSpace("Client")
+	method void ChannelPlay(string fxId, number prep, number sec, string sounds)
+		-- 채널링 연출: 준비 이펙트 → 진행 이펙트 반복 + 활 쏘는 자세 반복. 끝은 서버가 ChannelFxStop 으로 알린다.
+		self:ChannelFxClear()
+		for ruid in string.gmatch(sounds or "", "[^|]+") do _SoundService:PlaySound(ruid, 0.7) end
+		self._T.chanTok = (self._T.chanTok or 0) + 1
+		local tok = self._T.chanTok
+		local frames = { "shoot2:0:-" .. tostring(math.floor(prep * 500)), "shoot2:1:-" .. tostring(math.floor(prep * 500)) }
+		for i = 1, math.floor(sec / 0.125 + 0.5) do table.insert(frames, "shoot2:2:60|shoot2:3:65") end
+		self._T.motionEnd = _UtilLogic.ElapsedSeconds + prep + sec
+		self:WatchAvatar()
+		self:PlayAction(table.concat(frames, "|"), prep + sec, 1)
+		self._T.chanSeq = self.ActionSeq
+		local loop = nil
+		self._T.chanEnd = nil
+		for _, row in ipairs(self:SkillFxRows(fxId)) do
+			if row.kind == "attachLoop" then loop = row
+			elseif row.at <= 0 then self:PlayFxRow(row, 1, nil)
+			else self._T.chanEnd = row end
+		end
+		if loop == nil then return end
+		local lp = {}
+		for k, v in pairs(loop) do lp[k] = v end
+		-- 끝나는 때는 서버가 정한다 (시간으로 지우지 않음)
+		lp.dur = 0
+		_TimerService:SetTimerOnce(function()
+			if self._T.chanTok ~= tok or not isvalid(self.Entity) then return end
+			self:PlayFxRow(lp, 1, nil)
+			self._T.chanFx = self._T.lastLoop
+			log("[CHAN] client loop on serial=" .. tostring(self._T.chanFx))
+		end, prep)
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean ChannelFxClear()
+		-- 진행 이펙트를 지운다. 채널링 중이었으면 true.
+		local on = self._T.chanSeq ~= nil
+		self._T.chanTok = (self._T.chanTok or 0) + 1
+		if self._T.chanFx ~= nil then _EffectService:RemoveEffect(self._T.chanFx) end
+		self._T.chanFx = nil
+		return on
+	end
+
+	@ExecSpace("Client")
+	method void ChannelFxStop()
+		-- 채널링 끝·중단: 반복 이펙트 제거 + 종료 이펙트 + 자세 복구 (그사이 다른 동작이 시작됐으면 자세는 건드리지 않는다).
+		if not self:ChannelFxClear() then return end
+		local seq = self._T.chanSeq
+		self._T.chanSeq = nil
+		if self._T.chanEnd ~= nil then self:PlayFxRow(self._T.chanEnd, 1, nil) end
+		log("[CHAN] client loop off")
+		if self.ActionSeq ~= seq then return end
+		self.ActionSeq = self.ActionSeq + 1
+		self._T.motionEnd = _UtilLogic.ElapsedSeconds
+		self:SetBodySelector(true)
+		local sc = self.Entity.StateComponent
+		local ev = BodyActionStateChangeEvent()
+		ev.ActionState = MapleAvatarBodyActionState.Stand
+		if isvalid(sc) and sc.CurrentStateName == "DEAD" then ev.ActionState = MapleAvatarBodyActionState.Dead end
+		ev.needResetAction = true
+		self.Entity:SendEvent(ev)
 	end
 
 	@ExecSpace("Multicast")
@@ -1518,7 +1592,7 @@ script TowerPlayer extends AttackComponent
 			reset.needResetAction = true
 			self.Entity:SendEvent(reset)
 		end, math.max(0.1, duration / rate))
-		log("[VRF] skill action frames=" .. frames .. " dur=" .. tostring(duration))
+		log("[VRF] skill action frames=" .. string.sub(frames, 1, 80) .. " dur=" .. tostring(duration))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1611,7 +1685,9 @@ script TowerPlayer extends AttackComponent
 			-- 기본 공격은 지속 피해·스킬 피해 종류(dmgCtx)를 물려받지 않는다 (끝나면 원래 값 복구)
 			local prevSrc = mgr:SetHitSrc(self.Entity, "", false)
 			local prevCtx = mgr:SwapDmgCtx(nil)
+			mgr._T.basicHit = true
 			dmg = mgr:FinalDouble(dmg)
+			mgr._T.basicHit = nil
 			mgr:SwapDmgCtx(prevCtx)
 			mgr:ClearHitSrc(prevSrc)
 		end

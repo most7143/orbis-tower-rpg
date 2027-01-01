@@ -133,6 +133,9 @@ script TowerRunManager extends Component
 	-- 스킬 시뮬레이션 파티 표시: "직업,체력%,보호막,쓰러짐,공격력,치명,피해,치명 피해,속도,받는 피해,오르내림 6자;..."
 	@Sync
 	property string SimParty = ""
+	-- 스킬 시뮬레이션에서 고른 펫: "레벨|P21,P30"
+	@Sync
+	property string SimPets = ""
 	-- 심연 판 (Docs/Plans/20261212-Abyss-Accessory-Set.md 6절, RunMode "abyss"): 깊이(0 = 심연 아님)·구역 이름·적 체력 배율(툴팁)·판 끝 드롭 "Id:새로:코인,..."·클리어 코인
 	@Sync
 	property integer AbyssDepth = 0
@@ -512,7 +515,36 @@ script TowerRunManager extends Component
 	@Sync
 	property string PetSkillMsg = ""
 	-- 2026-12-16 3차: 파티 가운데 시전 이펙트(메이플 용사 여신·타임 리프)가 파티와 이름표를 다 덮어 크기·투명도를 줄인다(원본 형태 그대로)
-	property number PetPartyFxScale = 0.6
+	property number PetPartyFxScale = 1
+	-- 펫 개편(2026-12-31): 말풍선(배율·글자 크기·글자 높이·펫 발밑에서 말풍선 아래까지·왼쪽 한계·나타남/사라짐 초·이펙트보다 먼저 뜨는 시간)
+	property number PetBalloonScale = 1.5
+	property number PetBalloonFont = 1.6
+	property number PetBalloonTextY = 0
+	property number PetBalloonY = 0.4
+	property number PetBalloonIn = 0.15
+	property number PetBalloonOut = 0.25
+	property number PetShoutLead = 0.15
+	-- 펫 스킬 이펙트 크기·자리 (원본 그림을 화면에 맞춘 배율)
+	property number PetHitFxScale = 1
+	property number PetRoarScale = 1
+	property number PetRoarY = 0.3
+	property number PetStarScale = 1
+	property boolean PetStarFlip = false
+	property number PetStarX = 2.5
+	property number PetStarY = 0
+	property number PetReaperScale = 1
+	property number PetUnicornScale = 1
+	property number PetUnicornX = 0
+	property number PetKnockDist = 0.6
+	property number PetTreeScale = 1
+	property number PetTreeX = 0
+	property number PetTreeY = 0.35
+	property number PetTreeGrow = 2.4
+	property integer PetBackOrder = 0
+	property number PetZodiacScale = 1
+	property number PetZodiacY = -0.6
+	property number PetStopScale = 1.5
+	property number PetStopY = -0.9
 	property number PetPartyFxAlpha = 0.85
 	-- 특성 '축복 강화'(BlessPower) 이번 판 값: 축복 카드가 배율 적용 수치를 그리도록 동기화 (2026-12-15 다듬기 P1)
 	@Sync
@@ -613,7 +645,7 @@ script TowerRunManager extends Component
 	@Sync
 	property boolean MonsterBoss = false
 	-- 정예·보스 능력치 배율 (사용자 확정 2026-11-21): 정예 공격·방어 2배·체력 5배 + 접두사, 보스 공격·방어 3배·체력 20배·크기 1.5배
-	property number EliteAtkMul = 2
+	property number EliteAtkMul = 1.7
 	property number EliteDefMul = 2
 	property number EliteHpMul = 5
 	property number BossAtkMul = 3
@@ -1048,6 +1080,8 @@ script TowerRunManager extends Component
 	-- 기본 공격 동작 1회 길이(초, 공격 속도 배율 1 기준). 공격 속도 배율로 나눈 값이 실제 동작 길이이자 다음 기본 공격까지의 시간.
 	-- 2026-12-25 사용자 확정: 1.2 → 1.0 (주기와 동작 길이가 함께 1초. BasicDmgMul 은 그대로라 기본 공격 화력 약 20% 상승은 의도). RunConfig BasicAttackTime
 	property number BasicAttackTime = 0.9
+	-- 채널링 스킬(폭풍의 시) 진행 시간(초). RunConfig ChannelSec
+	property number ChannelSec = 5
 	-- 기본 공격 피해 배율 (2026-12-13): 쿨타임이 없어져 기본 공격 횟수가 약 2~2.5배가 된 만큼 1타 피해를 줄여 전체 화력을 비슷하게 유지
 	property number BasicDmgMul = 0.45
 	-- 동작 없는 스킬(버프 등)을 연달아 쓸 때 최소 간격 (초)
@@ -1060,8 +1094,8 @@ script TowerRunManager extends Component
 	-- 구성원 사이 간격 (구성원 1 뒤로 2번, 그 뒤로 3번)
 	property number CompanionGap = 0.45
 	-- 펫 P-C: 장착 펫(최대 3)이 파티 맨 뒤에 줄지어 따라 걷는다 (시각 전용, 포탈 모델 재사용). 첫 펫 간격 / 펫끼리 간격 / 걷기 속도 / 크기
-	property number PetFirstGap = 0.45
-	property number PetGap = 0.35
+	property number PetFirstGap = 0.3
+	property number PetGap = 0.17
 	property number PetWalkSpeed = 2.2
 	property number PetScale = 1
 	property number ReviveHpPct = 30
@@ -2113,6 +2147,7 @@ script TowerRunManager extends Component
 		if self:AccDarkHidden(comp) then return end
 		if self:TryBlock(comp) then return end
 		if self:IsHeroRun() and hero ~= nil and hero:IsInvuln() then return end
+		damage = self:PetFirstGuard(comp, damage)
 		local sh = self._T.mateShield or {}
 		local shield = sh[i] or 0
 		if shield > 0 then
@@ -2243,6 +2278,7 @@ script TowerRunManager extends Component
 		self.StageAtkLast = n("StageAtkLast", self.StageAtkLast)
 		-- 2026-12-25 전투 템포: 기본 공격 길이·스테이지 사이 휴식·다음 몬스터 대기
 		self.BasicAttackTime = math.max(0.1, n("BasicAttackTime", self.BasicAttackTime))
+		self.ChannelSec = math.max(0.5, n("ChannelSec", self.ChannelSec))
 		self.ShopRestSec = math.max(0, n("ShopRestSec", self.ShopRestSec))
 		self.ShopTutTimeout = math.max(5, n("ShopTutTimeout", self.ShopTutTimeout))
 		self.NextSpawnDelay = math.max(0, n("NextSpawnDelay", self.NextSpawnDelay))
@@ -3002,6 +3038,7 @@ script TowerRunManager extends Component
 		if not isvalid(e) then return end
 		-- 돌파의 죽음 반응(번짐·터짐): 상태이상이 정리되기 전에
 		_BreakLogic:OnKill(self, e)
+		self:PetOnKill(e)
 		for _, a in ipairs(self:Actors()) do
 			local h = self:HeroOf(a)
 			if h ~= nil and h.JobId == "NightLord" then
@@ -3303,9 +3340,10 @@ script TowerRunManager extends Component
 			if c.type == effType then total = total + c.value end
 		end
 		if effType == "MesoPct" then total = total + self:GoddessBonus(nil, effType) end
-		-- 펫 P-C: 회피율(디노 걸)·판 안 은메소 획득(눈냥냥)은 파티 공용 Bonus 경로로
+		-- 펫 P-C: 회피율(디노 걸)은 파티 공용 Bonus 경로로
 		if effType == "Evade" then total = total + self:PetEffect("Evade") end
-		if effType == "MesoPct" then total = total + self:PetEffect("MesoPct") end
+		-- 펫 개편(2026-12-31): 피에르(일반 몬스터 피해)·아이스드래곤(지속 피해)
+		if effType == "NormalDmg" or effType == "DotDmg" then total = total + self:PetEffect(effType) end
 		-- 효과 키 통일(2026-12-12): 세레나(클리어 회복)도 유물·각인과 같은 ClearHeal(최대 체력 %)로 합산
 		if effType == "ClearHeal" then total = total + self:PetEffect("ClearHeal") end
 		-- 마족 메투스(StartMeso) = 판 시작 은메소 (2026-12-31, 옛 진열 황금 확률)
@@ -3568,7 +3606,7 @@ script TowerRunManager extends Component
 		end
 		for i = 1, 3 do cards[i] = take(pools[i] or {}) end
 		-- 펫 P-C: 쁘띠 초롱(돌파 선택지 +v) — 4번째 이후 칸은 아무 구성원 돌파로 채운다 (화면은 지금 3장까지만 표시: TarotUI 카드 추가 필요)
-		local cardN = 3 + math.max(0, math.min(1, math.floor(self:PetEffect("BreakChoice") + 0.5)))
+		local cardN = 3 + self:PetBreakExtra()
 		-- 빈 칸은 다른 구성원 돌파로 채움
 		local all = {}
 		for _, list in ipairs(pools) do
@@ -3696,7 +3734,7 @@ script TowerRunManager extends Component
 			-- 3인 파티: 돌파는 전투 스테이지가 끝날 때마다 1번 (설계 문서 2-10)
 			-- 4단계: 각인 '선행 학습'(StartLevel) = 판 시작 돌파 선택 +v회
 			-- 펫 P-C: 초용(판 시작 돌파 +v회)
-			self.PendingPicks = math.max(0, math.floor(self:Bonus("StartLevel") + self:PetEffect("StartBreak") + 0.5))
+			self.PendingPicks = math.max(0, math.floor(self:Bonus("StartLevel") + 0.5))
 			-- 보스 개편 B5: 보스전은 판 안 성장 없음 (판 시작 돌파도 없음)
 			if self.RunMode == "boss" then
 				self.PendingPicks = 0
@@ -4348,6 +4386,8 @@ script TowerRunManager extends Component
 		-- 판 시작: PlayerPet.PetRunData()를 이번 판 값으로 고정한다 (보유 공격력% 합, 장착 펫 특수 효과 합, 장착 펫 클립). 없으면 빈 값.
 		self._T.petRun = { atkPct = 0, eff = {}, pets = {} }
 		self._T.petReviveUsed = false
+		self._T.petClearAtk = 0
+		self._T.petGuarded = {}
 		self:PetSkillLoad(nil)
 		self._T.petLogged = {}
 		local player = self._T.player
@@ -4356,14 +4396,11 @@ script TowerRunManager extends Component
 			log_warning("[VRF] pet run data missing")
 			return
 		end
-		local d = pet:PetRunData()
+		local d = nil
+		-- 스킬 시뮬레이션: 계정 장착 대신 화면에서 고른 펫 (저장은 그대로)
+		if self._T.sim ~= nil then d = pet:PetSimData(self._T.sim.pets, self._T.sim.petLv) else d = pet:PetRunData() end
 		if d == nil then return end
 		self._T.petRun = { atkPct = tonumber(d.atkPct) or 0, eff = d.eff or {}, pets = d.pets or {} }
-		if self._T.sim ~= nil then
-			-- 스킬 시뮬레이션: 펫 능력치는 그대로, 따라다니는 펫과 펫 스킬은 없음(고른 직업의 이펙트만 보이게)
-			self._T.petRun.pets = {}
-			return
-		end
 		local es = {}
 		for k, v in pairs(self._T.petRun.eff) do table.insert(es, k .. ":" .. tostring(v)) end
 		local ids = {}
@@ -4393,7 +4430,7 @@ script TowerRunManager extends Component
 		-- AccessoryBonus 경로에 더할 펫 값 (구성원 전원 공통): 보유 공격력% + 장착 펫 특수 효과 중 장신구·잠재와 이름이 같은 효과.
 		if key == "AtkPct" then
 			local pr = self._T.petRun
-			return pr ~= nil and (tonumber(pr.atkPct) or 0) or 0
+			return (pr ~= nil and (tonumber(pr.atkPct) or 0) or 0) + self:PetEffect("AtkPct")
 		end
 		if key == "HpPct" or key == "DefPct" or key == "Crit" or key == "CritDmg" or key == "DmgReduce" or key == "SkillDmg" or key == "EliteDmg" or key == "CdReduce" or key == "Speed" or key == "LifestealPct" then
 			return self:PetEffect(key)
@@ -4402,14 +4439,12 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer PetStoneExtra()
-		-- 마족 메투스(StoneGainPct): 돌파석을 얻을 때 v% 확률로 1개 더.
-		local pct = self:PetEffect("StoneGainPct")
-		if pct > 0 and _UtilLogic:RandomDouble() * 100 < pct then
-			log("[VRF] pet stone extra pct=" .. tostring(pct))
-			return 1
-		end
-		return 0
+	method integer PetBreakExtra()
+		-- 쁘띠 초롱(BreakChoice): v% 확률로 돌파 선택지 1장 더.
+		local pct = self:PetEffect("BreakChoice")
+		local n = (pct > 0 and _UtilLogic:RandomDouble() * 100 < pct) and 1 or 0
+		if pct > 0 then log("[VRF] pet break extra pct=" .. tostring(pct) .. " n=" .. tostring(n)) end
+		return n
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4518,7 +4553,11 @@ script TowerRunManager extends Component
 				end
 				local sr = p.ent.SpriteRendererComponent
 				if isvalid(sr) then
-					if moving ~= p.moving then
+					local posing = (p.poseLeft or 0) > 0
+					if posing then p.poseLeft = p.poseLeft - delta end
+					local poseEnd = posing and p.poseLeft <= 0
+					-- 시전 동작 중에는 걷기·서기로 바꾸지 않고, 끝나는 프레임에 지금 상태의 클립으로 되돌린다
+					if poseEnd or (moving ~= p.moving and not posing) then
 						local ruid = moving and p.move or p.stand
 						if ruid ~= "" and sr.SpriteRUID ~= ruid then sr.SpriteRUID = ruid end
 					end
@@ -4532,15 +4571,15 @@ script TowerRunManager extends Component
 		end
 	end
 
-	-- ───────────────────────── 펫 스킬 (2026-12-16, Docs/Plans/20261216-Pet-Skills.md) ─────────────────────────
-	-- 유니크 펫 = 액티브 1개, 레전더리 = 고유 패시브(기존 특수 효과) + 액티브 1개. 장착 칸 펫만, 전투(FIGHT) 중에만 타이머가 돈다.
-	-- 이 덩어리(PetSkill*)만 펫 스킬 코드다. 기존 함수에 넣은 연결은 LoadPetRun·ClearPets·OnUpdate·보스 등장(MonsterBoss 정하는 곳) 한 줄씩.
+	-- ───────────────────────── 펫 스킬 (2026-12-31 개편, Docs/Plans/20261231-Pet-Rework.md) ─────────────────────────
+	-- 유니크 펫 = 스킬 1개, 레전더리 = 고유 효과(PetEffect 키) + 스킬 1개. 장착 칸 펫만, 전투(FIGHT) 중에만 타이머가 돈다.
+	-- 순서: 외침 말풍선 → PetShoutLead 초 뒤 PetSkillDo(이펙트·효과). 이 덩어리(PetSkill*·PetBalloon*·PetTree*·PetStop*)만 펫 스킬 코드다.
 
 	@ExecSpace("ServerOnly")
 	method void PetSkillLoad(table d)
 		-- 판 시작: 장착 펫 액티브 목록·설정을 이번 판 값으로 고정 (남은 시간 = 첫 발동 대기).
 		local list = {}
-		local cfg = { firstCd = 3, bossCd = 1, gap = 1.2, healRatio = 0.4, execPct = 20, iconRise = 0.3, iconTime = 0.9 }
+		local cfg = { firstCd = 3, bossCd = 1, gap = 1.2, execPct = 20, balloonTime = 1.2 }
 		if d ~= nil and d.cfg ~= nil then cfg = d.cfg end
 		if d ~= nil then
 			for _, s in ipairs(d.skills or {}) do
@@ -4548,52 +4587,68 @@ script TowerRunManager extends Component
 				table.insert(list, s)
 			end
 		end
-		self._T.petSkill = { list = list, cfg = cfg, gapLeft = 0, floorBanner = {}, bossFor = nil }
+		self._T.petSkill = { list = list, cfg = cfg, gapLeft = 0, floorBanner = {}, bossFor = nil, started = false }
+		-- 첫 시전 때 그림이 늦게 뜨지 않게 이펙트·말풍선을 미리 불러온다
+		local pre = {}
+		for _, s in ipairs(list) do
+			for _, r in ipairs({ s.castFx or "", s.hitFx or "", s.hitFx2 or "", s.balloon or "", s.pose or "" }) do
+				if r ~= "" then table.insert(pre, r) end
+			end
+		end
+		local player = self._T.player
+		if #pre > 0 and isvalid(player) and isvalid(player.PlayerComponent) then
+			self:PetSkillPreload(table.concat(pre, ","), player.PlayerComponent.UserId)
+		end
 		local ids = {}
 		for _, s in ipairs(list) do table.insert(ids, s.skillId .. "=" .. tostring(s.value)) end
 		log("[VRF] pet skill load n=" .. tostring(#list) .. " " .. table.concat(ids, ","))
 	end
 
+	@ExecSpace("Client")
+	method void PetSkillPreload(string ids)
+		-- 클라이언트: 장착 펫 스킬 그림(시전·피격·말풍선)을 미리 불러온다. "+"·">"로 이어진 것도 하나씩.
+		local out = {}
+		for r in string.gmatch(ids, "[0-9a-f]+") do table.insert(out, r) end
+		if #out == 0 then return end
+		_ResourceService:PreloadAsync(out, function(result) log("[VRF] pet fx preloaded n=" .. tostring(#out)) end)
+	end
+
 	@ExecSpace("ServerOnly")
 	method void TickPetSkills(number delta)
-		-- 매 프레임: 머리 위 아이콘·프레임 이펙트 진행, 전투 중이면 쿨타임 감소·발동 (준비된 것 중 장착 칸 순서 첫 하나, 간격 PetSkillGap).
-		self:PetSkillTickFx(delta)
+		-- 매 프레임: 말풍선·나무·시간 정지 진행, 전투 중이면 쿨타임 감소·발동 (준비된 것 중 장착 칸 순서 첫 하나, 간격 PetSkillGap).
+		self:PetBalloonTick(delta)
+		self:PetTreeTick(delta)
+		self:PetStopTick()
 		local ps = self._T.petSkill
 		if ps == nil or #ps.list == 0 then return end
 		if self.RunState ~= "FIGHT" or self.PlayerDown then return end
+		if not ps.started then
+			ps.started = true
+			-- 판 시작 스킬(메투스 '메소 업'): 은메소는 판 시작에 이미 받았고, 첫 전투가 열릴 때 외친다
+			for _, s in ipairs(ps.list) do
+				if s.trigger == "Start" and self._T.sim == nil then
+					self:PetShout(s)
+					ps.gapLeft = ps.cfg.gap
+				end
+			end
+		end
 		ps.gapLeft = math.max(0, ps.gapLeft - delta)
 		for _, s in ipairs(ps.list) do
 			if s.left > 0 then s.left = math.max(0, s.left - delta) end
 		end
 		if ps.gapLeft > 0 then return end
 		for _, s in ipairs(ps.list) do
-			if s.left <= 0 and self:PetSkillReady(s) then
-				if self:CastPetSkill(s, false) then
-					s.left = s.cd
-					ps.gapLeft = ps.cfg.gap
-					return
-				end
+			if s.trigger == "Cd" and s.left <= 0 and self:CastPetSkill(s) then
+				s.left = s.cd
+				ps.gapLeft = ps.cfg.gap
+				return
 			end
 		end
-	end
-
-	@ExecSpace("ServerOnly")
-	method boolean PetSkillReady(table s)
-		-- 발동 조건: 대상(사거리 안 적)이 있어야 하고, 위기형(LowHp)은 살아 있는 구성원 중 체력 비율이 기준 이하인 사람이 있어야 한다.
-		if #self:PetSkillTargets() == 0 then return false end
-		if s.trigger == "LowHp" then
-			local ratio = self._T.petSkill.cfg.healRatio
-			for _, a in ipairs(self:Actors()) do
-				if not self:IsDown(a) and self:ActorHp(a) <= self:ActorMaxHp(a) * ratio then return true end
-			end
-			return false
-		end
-		return true
 	end
 
 	@ExecSpace("ServerOnly")
 	method void PetSkillBoss(Entity boss)
-		-- 보스 등장: 쿨타임형 스킬의 남은 시간을 PetSkillBossCd 이하로 당기고, 레전더리 배너를 다시 켠다 (같은 보스에 한 번).
+		-- 보스 등장: 스킬의 남은 시간을 PetSkillBossCd 이하로 당기고, 레전더리 배너를 다시 켠다 (같은 보스에 한 번).
 		local ps = self._T.petSkill
 		if ps == nil or #ps.list == 0 or (boss ~= nil and ps.bossFor == boss) then return end
 		ps.bossFor = boss
@@ -4608,11 +4663,9 @@ script TowerRunManager extends Component
 	method number PetSkillPower()
 		-- 펫 피해 기준 = 살아 있는 구성원 공격력 평균 (직업 피해 배율 없음).
 		local sum, n = 0, 0
-		for _, a in ipairs(self:Actors()) do
-			if not self:IsDown(a) then
-				sum = sum + self:ActorAtk(a)
-				n = n + 1
-			end
+		for _, a in ipairs(self:PetSkillAlive()) do
+			sum = sum + self:ActorAtk(a)
+			n = n + 1
 		end
 		if n == 0 then return self.PlayerAtk end
 		return sum / n
@@ -4644,21 +4697,26 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method boolean PetBossLike(Entity e)
+		-- 보스·보스 소환물인지 (밀어내기·즉사·시간 정지 규칙에서 구분).
+		if self._T.bossOf ~= nil and self._T.bossOf[e] == true then return true end
+		if self._T.summonOf ~= nil and self._T.summonOf[e] == true then return true end
+		return e == self._T.monster and self.MonsterBoss
+	end
+
+	@ExecSpace("ServerOnly")
 	method Vector3 PetSkillSpot(string kind, table targets, Entity petEnt)
-		-- 시전 이펙트 자리: enemies = 적 무리 x 평균·발 높이 / party = 구성원 x 평균·발 높이 / pet = 펫 발밑 / target = 첫 대상 몸 가운데.
+		-- 시전 이펙트 자리: pet = 펫 발밑(기본, 사용자 확정 2027-01-01) / party = 구성원 x 평균·발 높이 / enemies = 적 무리 x 평균·발 높이.
 		local player = self._T.player
 		local py = isvalid(player) and player.TransformComponent.WorldPosition.y or self.PlayerPos.y
 		if kind == "enemies" and #targets > 0 then
 			local sx = 0
 			for _, e in ipairs(targets) do sx = sx + e.TransformComponent.WorldPosition.x end
-			-- 용의 포효 원본 마법진은 아래쪽이 발밑보다 내려가 하단 HUD에 닿아서 0.3칸 올린다
-			return Vector3(sx / #targets, targets[1].TransformComponent.WorldPosition.y + 0.3, 0)
+			return Vector3(sx / #targets, targets[1].TransformComponent.WorldPosition.y, 0)
 		end
-		if kind == "target" and #targets > 0 then return self:MonHitPos(targets[1], 0) end
 		if kind == "pet" and isvalid(petEnt) then
-			-- 맨 뒤 펫은 왼쪽 체력 칸 밑이라 아이콘과 같은 왼쪽 한계를 둔다
 			local wp = petEnt.TransformComponent.WorldPosition
-			return Vector3(math.max(wp.x, self:PetSkillIconMinX()), wp.y, 0)
+			return Vector3(wp.x, wp.y, 0)
 		end
 		local alive = self:PetSkillAlive()
 		local sx = 0
@@ -4702,125 +4760,123 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
-	method void PetSkillFx(string fx, Vector3 pos, number scale, boolean flip, number alpha)
-		-- 이펙트 한 번: 애니메이션 클립이면 PlayEffect, "ruid@ms|..." 이면 업로드한 원본 프레임을 순서대로 바꿔 그린다(위협). alpha = 투명도(1 = 원본).
-		if fx == nil or fx == "" then return end
-		if string.find(fx, "@", 1, true) == nil then
-			_EffectService:PlayEffect(fx, self._T.player, pos, 0, Vector3(scale, scale, 1), false, { FlipX = flip, Alpha = alpha })
-			return
-		end
-		local frames = {}
-		for part in string.gmatch(fx, "[^|]+") do
-			local r, ms = string.match(part, "^([^@]+)@(%d+)$")
-			if r ~= nil then table.insert(frames, { ruid = r, t = (tonumber(ms) or 100) / 1000 }) end
-		end
-		if #frames == 0 then return end
-		local ent = _SpawnService:SpawnByModelId(self.PortalModelId, "PetSkillFx", pos, self.Entity)
-		if not isvalid(ent) then return end
-		local pc = ent:GetComponent("script.TowerPortal")
-		if pc ~= nil then pc:Setup(0, "pet", "", frames[1].ruid) end
-		ent.TransformComponent.Scale = Vector3(scale, scale, 1)
-		local sr = ent.SpriteRendererComponent
-		if isvalid(sr) then
-			sr.FlipX = flip
-			sr.OrderInLayer = sr.OrderInLayer + 20
-		end
-		if self._T.petFx == nil then self._T.petFx = {} end
-		table.insert(self._T.petFx, { ent = ent, frames = frames, i = 1, t = frames[1].t })
+	method table PetFxList(string s, string sep)
+		-- "ruid+ruid"(겹쳐 재생)·"ruid>ruid>ruid"(시작·유지·끝)를 목록으로.
+		local out = {}
+		for r in string.gmatch(s or "", "[^" .. sep .. "]+") do table.insert(out, r) end
+		return out
 	end
 
 	@ExecSpace("ServerOnly")
-	method void PetSkillIcon(string petId, string ruid)
-		-- 시전한 펫 머리 위에 스킬 아이콘: 0.15초 페이드 인 → 위로 PetIconRise 칸 올라가며 사라짐 (크기 변화 없음). 펫마다 하나를 재사용.
-		local pet = self:PetSkillPetEnt(petId)
-		if not isvalid(pet) or ruid == "" then return end
-		if self._T.petIcons == nil then self._T.petIcons = {} end
-		local ic = self._T.petIcons[petId]
-		if ic == nil or not isvalid(ic.ent) then
+	method integer PetSkillFx(string fx, Vector3 pos, number scale, boolean flip, number alpha, boolean loop, integer back)
+		-- 이펙트 한 번(loop = 반복). back = 1 이면 파티 뒤 층, 2 이면 몬스터·파티보다 앞. 재생 번호를 돌려준다(없으면 0).
+		if fx == nil or fx == "" then return 0 end
+		local opts = { FlipX = flip, Alpha = alpha }
+		if back ~= 0 then
+			-- 플레이어는 "MapLayer0", 동료는 "Default"(더 앞 층)에 그려진다 → 뒤 = MapLayer0 의 플레이어·몬스터 아래, 앞 = Default 맨 앞
+			opts.SortingLayer = back == 1 and "MapLayer0" or "Default"
+			opts.OrderInLayer = back == 1 and self.PetBackOrder or 24
+		end
+		local n = _EffectService:PlayEffect(fx, self._T.player, pos, 0, Vector3(scale, scale, 1), loop, opts)
+		return n or 0
+	end
+
+	-- ─── 말풍선 ───
+
+	@ExecSpace("ServerOnly")
+	method void PetShout(table s)
+		-- 펫 머리 위에 그 펫의 원본 말풍선과 외침: 살짝 올라오며 나타남 → 유지 → 위로 가며 사라짐(크기 변화 없음). 펫마다 하나를 다시 쓴다.
+		local pet = self:PetSkillPetEnt(s.id)
+		if not isvalid(pet) or (s.balloon or "") == "" then return end
+		if self._T.petBalloons == nil then self._T.petBalloons = {} end
+		-- 다른 펫의 말풍선이 아직 떠 있으면 바로 사라지는 단계로 넘겨 겹치지 않게 한다
+		local holdEnd = self.PetBalloonIn + self._T.petSkill.cfg.balloonTime
+		for id, b in pairs(self._T.petBalloons) do
+			if id ~= s.id and b.on and b.t < holdEnd then b.t = holdEnd end
+		end
+		local bal = self._T.petBalloons[s.id]
+		if bal == nil or not isvalid(bal.ent) then
 			local wp = pet.TransformComponent.WorldPosition
-			local ent = _SpawnService:SpawnByModelId(self.PortalModelId, "PetSkillIcon", Vector3(wp.x, wp.y + 0.6, 0), self.Entity)
+			local ent = _SpawnService:SpawnByModelId(self.PortalModelId, "PetBalloon", Vector3(wp.x, wp.y + 1, 0), self.Entity)
 			if not isvalid(ent) then return end
+			ent.TransformComponent.Scale = Vector3(self.PetBalloonScale, self.PetBalloonScale, 1)
 			local pc = ent:GetComponent("script.TowerPortal")
-			if pc ~= nil then pc:Setup(0, "pet", "", ruid) end
-			ent.TransformComponent.Scale = Vector3(self:PetSkillIconScale(), self:PetSkillIconScale(), 1)
-			local sr0 = ent.SpriteRendererComponent
-			if isvalid(sr0) then sr0.OrderInLayer = sr0.OrderInLayer + 30 end
-			ic = { ent = ent }
-			self._T.petIcons[petId] = ic
+			if pc ~= nil then
+				pc.LabelSize = self.PetBalloonFont
+				pc.LabelY = self.PetBalloonTextY
+				pc:Setup(0, "balloon", s.shout or "", s.balloon)
+			end
+			bal = { ent = ent }
+			self._T.petBalloons[s.id] = bal
 		end
-		local sr = ic.ent.SpriteRendererComponent
-		if isvalid(sr) then
-			sr.SpriteRUID = ruid
-			sr.Color = Color(1, 1, 1, 0)
-		end
-		ic.pet = pet
-		ic.t = 0
-		ic.on = true
-		if not ic.ent.Enable then ic.ent:SetEnable(true) end
-	end
-
-	method number PetSkillIconScale()
-		-- 머리 위 아이콘 크기 (원본 32px 기준 배율).
-		return 1.1
+		bal.pet = pet
+		bal.box = s.box or {}
+		bal.head = (s.headY or 40) / 100 * self.PetScale + 0.03
+		bal.color = self:PetHexColor(s.color or "FFFFFF")
+		bal.t = 0
+		bal.on = true
+		self:PetBalloonDraw(bal)
+		if not bal.ent.Enable then bal.ent:SetEnable(true) end
+		self:PetCastPose(s)
+		log("[VRF] pet shout " .. s.id .. " " .. tostring(s.shout))
 	end
 
 	@ExecSpace("ServerOnly")
-	method number PetSkillIconMinX()
-		-- 머리 위 아이콘이 화면 왼쪽 체력 칸에 가리지 않는 가장 왼쪽 x (맨 왼쪽 살아 있는 구성원 - 0.55칸).
-		local minX = nil
-		for _, a in ipairs(self:PetSkillAlive()) do
-			local x = a.TransformComponent.WorldPosition.x
-			if minX == nil or x < minX then minX = x end
-		end
-		if minX == nil then return -999 end
-		return minX - 0.55
-	end
-
-	@ExecSpace("ServerOnly")
-	method void PetSkillTickFx(number delta)
-		-- 머리 위 아이콘(펫을 따라 올라가며 페이드)과 프레임 이펙트 진행.
-		local ps = self._T.petSkill
-		local cfg = ps ~= nil and ps.cfg or { iconRise = 0.3, iconTime = 0.9 }
-		for _, ic in pairs(self._T.petIcons or {}) do
-			if ic.on and isvalid(ic.ent) then
-				ic.t = ic.t + delta
-				local k = math.min(1, ic.t / math.max(0.1, cfg.iconTime))
-				local a = 1
-				if ic.t < 0.15 then a = ic.t / 0.15 elseif k > 0.55 then a = math.max(0, 1 - (k - 0.55) / 0.45) end
-				if isvalid(ic.pet) then
-					-- 원본 스킬 아이콘(32px)은 기준점이 왼쪽 아래라 크기 절반만큼 빼서 가운데를 펫 머리 위에 맞춘다.
-					-- 맨 뒤 펫은 왼쪽 구성원 체력 칸 밑으로 들어가므로 맨 왼쪽 구성원 - PetIconMinGap 보다 왼쪽으로 가지 않게 한다.
-					local wp = ic.pet.TransformComponent.WorldPosition
-					local half = 0.16 * self:PetSkillIconScale()
-					local cx = math.max(wp.x, self:PetSkillIconMinX())
-					ic.ent.TransformComponent.WorldPosition = Vector3(cx - half, wp.y + 0.6 + cfg.iconRise * k - half, wp.z)
-				end
-				local sr = ic.ent.SpriteRendererComponent
-				if isvalid(sr) then sr.Color = Color(1, 1, 1, a) end
-				if k >= 1 then
-					ic.on = false
-					ic.ent:SetEnable(false)
-				end
+	method void PetCastPose(table s)
+		-- 시전 동작: 그 펫의 원본 동작 클립(PetSkillTable CastPoseRUID)을 CastPoseTime 초 보여 주고 TickPets가 서기·걷기로 되돌린다.
+		if (s.pose or "") == "" then return end
+		for _, p in ipairs(self._T.petEnts or {}) do
+			if p.id == s.id and isvalid(p.ent) then
+				p.pose = s.pose
+				p.poseLeft = s.poseTime or 1.4
+				p.ent.SpriteRendererComponent.SpriteRUID = s.pose
 			end
 		end
-		local fx = self._T.petFx
-		if fx == nil then return end
-		for i = #fx, 1, -1 do
-			local f = fx[i]
-			if not isvalid(f.ent) then
-				table.remove(fx, i)
-			else
-				f.t = f.t - delta
-				if f.t <= 0 then
-					f.i = f.i + 1
-					if f.i > #f.frames then
-						f.ent:Destroy()
-						table.remove(fx, i)
-					else
-						f.t = f.t + f.frames[f.i].t
-						local sr = f.ent.SpriteRendererComponent
-						if isvalid(sr) then sr.SpriteRUID = f.frames[f.i].ruid end
-					end
+	end
+
+	@ExecSpace("ServerOnly")
+	method Color PetHexColor(string hex)
+		-- "RRGGBB" → Color.
+		local function v(i) return (tonumber(string.sub(hex, i, i + 1), 16) or 255) / 255 end
+		return Color(v(1), v(3), v(5), 1)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetBalloonDraw(table b)
+		-- 말풍선 자리·투명도. box = 글자 칸 가운데에서 위·꼬리 끝·왼쪽·오른쪽까지 px, 다섯째 = 꼬리의 가로 자리(가운데 기준).
+		-- 꼬리가 왼쪽에 달려 있어(2027-01-01) 말풍선은 펫 머리에서 오른쪽으로 펼쳐진다: 화면 왼쪽 체력 칸에 가리지 않고 꼬리는 늘 그 펫을 가리킨다.
+		if not isvalid(b.ent) or not isvalid(b.pet) then return end
+		local inT, hold, outT = self.PetBalloonIn, self._T.petSkill.cfg.balloonTime, self.PetBalloonOut
+		local a, dy = 1, 0
+		if b.t < inT then
+			a = b.t / inT
+			dy = -0.12 * (1 - a) * (1 - a)
+		elseif b.t > inT + hold then
+			local k = math.min(1, (b.t - inT - hold) / outT)
+			a = 1 - k
+			dy = 0.15 * k
+		end
+		local px = self.PetBalloonScale / 100
+		local wp = b.pet.TransformComponent.WorldPosition
+		local down = (b.box[2] or 24) * px
+		local x = wp.x - (b.box[5] or 0) * px
+		b.ent.TransformComponent.WorldPosition = Vector3(x, wp.y + math.max(self.PetBalloonY, b.head) + down + dy, wp.z)
+		local sr = b.ent.SpriteRendererComponent
+		if isvalid(sr) then sr.Color = Color(1, 1, 1, a) end
+		local tx = b.ent.TextRendererComponent
+		if isvalid(tx) then tx.FontColor = Color(b.color.r, b.color.g, b.color.b, a) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetBalloonTick(number delta)
+		-- 떠 있는 말풍선 진행.
+		for _, b in pairs(self._T.petBalloons or {}) do
+			if b.on and isvalid(b.ent) then
+				b.t = b.t + delta
+				self:PetBalloonDraw(b)
+				if b.t >= self.PetBalloonIn + self._T.petSkill.cfg.balloonTime + self.PetBalloonOut then
+					b.on = false
+					b.ent:SetEnable(false)
 				end
 			end
 		end
@@ -4828,169 +4884,152 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void PetSkillClearFx()
-		-- 머리 위 아이콘·프레임 이펙트 엔티티 제거 (ClearPets에서 함께).
-		for _, ic in pairs(self._T.petIcons or {}) do
-			if isvalid(ic.ent) then ic.ent:Destroy() end
+		-- 말풍선·나무·시간 정지를 모두 지운다 (ClearPets·시뮬레이션 다시 만들기에서).
+		for _, b in pairs(self._T.petBalloons or {}) do
+			if isvalid(b.ent) then b.ent:Destroy() end
 		end
-		self._T.petIcons = {}
-		for _, f in ipairs(self._T.petFx or {}) do
-			if isvalid(f.ent) then f.ent:Destroy() end
-		end
-		self._T.petFx = {}
+		self._T.petBalloons = {}
+		local tr = self._T.petTree
+		if tr ~= nil and tr.serial ~= 0 then _EffectService:RemoveEffect(tr.serial) end
+		self._T.petTree = nil
+		local st = self._T.petStop
+		if st ~= nil and st.serial ~= 0 then _EffectService:RemoveEffect(st.serial) end
+		self._T.petStop = nil
+		self._T.petCastTok = (self._T.petCastTok or 0) + 1
 	end
 
+	-- ─── 시전 ───
+
 	@ExecSpace("ServerOnly")
-	method integer PetSkillHit(Entity e, integer dmg, string hitFx)
+	method integer PetSkillHit(Entity e, integer dmg, string hitFx, string petId)
 		-- 펫 피해 1회: 타격 주인 없음(직업 배율 X)·치명타 없음, 받는 피해 증가·섬멸은 기존 ApplySplashDamage 경로 그대로.
 		if not isvalid(e) or dmg <= 0 then return 0 end
 		local prevSrc = self:SetHitSrc(nil, "pet", false)
 		local prevCtx = self:SwapDmgCtx({ aoe = true })
+		local prevNo = self._T.simNo
+		if self._T.sim ~= nil then self._T.simNo = "PET_" .. petId end
+		if hitFx ~= "" then _EffectService:PlayEffect(hitFx, e, self:MonHitPos(e, 10), 0, Vector3(self.PetHitFxScale, self.PetHitFxScale, 1), false, { FlipX = true }) end
 		self:ApplySplashDamage(e, dmg, false, 0)
+		self._T.simNo = prevNo
 		self:SwapDmgCtx(prevCtx)
 		self:ClearHitSrc(prevSrc)
-		if hitFx ~= "" and isvalid(e) then _EffectService:PlayEffect(hitFx, e, self:MonHitPos(e, 10), 0, Vector3(1, 1, 1), false, { FlipX = true }) end
 		return dmg
 	end
 
 	@ExecSpace("ServerOnly")
-	method boolean CastPetSkill(table s, boolean debug)
-		-- 펫 스킬 발동: 스킬별 효과 → 시전·대상 이펙트, 소리, 머리 위 아이콘, 레전더리 배너. 대상이 없으면 false.
-		local targets = self:PetSkillTargets()
-		if #targets == 0 then return false end
-		local v = s.value
-		local id = s.skillId
-		local petEnt = self:PetSkillPetEnt(s.id)
-		local alive = self:PetSkillAlive()
-		local castPos = self:PetSkillSpot(s.castPos or "", targets, petEnt)
-		local castFlip = s.castPos == "enemies" or s.castPos == "target"
-		local n = 0
-		if id == "PS22" then
-			-- 사신의 낫: 맨 앞(없으면 대기열 체력 최저) 1명. 쓰는 대상만 이펙트 자리로.
-			local t = targets[1]
-			if t ~= self._T.monster then
-				local best, bestHp = nil, 0
-				for _, e in ipairs(targets) do
-					local mc = e:GetComponent("script.TowerMonster")
-					if mc ~= nil and (best == nil or mc.Hp < bestHp) then best, bestHp = e, mc.Hp end
-				end
-				if best ~= nil then t = best end
-			end
-			targets = { t }
-			-- 원본 낫 이펙트는 기준점이 오른쪽 아래(앞쪽으로 휘두름)라 오른쪽으로 뒤집으면 기준점 앞쪽에 그려진다 → 대상보다 조금 뒤에 둬서 낫이 대상 위를 지나가게 한다
-			local tp = t.TransformComponent.WorldPosition
-			castPos = Vector3(tp.x - 1.1, tp.y, 0)
-		end
-		-- 크기: 위협 유령(원본 466px)·사신의 낫(원본 452px)은 화면을 너무 덮어 줄인다
-		local castScale = 1
-		local castAlpha = 1
-		if id == "PS17" then castScale = 0.6 elseif id == "PS22" then castScale = 0.8 end
-		if s.castPos == "party" then
-			castScale = self.PetPartyFxScale
-			castAlpha = self.PetPartyFxAlpha
-		end
-		if castPos ~= nil then
-			self:PetSkillFx(s.castFx or "", castPos, castScale, castFlip, castAlpha)
-			log("[VRF] pet cast fx id=" .. tostring(id) .. " pos=" .. tostring(s.castPos) .. " scale=" .. tostring(castScale) .. " alpha=" .. tostring(castAlpha))
-		end
-		if id == "PS16" then
-			local dmg = math.max(1, math.floor(self:PetSkillPower() * v / 100 + 0.5))
-			for _, e in ipairs(targets) do
-				self:PetSkillHit(e, dmg, s.hitFx or "")
-				n = n + 1
-			end
-			self:PetSkillSfx(s.sfxUse)
-			log("[VRF] pet skill dmg id=PS16 power=" .. tostring(math.floor(self:PetSkillPower())) .. " dmg=" .. tostring(dmg))
-		elseif id == "PS17" then
-			for _, e in ipairs(targets) do
-				self:AddVuln(e, "pet", v, s.dur)
-				local mp = self:MonHitPos(e, 0)
-				local top = self:MonHeadY(e, 1.0)
-				self:PetSkillFx(s.hitFx or "", Vector3(mp.x, top + 0.15, 0), 1.3, false, 1)
-				n = n + 1
-			end
-			self:PetSkillSfx(s.sfxUse)
-		elseif id == "PS18" then
-			for _, a in ipairs(alive) do
-				self:HealActor(a, self:ActorMaxHp(a) * v / 100)
-				if s.hitFx ~= "" then _EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-				n = n + 1
-			end
-			self:PetSkillSfx(s.sfxUse)
-		elseif id == "PS19" then
-			self:ReduceCooldowns(v)
-			for _, h in ipairs(self:Heroes()) do
-				h:PetCdCut(v)
-				n = n + 1
-			end
-			for _, a in ipairs(alive) do
-				if s.hitFx ~= "" then _EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-			end
-			self:PetSkillSfx(s.sfxUse)
-		elseif id == "PS20" then
-			for _, a in ipairs(alive) do
-				local amount = math.floor(self:ActorMaxHp(a) * v / 100 + 0.5)
-				local add = math.max(0, amount - self:ShieldOf(a))
-				if add > 0 then self:AddShield(a, add) end
-				if s.hitFx ~= "" then _EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-				n = n + 1
-			end
-			self:PetSkillSfx(s.sfxUse)
-			log("[VRF] pet skill shield v=" .. tostring(v) .. " p1=" .. tostring(math.floor(self:ShieldOf(alive[1] or self._T.player))))
-		elseif id == "PS21" then
-			self:AddBuff("petLantern", "PartyDmg", v, s.dur, 0)
-			for _, a in ipairs(alive) do
-				if s.hitFx ~= "" then _EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-				n = n + 1
-			end
-			self:PetSkillSfx(s.sfxUse)
-		elseif id == "PS22" then
-			local e = targets[1]
-			local dmg = math.max(1, math.floor(self:PetSkillPower() * v / 100 + 0.5))
-			self:PetSkillHit(e, dmg, s.hitFx or "")
-			self:PetSkillSfx(s.sfxUse)
-			self:PetSkillSfx(s.sfxHit)
-			self:PetSkillReap(e, s)
-			n = 1
-		elseif id == "PS23" then
-			for _, h in ipairs(self:Heroes()) do
-				h:PetUltFill(v)
-				n = n + 1
-			end
-			self:AddBuff("petPony", "Speed", s.param, s.dur, 0)
-			for _, a in ipairs(alive) do
-				if s.hitFx ~= "" then _EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-			end
-			self:PetSkillSfx(s.sfxUse)
-		else
-			return false
-		end
-		self:PetSkillIcon(s.id, s.icon or "")
+	method boolean CastPetSkill(table s)
+		-- 펫 스킬 발동 시작: 외침을 먼저 띄우고 PetShoutLead 초 뒤 이펙트와 효과. 대상이 없으면 false.
+		if #self:PetSkillTargets() == 0 then return false end
+		self:PetShout(s)
 		self:PetSkillBanner(s)
-		log("[VRF] pet skill cast id=" .. id .. " v=" .. tostring(v) .. " targets=" .. tostring(n) .. (debug and " debug" or ""))
+		local tok = self._T.petCastTok or 0
+		_SimLogic:Once(self, function()
+			if (self._T.petCastTok or 0) == tok and self.RunState == "FIGHT" then self:PetSkillDo(s) end
+		end, self.PetShoutLead)
 		return true
 	end
 
 	@ExecSpace("ServerOnly")
+	method void PetSkillHitAll(table s, number sec, any after)
+		-- 이펙트가 닿는 때(sec초 뒤)에 그 순간의 적 전체를 때린다. after(e) = 맞은 뒤 살아 있는 적에게.
+		local tok = self._T.petCastTok or 0
+		_SimLogic:Once(self, function()
+			if (self._T.petCastTok or 0) ~= tok or self.RunState ~= "FIGHT" then return end
+			local dmg = math.max(1, math.floor(self:PetSkillPower() * s.value / 100 + 0.5))
+			local list = self:PetSkillTargets()
+			for _, e in ipairs(list) do
+				self:PetSkillHit(e, dmg, s.hitFx or "", s.id)
+				local mc = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+				if after ~= nil and mc ~= nil and not mc.IsDead then after(e) end
+			end
+			self:PetSkillSfx(s.sfxHit)
+			log("[VRF] pet skill dmg id=" .. s.skillId .. " power=" .. tostring(math.floor(self:PetSkillPower())) .. " dmg=" .. tostring(dmg) .. " n=" .. tostring(#list))
+		end, sec)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetAllyFx(table s)
+		-- 살아 있는 구성원마다 원본 대상 이펙트.
+		if (s.hitFx or "") == "" then return end
+		for _, a in ipairs(self:PetSkillAlive()) do
+			_EffectService:PlayEffectAttached(s.hitFx, a, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetSkillDo(table s)
+		-- 펫 스킬 본체: 스킬별 이펙트·소리·효과.
+		local v = s.value
+		local w = s.value2 or 0
+		local id = s.skillId
+		local targets = self:PetSkillTargets()
+		local pos = self:PetSkillSpot(s.castPos or "", targets, self:PetSkillPetEnt(s.id))
+		self:PetSkillSfx(s.sfxUse)
+		if id == "PS16" then
+			-- 용의 포효: 펫을 감싸는 마법진 → 적마다 타격 이펙트
+			self:PetSkillFx(s.castFx, Vector3(pos.x, pos.y + self.PetRoarY, 0), self.PetRoarScale, true, 1, false, 1)
+			self:PetSkillHitAll(s, 0.1, nil)
+		elseif id == "PS18" then
+			-- 세레나: 스테이지 클리어 회복은 Bonus("ClearHeal")에서 이미 들어갔다. 여기는 그림만
+			self:PetSkillFx(s.castFx, pos, 1, false, 1, false, 0)
+			self:PetAllyFx(s)
+		elseif id == "PS19" then
+			self:PetSkillFx(s.castFx, pos, self.PetPartyFxScale, false, self.PetPartyFxAlpha, false, 1)
+			self:ReduceCooldowns(v)
+			for _, h in ipairs(self:Heroes()) do h:PetCdCut(v) end
+			self:PetAllyFx(s)
+		elseif id == "PS20" then
+			for _, a in ipairs(self:PetSkillAlive()) do
+				local amount = math.floor(self:ActorMaxHp(a) * v / 100 + 0.5)
+				local add = math.max(0, amount - self:ShieldOf(a))
+				if add > 0 then self:AddShield(a, add) end
+			end
+			self:PetAllyFx(s)
+		elseif id == "PS21" then
+			-- 별빛 낙하: 원본 그림 중심이 왼쪽으로 치우쳐 있어 그만큼 오른쪽으로 옮겨 펫 위에서 터지게 한다. 적에게는 타격 이펙트만
+			self:PetSkillFx(s.castFx, Vector3(pos.x + self.PetStarX, pos.y + self.PetStarY, 0), self.PetStarScale, self.PetStarFlip, 1, false, 2)
+			self:PetSkillHitAll(s, 0.5, function(e) self:AddVuln(e, "pet", w, s.dur) end)
+		elseif id == "PS22" then
+			for _, fx in ipairs(self:PetFxList(s.castFx, "+")) do self:PetSkillFx(fx, pos, self.PetReaperScale, true, 1, false, 1) end
+			self:PetSkillHitAll(s, 0.6, function(e) self:PetSkillReap(e, s) end)
+		elseif id == "PS23" then
+			-- 유니콘 돌격: 원본은 왼쪽으로 달린다 → 뒤집어 펫 자리에서 나와 오른쪽 적에게
+			self:PetSkillFx(s.castFx, Vector3(pos.x + self.PetUnicornX, pos.y, 0), self.PetUnicornScale, true, 1, false, 2)
+			for _, h in ipairs(self:Heroes()) do h:PetUltFill(w) end
+			self:PetSkillHitAll(s, 0.75, function(e)
+				if self:PetBossLike(e) then return end
+				local tm = e:GetComponent("script.TowerMonster")
+				if _UtilLogic.ElapsedSeconds < tm.KnockImmuneUntil then return end
+				tm:Knockback(self.PetKnockDist, 2)
+				if e == self._T.monster then self:DelayFrontAttack(0.8) end
+			end)
+		elseif id == "PS30" then
+			self:PetTreeStart(s, pos)
+		elseif id == "PS31" then
+			self:PetStopStart(s, targets, pos)
+		else
+			return
+		end
+		log("[VRF] pet skill cast id=" .. id .. " v=" .. tostring(v) .. " w=" .. tostring(w) .. " targets=" .. tostring(#targets))
+	end
+
+	@ExecSpace("ServerOnly")
 	method void PetSkillReap(Entity e, table s)
-		-- 사신의 낫 즉사: 맞은 뒤 살아 있는 일반 몬스터(정예·보스·보스 소환물 아님)의 체력이 기준 이하면 남은 체력만큼 처치.
-		if not isvalid(e) then return end
-		local ps = self._T.petSkill
-		local execPct = (ps ~= nil and ps.cfg.execPct) or 20
-		if s.param ~= nil and s.param > 0 then execPct = s.param end
-		local isBoss = (self._T.bossOf ~= nil and self._T.bossOf[e] == true) or (self._T.summonOf ~= nil and self._T.summonOf[e] == true)
-		local isElite = self._T.eliteOf ~= nil and self._T.eliteOf[e] == true
-		if e == self._T.monster and (self.MonsterBoss or self.MonsterElite) then isBoss = true end
-		if isBoss or isElite then return end
+		-- 사신 강림 즉사: 맞은 뒤 살아 있는 일반 몬스터(정예·보스·보스 소환물 아님)의 체력이 기준 이하면 처치.
+		if not isvalid(e) or self:PetBossLike(e) then return end
+		if self._T.eliteOf ~= nil and self._T.eliteOf[e] == true then return end
+		local execPct = self._T.petSkill.cfg.execPct
+		if (s.param or 0) > 0 then execPct = s.param end
 		local pc = self:GetPlayerAttack()
 		if e == self._T.monster then
-			if self.RunState ~= "FIGHT" or self.MonsterHp <= 0 or self.MonsterHp > self.MonsterMaxHp * execPct / 100 then return end
+			if self.MonsterElite or self.RunState ~= "FIGHT" or self.MonsterHp <= 0 or self.MonsterHp > self.MonsterMaxHp * execPct / 100 then return end
 			local hp = math.ceil(self.MonsterHp)
 			if pc ~= nil then pc:ShowProcDamageAt(e, hp, false, 0.4) end
 			if s.hitFx2 ~= "" then _EffectService:PlayEffect(s.hitFx2, e, self:MonHitPos(e, 0), 0, Vector3(1, 1, 1), false, { FlipX = true }) end
 			self:ApplyRolledDamage(hp)
 		else
 			local mc = e:GetComponent("script.TowerMonster")
-			if mc == nil or mc.IsDead or mc.Hp <= 0 or mc.Hp > mc.MaxHp * execPct / 100 then return end
+			if mc == nil or mc.IsDead or mc.Hp <= 0 or mc.Hp > mc.MaxHp * execPct / 100 or self._T.sim ~= nil then return end
 			local hp = math.ceil(mc.Hp)
 			if pc ~= nil then pc:ShowProcDamageAt(e, hp, false, 0.4) end
 			if s.hitFx2 ~= "" then _EffectService:PlayEffect(s.hitFx2, e, self:MonHitPos(e, 0), 0, Vector3(1, 1, 1), false, { FlipX = true }) end
@@ -5000,38 +5039,247 @@ script TowerRunManager extends Component
 		log("[VRF] pet reap execute hp=" .. tostring(execPct))
 	end
 
+	-- ─── 생명의 나무 (쁘띠 피코) ───
+
+	@ExecSpace("ServerOnly")
+	method void PetTreeStart(table s, Vector3 pos)
+		-- 파티 뒤에 나무가 자라 s.dur초 동안 매초 회복 + 받는 피해 감소. 자람(special0) → 유지(special2 반복) → 사라짐(special4).
+		local old = self._T.petTree
+		if old ~= nil and old.serial ~= 0 then _EffectService:RemoveEffect(old.serial) end
+		local fx = self:PetFxList(s.castFx, ">")
+		local p = Vector3(pos.x + self.PetTreeX, pos.y + self.PetTreeY * self.PetTreeScale, 0)
+		self:PetSkillFx(fx[1], p, self.PetTreeScale, true, 1, false, 1)
+		self._T.petTree = { t = 0, heal = 1, dur = s.dur, pct = s.value, fx = fx, pos = p, serial = 0, stage = self.Stage, step = 1 }
+		self:AddBuff("petTree", "DmgTaken", -(s.value2 or 0), s.dur, 0)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetTreeTick(number delta)
+		-- 나무 진행: 그림 단계 전환과 매초 회복. 스테이지가 바뀌면 바로 사라짐 단계로.
+		local tr = self._T.petTree
+		if tr == nil then return end
+		tr.t = tr.t + delta
+		if tr.step == 1 and tr.t >= self.PetTreeGrow then
+			tr.step = 2
+			tr.serial = self:PetSkillFx(tr.fx[2], tr.pos, self.PetTreeScale, true, 1, true, 1)
+		end
+		while tr.heal <= tr.dur and tr.t >= tr.heal do
+			tr.heal = tr.heal + 1
+			for _, a in ipairs(self:PetSkillAlive()) do self:HealActor(a, self:ActorMaxHp(a) * tr.pct / 100) end
+		end
+		if tr.t >= tr.dur or tr.stage ~= self.Stage then
+			if tr.serial ~= 0 then _EffectService:RemoveEffect(tr.serial) end
+			if tr.step == 2 then self:PetSkillFx(tr.fx[3], tr.pos, self.PetTreeScale, true, 1, false, 1) end
+			self._T.petTree = nil
+			log("[VRF] pet tree end heals=" .. tostring(tr.heal - 1) .. " pct=" .. tostring(tr.pct))
+		end
+	end
+
+	-- ─── 시간 정지 (쁘띠 타임) ───
+
+	@ExecSpace("ServerOnly")
+	method void PetStopStart(table s, table targets, Vector3 pos)
+		-- 적 전체를 s.value초(보스 s.dur초) 멈춘다. 멈춘 동안 준 피해를 몬스터마다 모아 끝날 때 s.param%를 한 번 더.
+		self:PetStopEnd(true)
+		local spd = self._T.sim ~= nil and self._T.sim.speed or 1
+		local now = _UtilLogic.ElapsedSeconds
+		local fx = self:PetFxList(s.hitFx2, ">")
+		local st = { list = {}, pct = s.param, petId = s.id, hitFx = s.hitFx or "", fx = fx, serial = 0, pos = Vector3(self:PetSkillSpot("enemies", targets, nil).x, pos.y + self.PetStopY, 0), loopAt = now + 0.9 / spd, till = now }
+		for _, e in ipairs(targets) do
+			local mc = e:GetComponent("script.TowerMonster")
+			local sec = (self:PetBossLike(e) and s.dur or s.value) / spd
+			if mc ~= nil then
+				mc:Freeze(sec)
+				st.list[e] = { till = now + sec, sum = 0 }
+				st.till = math.max(st.till, now + sec)
+			end
+		end
+		self._T.petStop = st
+		self:PetSkillFx(s.castFx, Vector3(pos.x, pos.y + self.PetZodiacY, 0), self.PetZodiacScale, true, 1, false, 1)
+		self:PetSkillFx(fx[1], st.pos, self.PetStopScale, false, 1, false, 2)
+		self:PetSkillSfx(s.sfxHit)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetStopNote(Entity e, number amount)
+		-- 멈춘 몬스터가 받은 피해를 모은다 (ApplyMonsterDamage·ApplySplashDamage).
+		local st = self._T.petStop
+		local r = st ~= nil and e ~= nil and st.list[e] or nil
+		if r ~= nil and _UtilLogic.ElapsedSeconds < r.till then r.sum = r.sum + math.max(0, amount) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetStopTick()
+		-- 모래시계 유지 그림과 몬스터별 끝나는 때 확인.
+		local st = self._T.petStop
+		if st == nil then return end
+		local now = _UtilLogic.ElapsedSeconds
+		if self.RunState == "FIGHT" then
+			for e, r in pairs(st.list) do
+				if now >= r.till then
+					st.list[e] = nil
+					self:PetStopBurst(e, r, st)
+					-- 이 피해로 판 상태가 바뀔 수 있으니 한 번에 하나씩
+					break
+				end
+			end
+		end
+		if self._T.petStop ~= st then return end
+		if st.serial == 0 and now >= st.loopAt and now < st.till - 0.2 then st.serial = self:PetSkillFx(st.fx[2], st.pos, self.PetStopScale, false, 1, true, 2) end
+		if now >= st.till and not st.broken then
+			st.broken = true
+			self:PetStopEnd(false)
+		end
+		if st.broken and (next(st.list) == nil or now >= st.till + 2) then self._T.petStop = nil end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetStopEnd(boolean drop)
+		-- 모래시계 깨짐 그림. drop = 이전 시간 정지 기록까지 지움.
+		local st = self._T.petStop
+		if st == nil then return end
+		if st.serial ~= 0 then _EffectService:RemoveEffect(st.serial) end
+		st.serial = 0
+		if drop then self._T.petStop = nil else self:PetSkillFx(st.fx[3], st.pos, self.PetStopScale, false, 1, false, 2) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetStopBurst(Entity e, table r, table st)
+		-- 멈춘 동안 받은 피해의 pct%를 한 번 더 (이미 배율이 들어간 값이라 다시 곱하지 않는다).
+		local mc = isvalid(e) and e:GetComponent("script.TowerMonster") or nil
+		local dmg = math.floor(r.sum * st.pct / 100 + 0.5)
+		if mc == nil or mc.IsDead or dmg <= 0 then return end
+		local pc = self:GetPlayerAttack()
+		local prevSrc = self:SetHitSrc(nil, "pet", false)
+		local prevNo = self._T.simNo
+		if self._T.sim ~= nil then self._T.simNo = "PET_" .. st.petId end
+		if st.hitFx ~= "" then _EffectService:PlayEffect(st.hitFx, e, self:MonHitPos(e, 0), 0, Vector3(self.PetHitFxScale, self.PetHitFxScale, 1), false, { FlipX = true }) end
+		if pc ~= nil then pc:ShowProcDamageAt(e, dmg, false, 0.3) end
+		if e == self._T.monster then
+			self:ApplyRolledDamage(dmg)
+		elseif mc.IsQueued then
+			if self._T.sim ~= nil and mc.Hp <= dmg then mc.Hp = dmg + mc.MaxHp end
+			self:PartyStatDealt(math.min(mc.Hp, dmg))
+			mc.Hp = mc.Hp - dmg
+			if mc.Hp <= 0 then self:KillQueued(e) end
+		end
+		self._T.simNo = prevNo
+		self:ClearHitSrc(prevSrc)
+		log("[VRF] pet time stop burst sum=" .. string.format("%.0f", r.sum) .. " dmg=" .. tostring(dmg))
+	end
+
+	-- ─── 스킬이 없는 펫의 효과 ───
+
+	@ExecSpace("ServerOnly")
+	method void PetStageStart()
+		-- 스테이지 시작: 꼬마별(5초 공격 속도)·페르시안 캣(파티원마다 첫 피해 감소) 준비.
+		self._T.petGuarded = {}
+		local v = self:PetEffect("StageSpeed")
+		if v > 0 then
+			self:AddBuff("petStar", "Speed", v, 5, 0)
+			log("[VRF] pet stage speed +" .. tostring(v))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer PetFirstGuard(Entity actor, integer damage)
+		-- 페르시안 캣: 스테이지마다 그 파티원이 처음 맞는 피해를 v% 줄인다.
+		local v = self:PetEffect("FirstGuard")
+		if v <= 0 or damage <= 0 then return damage end
+		if self._T.petGuarded == nil then self._T.petGuarded = {} end
+		local no = self:ActorSlotNo(actor)
+		if self._T.petGuarded[no] then return damage end
+		self._T.petGuarded[no] = true
+		local out = math.max(1, math.floor(damage * math.max(0, 1 - v / 100) + 0.5))
+		log("[VRF] pet first guard slot=" .. tostring(no) .. " " .. tostring(damage) .. " -> " .. tostring(out))
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetOnKill(Entity e)
+		-- 처치: 미호(파티 체력 회복)·황금돼지(정예 은메소).
+		local heal = self:PetEffect("KillHeal")
+		if heal > 0 then
+			for _, a in ipairs(self:PetSkillAlive()) do self:HealActor(a, self:ActorMaxHp(a) * heal / 100) end
+		end
+		local meso = math.floor(self:PetEffect("EliteMeso"))
+		if meso > 0 and not self:PetBossLike(e) then
+			local elite = self._T.eliteOf ~= nil and self._T.eliteOf[e] == true
+			if e == self._T.monster and self.MonsterElite then elite = true end
+			-- 시뮬레이션 [처치]는 정예를 잡은 것으로 보여 준다
+			if elite or self._T.sim ~= nil then
+				self:TalentGiveMeso(meso)
+				log("[VRF] pet elite meso +" .. tostring(meso))
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetStageClear()
+		-- 스테이지 클리어: 세레나 외침(회복은 ClearHeal 합산), 쁘띠 피코 공격력 누적.
+		local ps = self._T.petSkill
+		for _, s in ipairs(ps ~= nil and ps.list or {}) do
+			if s.trigger == "Clear" then
+				self:PetShout(s)
+				self:PetSkillDo(s)
+			end
+		end
+		self:PetClearAtk()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetClearAtk()
+		-- 쁘띠 피코 '산의 씨앗': 파티 공격력 %를 판 끝까지 쌓는다.
+		local v = self:PetEffect("ClearAtk")
+		if v <= 0 then return end
+		self._T.petClearAtk = (self._T.petClearAtk or 0) + v
+		self:RecalcStats()
+		log("[VRF] pet clear atk +" .. tostring(v) .. " total=" .. tostring(self._T.petClearAtk))
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean PetSimCast(string petId)
+		-- 시뮬레이션 [펫 스킬]: 쿨타임과 상관없이 그 펫의 효과를 지금 한 번. 보여 줄 것이 없는 펫이면 false.
+		local ps = self._T.petSkill
+		for _, s in ipairs(ps ~= nil and ps.list or {}) do
+			if s.id == petId then
+				if s.trigger == "Start" then
+					self:PetShout(s)
+					self:TalentGiveMeso(math.floor(s.value))
+				elseif s.trigger == "Clear" then
+					self:PetShout(s)
+					self:PetSkillDo(s)
+					for _, a in ipairs(self:PetSkillAlive()) do self:HealActor(a, self:ActorMaxHp(a) * s.value / 100) end
+				else
+					if not self:CastPetSkill(s) then return false end
+					s.left = s.cd
+					ps.gapLeft = ps.cfg.gap
+				end
+				if petId == "P30" then self:PetClearAtk() end
+				return true
+			end
+		end
+		local key = ""
+		local player = self._T.player
+		local pet = isvalid(player) and player:GetComponent("script.PlayerPet") or nil
+		local info = pet ~= nil and pet:PetInfo(petId) or nil
+		if info ~= nil then key = info.effKey end
+		if key == "EliteMeso" then self:TalentGiveMeso(math.floor(self:PetEffect(key))) return true end
+		if key == "StageSpeed" or key == "FirstGuard" then self:PetStageStart() return true end
+		if key == "KillHeal" then self:PetOnKill(nil) return true end
+		return false
+	end
+
 	@ExecSpace("ServerOnly")
 	method void PetSkillBanner(table s)
-		-- 레전더리 액티브: 그 층 첫 발동·보스 등장 뒤 첫 발동에만 낮은 배너 (HUD가 다른 배너가 떠 있으면 건너뜀).
-		if (s.banner or 0) ~= 1 then return end
+		-- 레전더리 액티브: 그 층 첫 발동·보스 등장 뒤 첫 발동에만 낮은 배너 (시뮬레이션에서는 띄우지 않는다).
+		if (s.banner or 0) ~= 1 or self._T.sim ~= nil then return end
 		local ps = self._T.petSkill
 		if ps == nil or ps.floorBanner[s.skillId] then return end
 		ps.floorBanner[s.skillId] = true
 		self._T.petSkillSeq = (self._T.petSkillSeq or 0) + 1
 		self.PetSkillMsg = tostring(self._T.petSkillSeq) .. "|" .. (s.icon or "") .. "|" .. (s.name or "")
 		log("[VRF] pet skill banner " .. tostring(s.name))
-	end
-
-	@ExecSpace("ServerOnly")
-	method void DebugPetSkillNow(string skillId)
-		-- 테스트: 장착과 상관없이 그 스킬을 Lv10 값으로 바로 1회 (펫 엔티티가 없으면 머리 위 아이콘 생략).
-		local player = self._T.player
-		local pet = isvalid(player) and player:GetComponent("script.PlayerPet") or nil
-		if pet == nil then return end
-		local row = nil
-		for _, p in ipairs(pet:PetList()) do
-			local sk = pet:PetSkillsOf(p.id)
-			if sk ~= nil and sk.active ~= nil and sk.active.id == skillId then row = sk.active end
-		end
-		if row == nil then
-			log_warning("[VRF] pet skill debug unknown " .. tostring(skillId))
-			return
-		end
-		local s = { slot = 0, id = row.petId, skillId = row.id, name = row.name, trigger = row.trigger, cd = row.cd, value = row.v10, v10 = row.v10, dur = row.dur, param = row.param,
-			icon = row.icon, castFx = row.castFx, castPos = row.castPos, hitFx = row.hitFx, hitFx2 = row.hitFx2, sfxUse = row.sfxUse, sfxHit = row.sfxHit, banner = row.banner }
-		if self._T.petSkill == nil then self:PetSkillLoad(nil) end
-		local ok = self:CastPetSkill(s, true)
-		log("[VRF] pet skill debug now " .. skillId .. " ok=" .. tostring(ok))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -5596,7 +5844,7 @@ script TowerRunManager extends Component
 				end
 			end
 		end
-		-- 펫 P-C: 고슴도치(충전량 +%)는 같은 합에, 쁘띠 포니(충전 속도 ×v배)는 마지막에 곱한다
+		-- 펫 P-C: 고슴도치(충전량 +%)는 같은 합에, 쁘띠 포니(충전 +v%)는 마지막에 곱한다
 		v = v + self:PetEffect("UltGainPct")
 		-- 각인 가속 루트: 궁극기 충전량 +%
 		v = v + self:TalentValue("UltGainPct")
@@ -5604,7 +5852,7 @@ script TowerRunManager extends Component
 		v = v + ((self._T.floorGearFx or {})["UltGainPct"] or 0)
 		local mul = math.max(0, 1 + v / 100)
 		local pony = self:PetEffect("UltGainMul")
-		if pony > 1 then mul = mul * pony end
+		if pony > 0 then mul = mul * (1 + pony / 100) end
 		return mul
 	end
 
@@ -7971,7 +8219,10 @@ script TowerRunManager extends Component
 		end
 		if self._T.sim ~= nil then groups = { size } end
 		self._T.groups = groups
-		if (self._T.waveNo or 1) <= 1 then self._T.stageAt = _UtilLogic.ElapsedSeconds end
+		if (self._T.waveNo or 1) <= 1 then
+			self._T.stageAt = _UtilLogic.ElapsedSeconds
+			self:PetStageStart()
+		end
 		-- 축복 20종: 스테이지마다 변하는 축복(선제공격·연승·동전 던지기) 시작·초기화 (같은 스테이지의 다음 웨이브에서는 다시 하지 않음)
 		self:BlessStageStart()
 		-- 판 안 장비 유니크: 스테이지마다 연타 중첩·선봉 1회 초기화, 돌격 장전
@@ -8457,6 +8708,8 @@ script TowerRunManager extends Component
 			local crit = 0
 			if front then crit = self._T.monsterCrit or 0 end
 			local dmg = math.max(1, math.floor(self.MonsterAtk * mc:AtkMul() * (1 - reduce) * cut + 0.5))
+			-- 펫 페르시안 캣: 숫자도 줄어든 값으로 보이게 여기서 먼저 판정 (스테이지마다 한 번)
+			dmg = self:PetFirstGuard(player, dmg)
 			-- 판 안 장비 레전더리 '수호 골렘': 골렘이 서 있으면 이 공격을 대신 받는다 (흡혈·결속·가시 덩굴·서리는 일어나지 않음)
 			if self._T.gearProcOn and self:FloorGearGolemTake(m, dmg) then
 				mc:ShowAttack(player, 0)
@@ -8525,7 +8778,9 @@ script TowerRunManager extends Component
 			local ctp = isvalid(caster) and caster:GetComponent("script.TowerPlayer") or nil
 			if ctp ~= nil and self:InHitZone(e) then ctp:MeleeHitFx(e, crit) end
 			local statPrev = self:StatSrc(caster)
+			self._T.basicHit = true
 			self:ApplySplashDamage(e, d, crit, 0.4)
+			self._T.basicHit = nil
 			self:StatSrc(statPrev)
 		end
 		self._T.dmgCtx = prev
@@ -8670,6 +8925,7 @@ script TowerRunManager extends Component
 		if self._T.sim ~= nil and mc.Hp <= dmg then mc.Hp = dmg + mc.MaxHp end
 		if self._T.probe ~= nil then self._T.probe.dealt = self._T.probe.dealt + math.max(0, math.min(mc.Hp, dmg)) end
 		self:PartyStatDealt(math.max(0, math.min(mc.Hp, dmg)))
+		if self._T.petStop ~= nil then self:PetStopNote(e, math.min(mc.Hp, dmg)) end
 		self:RunMisNote("hit", self:RunMisOwner(), 1)
 		mc.Hp = mc.Hp - dmg
 		local pc = self:GetPlayerAttack()
@@ -9170,15 +9426,29 @@ script TowerRunManager extends Component
 			-- 예약 타격(파이널 어택·공간의 상처·분신검)은 hitSrc 스킬이 비어 있고 brkSrc 에 주인 스킬이 있다
 			self._T.simBrk = self._T.brkSrc
 		end
+		local basic = self._T.basicHit == true
+		self._T.basicHit = nil
 		if damage > 0 then
 			local cmul = self:CombatMul(self._T.cmTarget or self._T.monster)
 			-- 스킬 V2: 파티 피해 증가 버프(PartyDmg) × 대상이 받는 피해 증가(흉터·표식·쇼다운 곱, 최대 V2VulnCap배)
 			cmul = cmul * (1 + self:SkillValue("PartyDmg") / 100) * self:VulnMul(self._T.cmTarget or self._T.monster)
 			-- 공통 돌파 '사냥': 그 스킬이 정예·보스를 때릴 때만 따로 곱한다
 			cmul = cmul * _BreakLogic:HuntMul(self, self._T.cmTarget or self._T.monster)
+			-- 펫 마스테마: 체력이 절반 넘게 남은 적에게 피해 +v%
+			local healthy = self:PetEffect("HealthyDmg")
+			if healthy > 0 then
+				local he = self._T.cmTarget or self._T.monster
+				local hr = self.MonsterHp / math.max(1, self.MonsterMaxHp)
+				if he ~= self._T.monster then
+					local hmc = isvalid(he) and he:GetComponent("script.TowerMonster") or nil
+					hr = hmc ~= nil and hmc.Hp / math.max(1, hmc.MaxHp) or 0
+				end
+				if hr > 0.5 then cmul = cmul * (1 + healthy / 100) end
+			end
 			-- 2026-12-13 직업 간 격차 보정 (CharJobTable.DmgMul): 이 타격 주인 직업의 피해 배율
+			-- 2026-12-31: 기본 공격 타격(주변 번짐 포함)에는 곱하지 않는다 — 스킬·돌파·소환·지속 피해에만
 			local hs = self._T.hitSrc
-			if hs ~= nil and isvalid(hs.actor) then
+			if not basic and hs ~= nil and isvalid(hs.actor) then
 				local jc = (self._T.jobCombat or {})[self:ActorJobId(hs.actor)]
 				if jc ~= nil and (jc.dmg or 1) ~= 1 then cmul = cmul * jc.dmg end
 			end
@@ -9192,6 +9462,8 @@ script TowerRunManager extends Component
 		if damage > 0 then
 			local src = self._T.hitSrc
 			local key = (src ~= nil and src.skill ~= nil and src.skill ~= "") and src.skill or "basic"
+			-- 기본 공격이 아닌데 스킬 이름이 없는 추가타(파이널 어택·분신검·환영 등)는 "extra"
+			if key == "basic" and not basic then key = "extra" end
 			if src ~= nil and src.dot then key = key .. "_dot" end
 			local job = "?"
 			if src ~= nil and isvalid(src.actor) then
@@ -9301,6 +9573,7 @@ script TowerRunManager extends Component
 		local dealt = math.min(self.MonsterHp, damage)
 		if self._T.probe ~= nil then self._T.probe.dealt = self._T.probe.dealt + dealt end
 		self:PartyStatDealt(dealt)
+		if self._T.petStop ~= nil then self:PetStopNote(self._T.monster, dealt) end
 		if dealt > 0 then self:RunMisNote("hit", self:RunMisOwner(), 1) end
 		self.MonsterHp = math.max(0, self.MonsterHp - damage)
 		if bossMech ~= nil and dealt > 0 then bossMech:OnDamaged(math.floor(dealt), hitElem) end
@@ -9426,6 +9699,7 @@ script TowerRunManager extends Component
 			log("[VRF] hero invuln blocked " .. tostring(damage))
 			return
 		end
+		damage = self:PetFirstGuard(self._T.player, damage)
 		-- 돌파 '보호막': 남은 보호막이 먼저 피해를 받는다
 		local shield = self._T.shield or 0
 		if shield > 0 then
@@ -10881,8 +11155,8 @@ script TowerRunManager extends Component
 		local glove = 0
 		if no ~= 1 then glove = self:EquipStat2For("Glove", no) - self:EquipStat2For("Glove", 1) end
 		local over = 0
-		-- 특성 '넘치는 급소': 치명타 확률이 100%를 넘은 1%p마다 치명타 피해 +1%p
-		if self:Bonus("CritOverflow") > 0 then over = math.max(0, self:ActorCritRaw(actor) - 100) end
+		-- 특성 '넘치는 급소': 치명타 확률이 100%를 넘은 1%p마다 치명타 피해 +PerLv(2)%p
+		if self:Bonus("CritOverflow") > 0 then over = math.max(0, self:ActorCritRaw(actor) - 100) * self:Bonus("CritOverflow") end
 		return self.CritDmg + glove + self:AccessoryBonus(actor, "CritDmg") + over + self:PassiveCritDmg(actor)
 	end
 
@@ -11640,8 +11914,7 @@ script TowerRunManager extends Component
 		local chance = self.StoneDropNormal + self:Bonus("StoneDrop")
 		if boss then chance = self.StoneDropBoss elseif elite then chance = self.StoneDropElite end
 		if _UtilLogic:RandomDouble() * 100 < chance then
-			-- 펫 P-C: 마족 메투스 확률로 1개 더
-			local gain = 1 + self:PetStoneExtra()
+			local gain = 1
 			self.SkillStone = self.SkillStone + gain
 			-- 2026-12-12 사용자 요청: 머리 위에 "돌파석 +1" 글자 대신 돌파석 아이콘 + "+n"만 (BattleHUD UpdateProcText "@stone|n")
 			self:SetEnhanceMsgQuiet("돌파석 +" .. tostring(gain))
@@ -12550,7 +12823,9 @@ script TowerRunManager extends Component
 			-- 연속 베기 추가 타격 (메인)
 			if (self._T.extraHitTimer or 0) > 0 then
 				self._T.extraHitTimer = self._T.extraHitTimer - delta
-				if self._T.extraHitTimer <= 0 and not self.PlayerDown then
+				local mh = self:MainHero()
+				local chan = mh ~= nil and mh._T.chan ~= nil
+				if self._T.extraHitTimer <= 0 and not self.PlayerDown and not chan then
 					local pc = player:GetComponent("script.TowerPlayer")
 					if pc ~= nil then
 						pc:DoAttack(monster, self:BasicHitDamage(self:MainHero()), self.CritRate, self.CritDmg, {})
@@ -12606,6 +12881,7 @@ script TowerRunManager extends Component
 				-- 다음 프레임 OnUpdate가 이 블록을 다시 돌면 보상·회복이 두 번 들어간다. BeginWave·StartRun에서 해제
 				if self._T.stageEnding then return end
 				self._T.stageEnding = true
+				self:StopChannels("stage")
 				self._T.completedStages = (self._T.completedStages or 0) + 1
 				-- 돌발 미션: 버티기형 성공 판정·정리 (보상은 아래 상점 정산 전에)
 				self:MissionStageEnd()
@@ -12627,12 +12903,13 @@ script TowerRunManager extends Component
 					end
 				end
 				log("[VRF] stage clear heal pct=" .. tostring(healPct) .. " base=" .. tostring(self.StageClearHealPct) .. " bonus=" .. tostring(clearBonus) .. " hp=" .. tostring(self.PlayerHp) .. "/" .. tostring(self.PlayerMaxHp))
+				self:PetStageClear()
 				self:DestroyMonster()
 				self:TickCurses()
 				if self.RunMode == "abyss" then
 					-- 심연 판: 계정 보상(큐브·메소·스테이지 재화) 없이 하단 상점만. 10스테이지(보스) = 클리어 정산
 					local abBoss = self.Stage >= self.StagesPerFloor
-					if self.StoneEnabled > 0 then self.SkillStone = self.SkillStone + 1 + self:PetStoneExtra() end
+					if self.StoneEnabled > 0 then self.SkillStone = self.SkillStone + 1 end
 					if self:ShopOn() and not abBoss then self:ShopStageClear(false) end
 					if abBoss then
 						self:StageClear()
@@ -12645,9 +12922,8 @@ script TowerRunManager extends Component
 				local isBoss = self.StageKind == "boss" or self.Stage >= self.StagesPerFloor
 				-- 별 = 구간 도달(2026-12-27): 10·20 스테이지(정예)·보스를 클리어한 순간 기록·저장·첫 달성 보상
 				self:StarCheckpoint(isBoss)
-				-- 펫 P-C: 마족 메투스 확률로 1개 더
 				if self.StoneEnabled > 0 then
-					self.SkillStone = self.SkillStone + 1 + self:PetStoneExtra()
+					self.SkillStone = self.SkillStone + 1
 					log("[VRF] skill stone stage clear total=" .. tostring(self.SkillStone))
 				end
 				if not isBoss then self:GiveStageReward() end
@@ -12771,7 +13047,7 @@ script TowerRunManager extends Component
         if not clear and self.RunState == "CLEAR" and (self._T.waveLeft or 1) <= 0 then completed = completed + 1 end
         local exp = _AccountRules:RunExp(self.StageStartFloor, clear, completed, self.StagesPerFloor * self.FloorsPerStage)
         -- 보상 배수(3·5배 입장): 계정 경험치도 배수만큼
-        exp = exp * self:RewardMulNow()
+        exp = math.floor(exp * self:RewardMulNow() * _AccountRules:EarlyMul(eng.AccountLevel) + 0.5)
         self.ResultAccountBeforeLevel = eng.AccountLevel
         self.ResultAccountBeforeExp = eng.AccountExp
         self.ResultAccountBeforeNeed = eng.AccountNeed
@@ -12842,6 +13118,8 @@ script TowerRunManager extends Component
 		-- 특수 카드 '눈덩이': 처치로 쌓인 파티 공격력 %
 		local snow = (self._T.spRun or {}).Snowball
 		if snow ~= nil then pct = pct + (snow.pct or 0) end
+		-- 쁘띠 피코 '산의 씨앗': 스테이지를 깰 때마다 쌓인 파티 공격력 %
+		pct = pct + (self._T.petClearAtk or 0)
 		local giant = self._T.giant
 		local gm = (giant ~= nil and giant.actor == actor) and giant.atk or 1
 		local hpToAtk = self:ActorMaxHp(actor) * self:Bonus("HpToAtk") / 100
@@ -13068,7 +13346,11 @@ script TowerRunManager extends Component
 			end
 		end
 		-- 기본 공격: 동작 길이 = 기본 동작 ÷ 공격 속도 배율. 직업 스킬 동작이 더 길면 그만큼 기다린다.
-		if sim ~= nil and not sim.basic then return 0 end
+		if sim ~= nil and not sim.basic then
+			-- 기본 공격만 껐으면 그 간격마다 확률 발동을 대신 굴린다
+			if sim.auto then _CastRuleLogic:SimRoll(self:HeroOf(actor), self) end
+			return 0
+		end
 		local t = self:ActorInterval(actor)
 		local wait = self:ActorAttack(actor, monster, main)
 		self:SetBusy(actor, math.max(t, wait))
@@ -13134,10 +13416,8 @@ script TowerRunManager extends Component
 		local slow = 1
 		local mech = self:GetMech()
 		if mech ~= nil then slow = mech:ActorIntervalMul() end
-		-- 판 안 장비 유니크 '연타': 그 캐릭터의 기본 공격 적중 중첩만큼 공격 속도 +%
-		local combo = 0
-		if self._T.gearProcOn then combo = self:FloorGearSpeed(actor) end
-		return slow * self.BasicAttackTime / math.max(0.1, self.WeaponSpeed * (1 + (self:Bonus("Speed") + self:GoddessBonus(actor, "Speed") + combo) / 100))
+		-- 공격 속도 배율(30%~200%)은 스킬 동작과 같은 공용 계산 (_CastRuleLogic:SpeedMul)
+		return slow * self.BasicAttackTime / math.max(0.1, self.WeaponSpeed * _CastRuleLogic:SpeedMul(self, actor))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -13153,7 +13433,7 @@ script TowerRunManager extends Component
 		-- 직업 스킬 '투혼': 내 체력 50% 이하일 때 주는 피해 증가
 		if self:ActorHp(actor) < self:ActorMaxHp(actor) * 0.5 then mul = mul + self:Bonus("LowHpAtk") / 100 end
 		if self.MonsterHp <= self.MonsterMaxHp * self.LowHpDmgRatio then mul = mul + self:Bonus("LowHpDmg") / 100 end
-		-- 정예·보스(보스도 MonsterElite). 펫 반반·피에르(EliteDmg)는 AccessoryBonus → PetActorBonus 경로로 들어온다 (2026-12-12 BossDmg 통일)
+		-- 정예·보스(보스도 MonsterElite). 펫 반반(EliteDmg)은 AccessoryBonus → PetActorBonus 경로로 들어온다 (2026-12-12 BossDmg 통일)
 		if self.MonsterElite then mul = mul + (self:Bonus("EliteDmg") + self:SlotMileDelta(actor, "EliteDmg") + self:AccessoryBonus(actor, "EliteDmg")) / 100 else mul = mul + self:Bonus("NormalDmg") / 100 end
 		-- 공용 패시브 돌파 '충만한 힘': 체력이 가득할 때 공격력 증가
 		if self:ActorHp(actor) >= self:ActorMaxHp(actor) then mul = mul + self:Bonus("FullHpAtk") / 100 end
@@ -13564,10 +13844,19 @@ script TowerRunManager extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void StopChannels(string why)
+		-- 채널링(폭풍의 시) 중인 구성원을 끊는다. why "stage" = 스테이지 클리어(못 쓴 만큼 쿨타임 환급).
+		for _, h in ipairs(self:Heroes()) do
+			if h._T.chan ~= nil then h:ChannelStop(why) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void BossModeClear()
 		-- 보스전 클리어: 기믹·소환물 정리 → PlayerBoss 정산(도전권 1장·최고 단계·첫 처치 다이아·보상) → 결과 팝업.
 		if self._T.stageEnding then return end
 		self._T.stageEnding = true
+		self:StopChannels("stage")
 		local mech = self:GetMech()
 		if mech ~= nil then mech:End() end
 		self:BossClearSummons()
@@ -15051,11 +15340,13 @@ script TowerRunManager extends Component
 	method number FloorGearCdMul()
 		-- 가속: 스테이지 시작 후 Sec 초 동안 스킬 쿨타임이 줄어드는 속도 배율(P배). 전투 컴포넌트 Tick 과 매니저 쿨타임이 곱한다. 없으면 1.
 		-- (4단계) P 는 판 안 강화·판 밖 레벨로 커지지 않는다. 그 배율은 지속 시간 Sec 에 곱한다(FloorGearProcVals).
-		if not self._T.gearProcOn then return 1 end
+		-- 쁘띠 타임 '시간 왜곡'(CdRate): 쿨타임이 v% 빨리 돈다. 늘 곱한다.
+		local pet = 1 + self:PetEffect("CdRate") / 100
+		if not self._T.gearProcOn then return pet end
 		local c = self._T.gearProc.Haste
 		local st = self._T.gearState
-		if c == nil or st == nil or (st.hasteLeft or 0) <= 0 then return 1 end
-		return math.max(1, c.P or 1)
+		if c == nil or st == nil or (st.hasteLeft or 0) <= 0 then return pet end
+		return math.max(1, c.P or 1) * pet
 	end
 
 	@ExecSpace("ServerOnly")
@@ -15251,6 +15542,8 @@ script TowerRunManager extends Component
 		if gp.Storm ~= nil then self:FloorGearStormBolt("cast") end
 		local hits = 0
 		if r.hitDmg ~= nil then hits = #r.hitDmg end
+		-- 채널링의 메아리는 짧은 시전(10발)만큼만
+		if r.chan ~= nil then hits = math.min(hits, hero.ChannelShort) end
 		if hits <= 0 then return end
 		local st = self:FloorGearState()
 		local ht = gp.Heat
@@ -15538,8 +15831,12 @@ script TowerRunManager extends Component
 		local t1, v1 = js:GetCell(r, "Type1") or "", num("V1")
 		if lab[t1] ~= nil and v1 > 0 then table.insert(lines, lab[t1] .. " " .. G .. "+" .. tostring(math.floor(v1)) .. "%" .. E) end
 		local bt, cd = num("BuffTime"), num("Cooldown")
+		-- 2026-12-31: 사용 조건 — 메인 칸은 발동 확률, 서브 칸은 마나, 그 밖은 지속·쿨타임
+		local sid = js:GetCell(r, "SkillId") or ""
 		if #lines < 2 then
-			if bt > 0 then table.insert(lines, "지속 " .. Y .. tostring(math.floor(bt)) .. "초" .. E)
+			if _CastRuleLogic:ProcBase(sid) > 0 then table.insert(lines, "확률 " .. Y .. tostring(math.floor(_CastRuleLogic:ProcBase(sid))) .. "%" .. E)
+			elseif _CastRuleLogic:SubMana(sid) > 0 then table.insert(lines, "마나 " .. Y .. tostring(_CastRuleLogic:SubMana(sid)) .. E)
+			elseif bt > 0 then table.insert(lines, "지속 " .. Y .. tostring(math.floor(bt)) .. "초" .. E)
 			elseif cd > 0 then table.insert(lines, "쿨 " .. Y .. tostring(math.floor(cd)) .. "초" .. E) end
 		end
 		if #lines == 0 then
@@ -15628,7 +15925,7 @@ script TowerRunManager extends Component
 		self.ShopActive = true
 		-- 판 안 은메소는 작은 정수 단위: 시작 은메소 + 각인 '선행 학습' 1회당 2
 		-- 3단계 A1: 각인 '시작 자금'·루트 5점(StartMeso) 을 판 시작 은메소에 더한다
-		self.Meso = self.ShopStartMeso + math.max(0, math.floor((self:Bonus("StartLevel") + self:PetEffect("StartBreak")) * 2 + 0.5)) + math.max(0, math.floor(self:Bonus("StartMeso") + 0.5))
+		self.Meso = self.ShopStartMeso + math.max(0, math.floor(self:Bonus("StartLevel") * 2 + 0.5)) + math.max(0, math.floor(self:Bonus("StartMeso") + 0.5))
 		-- 특성 '덤'(FreeReroll)·'개업 할인'(OpenSale) 판 시작 횟수
 		self:TalentShopBegin()
 		-- 심연 판: 짧은 판이라 시작 은메소 AbyssConfig StartMeso(20)·상점 레벨 StartShopLevel(3)에서 시작
@@ -16340,8 +16637,8 @@ script TowerRunManager extends Component
 		local free = 0
 		for k = 1, 5 do if not self:ShopSlotKeep(k) then free = free + 1 end end
 		if free == 0 then return false end
-		-- 죽은 효과 정리 A2: 상점 할인(ShopDiscount, 각인·은총·유물 + 펫 은하) = 무료 리롤 확률 (상한 ShopFreeRerollCap)
-		local freeP = math.min(self.ShopFreeRerollCap, self:Bonus("ShopDiscount") + self:PetEffect("ShopDiscount"))
+		-- 죽은 효과 정리 A2: 상점 할인(ShopDiscount, 각인·은총·유물) = 무료 리롤 확률 (상한 ShopFreeRerollCap)
+		local freeP = math.min(self.ShopFreeRerollCap, self:Bonus("ShopDiscount"))
 		-- 특성 '덤'(FreeReroll): 확률 무료 판정 전에 남은 무료 리롤부터 쓴다
 		local freeHit = open or self:TalentUseFree() or (freeP > 0 and self.ShopRerollCost > 0 and _UtilLogic:RandomDouble() * 100 < freeP)
 		if freeP > 0 then log("[VRF] shop reroll free p=" .. tostring(freeP) .. " hit=" .. tostring(freeHit)) end
@@ -16514,10 +16811,10 @@ script TowerRunManager extends Component
 		-- 금테 표시도 함께 맡겨 둔다 (돌파 카드는 금테 아님)
 		self._T.shopSavedGold = self.ShopGoldMask
 		self.ShopGoldMask = "00000"
-		-- 죽은 효과 정리 B2: 선택지 +1 — ExtraPick% 확률 1장 + 펫 쁘띠 초롱(BreakChoice) 확정 1장 (최대 4장, 남은 돌파 수까지)
+		-- 죽은 효과 정리 B2: 선택지 +1 — ExtraPick% 확률 1장 + 펫 쁘띠 초롱(BreakChoice) 확률 1장 (최대 4장, 남은 돌파 수까지)
 		local ep = self:Bonus("ExtraPick")
 		local extra = (ep > 0 and _UtilLogic:RandomDouble() * 100 < ep) and 1 or 0
-		local petN = math.min(1, math.max(0, math.floor(self:PetEffect("BreakChoice") + 0.5)))
+		local petN = self:PetBreakExtra()
 		local total = #pool
 		local n = math.min(self:BreakShowMax(pool), 4, 2 + extra + petN)
 		-- 전용 패시브 돌파는 열린 것 중 최대 3장
@@ -16681,7 +16978,7 @@ script TowerRunManager extends Component
 			if sk ~= nil and #pool > 0 then
 				local ep = self:Bonus("ExtraPick")
 				local extra = (ep > 0 and _UtilLogic:RandomDouble() * 100 < ep) and 1 or 0
-				local petN = math.min(1, math.max(0, math.floor(self:PetEffect("BreakChoice") + 0.5)))
+				local petN = self:PetBreakExtra()
 				local total = #pool
 				local n = math.min(self:BreakShowMax(pool), self.ChoiceMax, self.BreakPickBigBase + extra + petN)
 				-- 전용 패시브 돌파는 열린 것 중 최대 3장

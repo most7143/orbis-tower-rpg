@@ -5,8 +5,9 @@ script SimLogic extends Logic
 	-- 상태 = mgr._T.sim { job, sel, on = {스킬 Id}, br = {돌파 Id}, auto, basic, count, boss, speed, timers, fx, 통계 }. 저장하는 값은 없다.
 	-- 시험 함수(서버, Maker 스크립트): _SimLogic:SimEnter() · SimJob("Bishop") · SimSkill("B06") · SimSkillOn("B10", true) · SimBreak("B06_B1", true) · SimAll(true)
 	--   · SimCast() · SimAuto(false) · SimBasic(false) · SimCount(5) · SimBoss(true) · SimKill() · SimSpeed(0.5) · SimReset() · SimStat() · SimLeave()
+	--   · SimPet("P21", true) · SimPetLv(30) · SimPetCast("") (빈 값 = 켜 둔 펫이 차례로)
 
-	property integer ViewLevel = 21
+	property integer ViewLevel = 24
 	-- 시뮬레이션 캐릭터의 전직 차수
 	property integer ViewTier = 5
 	-- 비숍의 기적 개수 (쓰러짐을 이겨내야 쌓이는 값이라 시뮬레이션에서는 가득으로 시작)
@@ -70,7 +71,7 @@ script SimLogic extends Logic
 			end
 			if not ok then job = "Hero" end
 		end
-		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, party = true, speed = 1, timers = {}, fx = {}, tkey = 0, statT = 0 }
+		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, party = true, speed = 1, pets = {}, petLv = 30, petTurn = 0, timers = {}, fx = {}, tkey = 0, statT = 0 }
 		self._T.live = true
 		self:PickFirst(mgr)
 		self:ResetStat(mgr)
@@ -83,6 +84,11 @@ script SimLogic extends Logic
 		-- 시뮬레이션 끝: 남은 예약·그림을 지우고 보통 판 상태로 되돌린다.
 		if mgr._T.sim == nil then return end
 		self:ClearWork(mgr)
+		if mgr._T.sim.bench ~= nil then
+			-- 직업 비교 측정에서 넣은 카드 장수·공격 속도를 되돌린다
+			for id, _ in pairs(mgr._T.sim.on) do mgr.ShopOwned[id] = 0 end
+			if mgr._T.debugBonus ~= nil then mgr._T.debugBonus.Speed = nil end
+		end
 		mgr._T.sim = nil
 		mgr._T.simNo = nil
 		mgr._T.simLast = nil
@@ -96,6 +102,7 @@ script SimLogic extends Logic
 		mgr.SimStat = ""
 		mgr.SimProc = ""
 		mgr.SimParty = ""
+		mgr.SimPets = ""
 		log("[SIM] finish")
 	end
 
@@ -168,6 +175,10 @@ script SimLogic extends Logic
 		mgr.CompJobId = ""
 		mgr.Comp2JobId = ""
 		mgr.PartyLevels = tostring(math.floor(d.level or 1))
+		if sim.bench ~= nil then
+			self:LoadBench(mgr)
+			return
+		end
 		if sim.party ~= true then return end
 		-- 파티원 2명: 스킬 없이 기본 공격만 (고른 스킬의 이펙트와 파티 버프만 보이게)
 		local mates = {}
@@ -201,6 +212,7 @@ script SimLogic extends Logic
 	method void ClearWork(Component mgr)
 		-- 지금까지의 예약(타이머)·지속 그림·발사체·소환물·버프·상태이상을 모두 지운다.
 		local sim = mgr._T.sim
+		mgr:PetSkillClearFx()
 		local nt, nf = 0, 0
 		for _, id in pairs(sim.timers) do
 			_TimerService:ClearTimer(id)
@@ -272,6 +284,8 @@ script SimLogic extends Logic
 			mgr:LoadFormation()
 			mgr.JobId = sim.job
 			mgr:SpawnCompanion()
+			mgr:LoadPetRun()
+			mgr:SpawnPets()
 		end
 		mgr:ReviveCompanion(100)
 		self:BuildParty(mgr)
@@ -290,6 +304,45 @@ script SimLogic extends Logic
 			mh._T.miracle = self.ViewMiracle
 			mh:ApplyMiracleBuff()
 		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplyPets(Component mgr)
+		-- 고른 펫·레벨을 다시 붙이고 능력치를 다시 계산한다 (계정 저장은 그대로).
+		local sim = mgr._T.sim
+		-- 끈 펫의 나무·시간 정지·말풍선·받는 피해 감소가 남지 않게
+		mgr:PetSkillClearFx()
+		for i = #mgr._T.buffs, 1, -1 do
+			if mgr._T.buffs[i].tag == "petTree" then table.remove(mgr._T.buffs, i) end
+		end
+		mgr:LoadPetRun()
+		mgr:SpawnPets()
+		sim.petTurn = 0
+		mgr:RecalcStats()
+		mgr:FullHealParty()
+		sim.pbase = {}
+		for _, e in ipairs(mgr:Actors()) do sim.pbase[self:JobOf(mgr, e)] = self:StatOf(mgr, e) end
+		self:Sync(mgr)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetCast(Component mgr, string id)
+		-- [펫 스킬]: 켜 둔 펫이 차례로 쿨타임 없이 바로 쓴다. 보여 줄 것이 없는 펫(늘 켜진 능력치)은 건너뛴다.
+		local sim = mgr._T.sim
+		if mgr.RunState ~= "FIGHT" then return end
+		if id ~= "" then
+			log("[SIM] pet cast " .. id .. " ok=" .. tostring(mgr:PetSimCast(id)))
+			return
+		end
+		for k = 1, #sim.pets do
+			sim.petTurn = sim.petTurn % #sim.pets + 1
+			local pid = sim.pets[sim.petTurn]
+			if mgr:PetSimCast(pid) then
+				log("[SIM] pet cast " .. pid)
+				return
+			end
+		end
+		log("[SIM] pet cast none")
 	end
 
 	@ExecSpace("ServerOnly")
@@ -406,7 +459,7 @@ script SimLogic extends Logic
 				if slotOf[id] ~= "Passive" and not sim.on[id] then mgr.SkillLv[id] = 0 end
 			end
 			-- 전용 패시브: 끄면 레벨 0 + 흡수 스킬도 끔 (카드를 안 산 것과 같음)
-			local on = h.JobId == sim.job and sim.on["PS_" .. sim.job] == true
+			local on = (h.JobId == sim.job or sim.bench ~= nil) and sim.on["PS_" .. h.JobId] == true
 			for id, v in pairs(h._T.hidden or {}) do
 				if v and slotOf[id] == "Passive" then mgr.SkillLv[id] = on and 1 or 0 end
 			end
@@ -448,6 +501,7 @@ script SimLogic extends Logic
 		mgr.SimSel = sim.sel
 		mgr.SimOn = table.concat(on, ",")
 		mgr.SimBreaks = table.concat(br, ",")
+		mgr.SimPets = tostring(sim.petLv) .. "|" .. table.concat(sim.pets, ",")
 		mgr.SimOpt = (sim.auto and "1" or "0") .. "|" .. (sim.basic and "1" or "0") .. "|" .. tostring(sim.count) .. "|" .. (sim.boss and "1" or "0") .. "|" .. tostring(sim.speed) .. "|" .. (sim.party and "1" or "0")
 	end
 
@@ -525,7 +579,7 @@ script SimLogic extends Logic
 		if mgr.AutoMode then mgr.AutoMode = false end
 		for _, h in ipairs(mgr:Heroes()) do
 			if h.Active then
-				if h.Mana < h.ManaMax then h.Mana = h.ManaMax end
+				if h.Mana < h.ManaMax and sim.bench == nil then h.Mana = h.ManaMax end
 				local ult = h._T.ultId
 				if ult ~= nil and not sim.on[ult] and h.UltGauge > 0 then h.UltGauge = 0 end
 			end
@@ -770,6 +824,27 @@ script SimLogic extends Logic
 			if v ~= 0.5 and v ~= 0.25 then v = 1 end
 			sim.speed = v
 			self:Sync(mgr)
+		elseif cmd == "peton" or cmd == "petoff" then
+			local pp = mgr._T.player:GetComponent("script.PlayerPet")
+			if pp == nil or pp:PetInfo(arg) == nil then return end
+			local at = 0
+			for i, id in ipairs(sim.pets) do if id == arg then at = i end end
+			if cmd == "petoff" then
+				if at == 0 then return end
+				table.remove(sim.pets, at)
+			else
+				if at > 0 or #sim.pets >= pp:MaxSlots() then return end
+				table.insert(sim.pets, arg)
+			end
+			self:ApplyPets(mgr)
+		elseif cmd == "petlv" then
+			local v = math.floor(tonumber(arg) or 30)
+			if v ~= 1 and v ~= 10 and v ~= 20 then v = 30 end
+			if v == sim.petLv then return end
+			sim.petLv = v
+			self:ApplyPets(mgr)
+		elseif cmd == "petcast" then
+			self:PetCast(mgr, arg)
 		elseif cmd == "reset" then
 			self:ResetStat(mgr)
 		elseif cmd == "leave" then
@@ -986,6 +1061,24 @@ script SimLogic extends Logic
 	end
 
 	@ExecSpace("ServerOnly")
+	method void SimPet(string id, boolean on)
+		-- 시험: 펫 켬/끔 (최대 3마리).
+		self:Run(_BreakLogic:TestMgr(), on and "peton" or "petoff", id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimPetLv(integer lv)
+		-- 시험: 고른 펫 레벨 1 / 10 / 20 / 30.
+		self:Run(_BreakLogic:TestMgr(), "petlv", tostring(lv))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimPetCast(string id)
+		-- 시험: 펫 스킬 바로 쓰기 (빈 값 = 켜 둔 펫이 차례로).
+		self:Run(_BreakLogic:TestMgr(), "petcast", id)
+	end
+
+	@ExecSpace("ServerOnly")
 	method void SimReset()
 		-- 통계 초기화.
 		self:Run(_BreakLogic:TestMgr(), "reset", "")
@@ -995,6 +1088,81 @@ script SimLogic extends Logic
 	method void SimLeave()
 		-- 로비로 나가기.
 		self:Run(_BreakLogic:TestMgr(), "leave", "")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void LoadBench(Component mgr)
+		-- 직업 비교 측정용 편성: 같은 캐릭터 레벨의 기본 능력치 + 풀 스킬 전부 (마나는 실제대로 쓴다).
+		local sim = mgr._T.sim
+		local p = mgr._T.player
+		local roster = p:GetComponent("script.PlayerRoster")
+		mgr._T.runData = {}
+		local mates = {}
+		for k, j in ipairs(sim.bench.jobs) do
+			local st = roster:CharStat(j, sim.bench.level, sim.bench.tier)
+			local m = { loaded = true, unlocked = true, jobId = j, level = sim.bench.level, tier = sim.bench.tier, tierName = "", atk = st.atk, hp = st.hp, def = st.def, awakenLv = 0, skills = {}, slots = {}, tune = {} }
+			for _, sk in ipairs(self:PoolOf(mgr, j)) do
+				m.slots[sk.slot] = sk.id
+				m.tune[sk.id] = { pctMul = sk.pctMul, cdSec = sk.cdSec, mana = sk.mana, triggerAs = sk.triggerAs }
+			end
+			mgr._T.runData[j] = m
+			if k > 1 then table.insert(mates, j) end
+		end
+		mgr._T.mateJobs = mates
+		mgr._T.compJob = mates[1]
+		mgr.CompJobId = mates[1] or ""
+		mgr.Comp2JobId = mates[2] or ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimBench(string jobs, number sec, number spd, integer lv, integer level)
+		-- 시험: 직업 비교 측정. jobs = "Hero,Bishop,NightLord"(3명), sec 초 동안 공격 속도 +spd%, 스킬 레벨 lv(카드 장수), 캐릭터 레벨 level. 결과는 [BENCH] 로그.
+		local mgr = _BreakLogic:TestMgr()
+		local sim = mgr ~= nil and mgr._T.sim or nil
+		if sim == nil then
+			log("[BENCH] no sim")
+			return
+		end
+		local list = {}
+		for j in string.gmatch(jobs, "[^,]+") do table.insert(list, j) end
+		sim.bench = { jobs = list, level = level, tier = level >= 20 and 4 or (level >= 10 and 3 or 2) }
+		sim.job = list[1]
+		sim.party = #list > 1
+		sim.on = {}
+		sim.br = {}
+		for _, j in ipairs(list) do
+			for _, sk in ipairs(self:PoolOf(mgr, j)) do sim.on[sk.id] = true end
+			sim.on["PS_" .. j] = true
+		end
+		self:Apply(mgr, true)
+		for id, _ in pairs(sim.on) do
+			if string.sub(id, 1, 3) ~= "PS_" then mgr.SkillLv[id] = lv end
+			mgr.ShopOwned[id] = lv
+		end
+		if mgr._T.debugBonus == nil then mgr._T.debugBonus = {} end
+		mgr._T.debugBonus.Speed = spd
+		local tok = (self._T.benchTok or 0) + 1
+		self._T.benchTok = tok
+		_TimerService:SetTimerOnce(function()
+			if self._T.benchTok ~= tok or mgr._T.sim ~= sim then return end
+			mgr:PartyStatReset()
+			mgr._T.vrfDmg = {}
+			local t0 = _UtilLogic.ElapsedSeconds
+			_TimerService:SetTimerOnce(function()
+				if self._T.benchTok ~= tok or mgr._T.sim ~= sim then return end
+				local dt = _UtilLogic.ElapsedSeconds - t0
+				local tot = 0
+				for k, e in ipairs(mgr:Actors()) do
+					local v = mgr._T.pstat[k][1] / dt
+					tot = tot + v
+					log("[BENCH] spd=" .. tostring(spd) .. " " .. self:JobOf(mgr, e) .. " dps=" .. string.format("%.1f", v) .. " atk=" .. tostring(mgr:ActorAtk(e)) .. " itv=" .. string.format("%.2f", mgr:ActorInterval(e)))
+				end
+				local parts = {}
+				for key, r in pairs(mgr._T.vrfDmg) do table.insert(parts, key .. "=" .. string.format("%.1f", r.sum / dt) .. "/" .. tostring(r.n)) end
+				table.sort(parts)
+				log("[BENCH] spd=" .. tostring(spd) .. " total=" .. string.format("%.1f", tot) .. " sec=" .. string.format("%.1f", dt) .. " src " .. table.concat(parts, " "))
+			end, sec)
+		end, 5)
 	end
 
 	@ExecSpace("ServerOnly")
