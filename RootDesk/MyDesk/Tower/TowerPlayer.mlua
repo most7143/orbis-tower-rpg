@@ -740,14 +740,7 @@ script TowerPlayer extends AttackComponent
 			local mgr0 = isvalid(map0) and map0:GetComponent("script.TowerRunManager") or nil
 			if mgr0 ~= nil then mgr0:BasicSplash(self.Entity, p.damage, p.critRate, p.critDmg) end
 		end
-		-- 블리딩 톡신(N11) 지속 중: 나이트로드의 기본 공격(표창)이 맞으면 맹독 1 (2026-12-16 통합 테스트 S6: 기본 공격 경로에선 한 번도 걸리지 않았다)
-		if not p.skillOnly and isvalid(p.target) then
-			local jc = self.Entity:GetComponent("script.JobCombat")
-			if jc ~= nil and jc.Active and jc.JobId == "NightLord" and jc:On("N11") then
-				jc:AddVenom(p.target, 1, 0)
-				jc:BrkLog("N11", "toxin venom basic -> " .. p.target.Name)
-			end
-		end
+		-- 기본 공격의 맹독(베놈 버스트)은 JobCombat.RollCasts → BreakNewLogic.Direct 가 쌓는다
 		if p.procs ~= nil and #p.procs > 0 then
 			local map = self.Entity.CurrentMap
 			local mgr = isvalid(map) and map:GetComponent("script.TowerRunManager") or nil
@@ -1333,6 +1326,26 @@ script TowerPlayer extends AttackComponent
 	end
 
 	@ExecSpace("ClientOnly")
+	method void RaiseViper(integer order)
+		-- 보우마스터의 앞쪽 시전 이펙트(프레이·폭풍의 시 등)가 바로 옆에 선 바이퍼를 몇 프레임씩 통째로 덮던 것(2027-01-01): 그 이펙트보다 바이퍼 아바타를 한 층 위에 둔다.
+		-- 아바타가 꺼지거나 떼어지는 것이 아니었다(프레임마다 확인). 둘의 순서가 같아(3) 이펙트(+2)가 늘 위였다.
+		local me = self.Entity:GetComponent("script.JobCombat")
+		if me == nil or not me.Active or me.JobId ~= "Bowmaster" or not isvalid(self.Entity.CurrentMap) then return end
+		local list = self.Entity.CurrentMap:GetChildComponentsByTypeName("script.JobCombat", true)
+		local lead = _UserService.LocalPlayer
+		if isvalid(lead) then table.insert(list, lead:GetComponent("script.JobCombat")) end
+		for _, c in ipairs(list) do
+			if c ~= nil and c.Active and c.JobId == "Viper" and c ~= me then
+				local ar = c.Entity.AvatarRendererComponent
+				if isvalid(ar) and ar.OrderInLayer < order then
+					ar.OrderInLayer = order
+					log("[VRF] viper above bow fx order=" .. tostring(order))
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
 	method void PlayFxRow(table ev, number rate, table shift)
 		-- 시간표 한 줄 재생 (원본 그림은 왼쪽 기준 → 오른쪽을 보면 FlipX). shift = 분신용 추가 위치·투명도 {dx, dy, alpha} (없으면 nil).
 		local face = self.Entity.TransformComponent.Scale.x
@@ -1344,6 +1357,7 @@ script TowerPlayer extends AttackComponent
 		if isvalid(ar) then
 			opts.SortingLayer = ar.SortingLayer
 			if ev.layer == "back" then opts.OrderInLayer = ar.OrderInLayer - 2 else opts.OrderInLayer = ar.OrderInLayer + 2 end
+			if ev.layer ~= "back" and ev.kind ~= "screen" and shift == nil then self:RaiseViper(ar.OrderInLayer + 3) end
 		end
 		local sc = Vector3(ev.scale, ev.scale, 1)
 		local dx = ev.ox

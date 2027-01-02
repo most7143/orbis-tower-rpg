@@ -36,8 +36,6 @@ script BishopCombat extends Component
 	property integer ShellBlocks = 3
 	property number ShellHealPct = 10
 	-- 트라이엄프 페더: 충전 수, 추가타 지연(초)
-	property integer FeatherCharges = 5
-	property number FeatherDelay = 0.3
 	-- 엔젤레이: 맞을 때마다 가장 다친 파티원 회복(%), 재발동 확률(%)
 	property number AngelRayHealPct = 2
 	property number AngelRayRecast = 15
@@ -132,7 +130,6 @@ script BishopCombat extends Component
 	@Sync
 	property integer HolyWater = 0
 	@Sync
-	property integer FeatherLeft = 0
 	@Sync
 	property number SummonLeft = 0
 	@Sync
@@ -200,7 +197,7 @@ script BishopCombat extends Component
 				local ownAct = acts[id] ~= nil
 				self._T.skills[id] = { id = id, name = js:GetCell(i, "Name"), trigger = js:GetCell(i, "Trigger") or "Skill", cooldown = num("Cooldown"), buffTime = num("BuffTime"),
 					mana = num("Mana"), comboUse = math.floor(num("ComboUse")), comboBonus = num("ComboBonus"), pct = num("Pct"), hits = math.max(1, math.floor(num("ProcHits"))), a = a,
-					type1 = js:GetCell(i, "Type1") or "", v1 = num("V1"), ownAct = ownAct }
+					type1 = js:GetCell(i, "Type1") or "", v1 = num("V1"), v2 = num("V2"), ownAct = ownAct }
 				self._T.skillCount = self._T.skillCount + 1
 			end
 		end
@@ -252,7 +249,6 @@ script BishopCombat extends Component
 		self.Active = false
 		self.Mana = 0
 		self.HolyWater = 0
-		self.FeatherLeft = 0
 		self.StatusText = ""
 		self.SlotInfo = ""
 	end
@@ -290,6 +286,8 @@ script BishopCombat extends Component
 		else
 			self:ApplySlots(mgr, d)
 		end
+		-- 하이퍼 3차: 열린 단계의 VI 수치·연출을 입힌다 (_HyperSkillLogic)
+		_HyperSkillLogic:Overlay(self, mgr)
 		-- 4-F: 돌파 저장 키(직업.칸) 등록
 		mgr:RegisterSlots(self.JobId, self._T.slotOf)
 		-- 스킬 개편: 새 스킬 이름·속성을 판 매니저(돌파 카드·타격 속성)에 알린다
@@ -307,7 +305,8 @@ script BishopCombat extends Component
 				for ruid in string.gmatch(field or "", "[^|]+") do table.insert(list, ruid) end
 			end
 		end
-		for _, ruid in ipairs({ self.ShellRepeatRUID, self.HealAffectedRUID, self.OrbHitRUID, self.HealCastRUID, self.HealAllyRUID, self.FountainTileRUID, self.FountainAllyRUID, self.WaterTileRUID, self.WaterAllyRUID, self.ResurrectRUID }) do table.insert(list, ruid) end
+		for _, ruid in ipairs({ self.ShellRepeatRUID, self.HealAffectedRUID, self.OrbHitRUID, self.HealCastRUID, self.HealAllyRUID, self.FountainTileRUID, self.FountainAllyRUID, self.WaterTileRUID, self.WaterAllyRUID, self.ResurrectRUID, self.VengeanceRUID, _BreakNewLogic.Feather, _BreakNewLogic.FeatherHit, _BreakNewLogic.FountainIn, _BreakNewLogic.FountainStand, _BreakNewLogic.FountainAttack, _BreakNewLogic.FountainHit }) do table.insert(list, ruid) end
+		for _, ruid in ipairs(_HyperSkillLogic:FxList(self)) do table.insert(list, ruid) end
 		local tp = self.Entity:GetComponent("script.TowerPlayer")
 		if tp ~= nil and tp:Uid() ~= "" then self:PreloadFx(table.concat(list, "|"), tp:Uid()) end
 		log("[VRF] bishop run equip=" .. table.concat(self._T.equip, ","))
@@ -523,7 +522,25 @@ script BishopCombat extends Component
 	method boolean BreakAllowed(string breakId)
 		-- 돌파 카드 등장 조건: 신성 낙인을 쓰는 돌파는 낙인을 거는 수단이 있을 때만.
 		if breakId == "B13_B3" or breakId == "B14_B5" then
-			return self:Learned("B14") or self:Has("B01", 4) or self:Has("B03", 5) or self:Has("B05", 4)
+			return self:Learned("B14") or self:Has("B01", 4) or self:Has("B03", 5) or self:Has("B05", 5) or self:Has("B21", 3)
+		end
+		-- 스킬 개편 1차(2027-01-01): 다른 스킬과 이어지는 돌파는 그 스킬(돌파)이 있을 때만
+		if breakId == "B10_B6" then return self:Has("B05", 1) end
+		if breakId == "B05_B4" then return self:Learned("B21") end
+		if breakId == "B05_B7" then return self:Learned("B12") end
+		if breakId == "B21_B7" or breakId == "B06_B5" or breakId == "B12_B5" then return self:Learned("B11") end
+		if breakId == "B33_B7" then return self:Learned("B11") or self:Learned("B12") end
+		-- 파운틴 포 엔젤: 심판의 빛(회복하지 않음) ↔ 회복을 키우는 돌파
+		local springHeal = { B33_B1 = 1, B33_B2 = 2, B33_B3 = 3, B33_B4 = 4, B33_B5 = 5, B33_B8 = 8 }
+		if springHeal[breakId] ~= nil then
+			if self:Has("B33", 6) then return false end
+			if breakId == "B33_B2" then return self:Learned("B10") end
+			return true
+		end
+		if breakId == "B33_B6" then
+			for _, n in pairs(springHeal) do
+				if self:Has("B33", n) then return false end
+			end
 		end
 		if breakId == "B10_B5" then return self:Learned("B02") or self:Learned("B06") or self:Has("B01", 5) end
 		return true
@@ -630,8 +647,8 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean GuardOn()
-		-- ④ 수호천사 빌드 돌파를 하나라도 얻었는지 (가호 대상을 정하고 표시하는 조건).
-		return self:Has("B06", 5) or self:Has("B10", 3) or self:Has("B11", 3) or self:Has("B12", 5) or self:Has("B15", 4) or self:Has("B31", 1) or self:Has("B32", 2)
+		-- 가호 돌파를 하나라도 얻었는지 (가호 대상을 정하고 표시하는 조건). 스킬 개편 1차부터 지금 풀에는 없고, 풀에서 빠진 스킬(B15·B31·B32)만 쓴다.
+		return self:Has("B15", 4) or self:Has("B31", 1) or self:Has("B32", 2)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -695,9 +712,9 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void AddMiracle(string why)
-		-- ⑤ 기적: 아군이 쓰러짐을 이겨낼 때마다 1개 (층 동안 유지, 최대 5). 기적 돌파(B10_B2)가 있으면 개당 파티 피해 +6%.
+		-- ⑤ 기적: 아군이 쓰러짐을 이겨낼 때마다 1개 (층 동안 유지, 최대 5). 스킬 개편 1차부터 쓰는 곳은 풀에서 빠진 디바인 퍼니시먼트 돌파 3뿐이라 그때만 센다.
 		local mgr = self._T.mgr
-		if mgr == nil then return end
+		if mgr == nil or not self:Has("B15", 3) then return end
 		if self._T.miracleFloor ~= mgr.Floor then
 			self._T.miracleFloor = mgr.Floor
 			self._T.miracle = 0
@@ -705,26 +722,19 @@ script BishopCombat extends Component
 		self._T.miracle = math.min(5, (self._T.miracle or 0) + 1)
 		local n = self._T.miracle
 		log("[VRF] bishop miracle +1 why=" .. why .. " n=" .. tostring(n) .. " floor=" .. tostring(mgr.Floor))
-		self:ApplyMiracleBuff()
 		_EffectService:PlayEffectAttached(self.ResurrectAffRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
 	end
 
 	@ExecSpace("ServerOnly")
-	method void ApplyMiracleBuff()
-		-- 기적 돌파 B10_B2: 파티 피해 +6% × 기적 (층이 바뀌면 0으로 다시 건다).
-		local mgr = self._T.mgr
-		if mgr == nil or not self:Has("B10", 2) then return end
-		local v = 6 * self:Miracle()
-		if (self._T.miracleBuffV or -1) == v then return end
-		self._T.miracleBuffV = v
-		mgr:AddBuff("bishopMiracle", "PartyDmg", v, 9999, 0)
-		log("[VRF] bishop miracle buff partyDmg=" .. tostring(v))
+	method boolean Vengeance()
+		-- 벤전스 오브 엔젤: 트라이엄프 페더 돌파 1 (풀에서 빠진 리저렉션 돌파 3도 같은 효과).
+		return (self:Equipped("B05") and self:Has("B05", 1)) or (self:Equipped("B32") and self:Has("B32", 3))
 	end
 
 	@ExecSpace("ServerOnly")
 	method number HealMul()
-		-- 비숍 회복·보호막 배율: 벤전스 오브 엔젤(B32_B3)이면 0.4.
-		if self:Has("B32", 3) then return 0.4 end
+		-- 비숍 회복·보호막 배율: 벤전스 오브 엔젤(B05_B1)이면 0.4.
+		if self:Vengeance() then return 0.4 end
 		return 1
 	end
 
@@ -788,8 +798,8 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void TickVengeance()
-		-- 벤전스 오브 엔젤(B32_B3)을 얻은 뒤 첫 전투 틱에 원본 2321054 effect를 비숍 몸에 1회 (판마다 1번).
-		if self._T.vengShown or not self:Equipped("B32") or not self:Has("B32", 3) then return end
+		-- 벤전스 오브 엔젤을 얻은 뒤 첫 전투 틱에 원본 2321054 effect를 비숍 몸에 1회 (판마다 1번).
+		if self._T.vengShown or not self:Vengeance() then return end
 		self._T.vengShown = true
 		-- 원본 effect = z −1 (비숍 뒤 층, PlayBack이 자기 자신이면 FlipX도 맞춘다)
 		-- 2026-12-09 피드백: 화면을 크게 덮던 문제 → 캐릭터 Scale 역배율로 원본 크기 (뒤 층·좌우는 PlayBack과 같게)
@@ -802,7 +812,7 @@ script BishopCombat extends Component
 		-- 회귀 피드백: 원본 크기도 화면 높이를 거의 덮어 0.5배로 줄인다 (InvScale 보정 유지)
 		local sc = self:InvScale(self.Entity)
 		_EffectService:PlayEffectAttached(self.VengeanceRUID, self.Entity, Vector3(0, 0, 0), 0, Vector3(sc.x * 0.5, sc.y * 0.5, 1), false, opts)
-		log("[VRF] bishop vengeance dmg=40 healMul=" .. tostring(self:HealMul()))
+		log("[VRF] bishop vengeance healMul=" .. tostring(self:HealMul()))
 	end
 
 
@@ -1086,6 +1096,8 @@ script BishopCombat extends Component
 
 			mul = mul * (1 + resDmg / 100)
 		end
+		-- 트라이엄프 페더 돌파 1 '벤전스 오브 엔젤': 비숍 피해 +30% (대신 회복·보호막 ×0.4 = HealMul)
+		if self:Equipped("B05") and self:Has("B05", 1) then mul = mul * 1.3 end
 		-- 공통 돌파 (2026-12-30): 위력(최종 피해 따로 곱)·예리(치명 확률)·치명(치명 피해)
 		mul = mul * _BreakLogic:PowMul(mgr, id)
 		local crit = _UtilLogic:RandomDouble() * 100 < mgr:ActorCrit(self.Entity) + starCrit + _BreakLogic:CritAdd(mgr, id)
@@ -1098,7 +1110,7 @@ script BishopCombat extends Component
 		-- 시전 1회 결과를 미리 계산 (TowerPlayer가 공격 동작과 함께 넘겨주고, 타격 순간 ApplyCast로 돌아온다).
 		local a = sk.a
 		-- 2026-12-31: 공격 속도 배율을 동작·시전 이펙트·타격 시각에 곱한다 (버프·궁극기 제외)
-		local still = sk.id == "B05" or sk.id == "B08" or sk.id == "B11" or sk.id == "B12"
+		local still = sk.id == "B08" or sk.id == "B11" or sk.id == "B12"
 		local rate = _CastRuleLogic:CastSpeed(self, sk, still) / (1 - math.min(0.5, self:Star(sk.id, "StarTempo") / 100))
 		local r = { hero = true, id = sk.id, sk = sk, hitDmg = {}, hitCrit = {}, fx = a.fx, fxScale = a.fxScale, mobFx = a.mobFx, policy = a.policy,
 			hitSound = a.hitSound, useSound = a.useSound, gap = (a.gap or 0.12) / rate, targets = (a.targets or 1) + _BreakLogic:Wider(self._T.mgr, sk.id),
@@ -1111,10 +1123,6 @@ script BishopCombat extends Component
 			r.fxRate = rate
 			if (a.hitMs or 0) > 0 then r.hitMs = a.hitMs / rate end
 			if (a.hitGapMs or 0) > 0 then r.gap = a.hitGapMs / 1000 / rate end
-		end
-		if sk.id == "B05" then
-			r.feather = true
-			return r
 		end
 		-- 스킬 V2: 궁극기 프레이 — 게이지로 시전, 타격 시각(버프 적용)에 파티 피해 증가 + 기존 기도 효과
 		if sk.id == "B12" and self._T.ultId == "B12" then
@@ -1142,6 +1150,21 @@ script BishopCombat extends Component
 			end
 			if self:Has("B07", 2) then r.execute = 0.15 end
 			if self:Has("B07", 5) then r.targets = 4 end
+		end
+		if sk.id == "B21" then
+			-- 제네시스 (스킬 개편 1차): 1 '완전한 심판' 성수 최대 3개, 1개당 +20% · 3 '신성 낙인' · 4 '보너스 어택' 7타 · 5 '처형자' · 7 '겹치는 빛기둥' 블레스 중 60% 한 번 더
+			if self:Has("B21", 1) and self.HolyWater > 0 then
+				r.holyUse = math.min(3, self.HolyWater)
+				bonus = bonus + 20 * r.holyUse
+			end
+			if self:Has("B21", 3) then
+				r.markPct = 10
+				r.markSec = 6
+				r.markSrc = "B21"
+			end
+			if self:Has("B21", 4) then hits = _HyperSkillLogic:BrkHits(self, "B21", 7) end
+			if self:Has("B21", 5) then r.execute = 0.15 end
+			if self:Has("B21", 7) and self:On("B11") then r.echo = 60 end
 		end
 		if sk.id == "B15" then
 			-- 디바인 퍼니시먼트: 성수 전부 사용, 시전 중 무적
@@ -1172,14 +1195,17 @@ script BishopCombat extends Component
 				r.markSec = 8
 				r.markSrc = "B10"
 			end
-			-- 돌파 3 '가호의 막': 가호 대상에게 최대 체력 30% 보호막
-			if self:Has("B10", 3) then r.guardShield = 30 end
-			if self:Has("B10", 4) then r.resurrect = true end
-			-- 돌파 6 '기적의 메아리' (스킬 Lv.7): 기적 3개 이상이면 원래 피해의 60%로 한 번 더
-			if self:Has("B10", 6) and self:Miracle() >= 3 then
-				r.echo = 60
-				log("[VRF] bishop echo B10 miracle=" .. tostring(self:Miracle()))
+			-- 돌파 2 '성수의 문': 성수를 모두 써 1개당 피해 +10%, 되살리는 체력 +5%p
+			if self:Has("B10", 2) and self.HolyWater > 0 then
+				r.holyUse = self.HolyWater
+				bonus = bonus + 10 * r.holyUse
+				r.wardAdd = 5 * r.holyUse
 			end
+			-- 돌파 3 '성스러운 막': 파티 전원 최대 체력 10% 보호막, 4 '천상의 부름': 쓰러진 아군을 일으킴
+			if self:Has("B10", 3) then r.partyShield = 10 end
+			if self:Has("B10", 4) then r.resurrect = true end
+			-- 돌파 6 '심판의 문': 벤전스 오브 엔젤이 있으면 60%로 한 번 더
+			if self:Has("B10", 6) and self:Vengeance() then r.echo = 60 end
 		end
 		if sk.id == "B14" then
 			r.vuln = true
@@ -1191,12 +1217,11 @@ script BishopCombat extends Component
 		if sk.id == "B06" then
 			r.lowHeal = self.AngelRayHealPct
 			if self:Has("B06", 3) then r.lowHeal = self.AngelRayHealPct * 2 end
-			-- 2026-12-09 돌파 5 '가호의 빛': 회복을 가호 대상에게만 2배로 (ApplyHit)
-			if self:Has("B06", 5) then r.guardHeal = true end
-			-- 돌파 1 '심판의 빛': 회복 없음, 대신 타마다 피해 +40% (예전 '4타'는 기본 5타보다 줄던 문제로 교체). 가호의 빛보다 우선
+			-- 돌파 5 '축복의 빛': 어드밴스드 블레스 중이면 5타 → 7타
+			if self:Has("B06", 5) and self:On("B11") then hits = 7 end
+			-- 돌파 1 '심판의 빛': 회복 없음, 대신 타마다 피해 +40% (예전 '4타'는 기본 5타보다 줄던 문제로 교체)
 			if self:Has("B06", 1) then
 				r.lowHeal = 0
-				r.guardHeal = false
 				bonus = bonus + 40
 				if self:VrfOnce("judgeB06", 2) then log("[VRF] bishop judge light B06 bonus=40 heal=0") end
 			end
@@ -1262,6 +1287,7 @@ script BishopCombat extends Component
 				table.insert(r.delays, (v - 1) * (self.GeminiSecondDelay + (hits - 1) * gap0) + (h - 1) * gap0)
 			end
 		end
+		_HyperSkillLogic:BishopMake(self, r)
 		if sk.id == "B13" then
 			local s = self:Strike(sk.id, sk.comboBonus, 0)
 			r.finisher = s
@@ -1299,8 +1325,8 @@ script BishopCombat extends Component
 		if c ~= nil and self:Has(sk.id, c[1]) then cd = math.min(cd, c[2]) end
 		local mgr = self._T.mgr
 		if mgr ~= nil then cd = cd * math.max(0.2, 1 - mgr:AccessoryBonus(self.Entity, "CdReduce") / 100) end
-		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만
-		if self.CostMode == "mana" and sk.trigger == "Skill" then cd = math.min(cd, self.ManaSkillGap) end
+		-- 마나 방식 직업: 직접 시전 스킬은 쿨타임 대신 짧은 재시전 간격만 (제네시스는 설계대로 최소 간격 6초를 지킨다)
+		if self.CostMode == "mana" and sk.trigger == "Skill" and sk.id ~= "B21" then cd = math.min(cd, self.ManaSkillGap) end
 		-- 공통 돌파 '신속': 다른 감소를 모두 적용한 뒤 곱한다
 		return cd * _BreakLogic:CdMul(mgr, sk.id)
 	end
@@ -1315,22 +1341,8 @@ script BishopCombat extends Component
 		local mon = mgr:HeroMonster()
 		self:RollHolyHits(1, mon)
 		local list = {}
-		-- 트라이엄프 페더: 깃털이 남아 있으면 이번 직접 공격에 추가타
-		if self.FeatherLeft > 0 and self:Learned("B05") then
-			self.FeatherLeft = self.FeatherLeft - 1
-			local sk = self._T.skills.B05
-			local pct = sk.pct
-			-- 돌파 5 '승리의 현신': 충전 1회, 피해가 원래 충전 수만큼 배가
-			if self:Has("B05", 5) then pct = pct * self.FeatherCharges end
-			local s = self:Strike("B05", pct, 0)
-			local fr = { hero = true, id = "B05hit", sk = sk, hitDmg = { s.dmg }, hitCrit = { s.crit }, fx = sk.a.fx, fxScale = sk.a.fxScale, mobFx = "", policy = "once",
-				hitSound = "", useSound = "", gap = 0.1, targets = 1, actionFrames = "", actionTime = 0, casterFx = "", delay = self.FeatherDelay }
-			-- 돌파 3 '돌아오는 깃털': 50% 확률로 충전을 쓰지 않음
-			if self:Has("B05", 3) and _UtilLogic:RandomDouble() < 0.5 then self.FeatherLeft = self.FeatherLeft + 1 end
-			if self:Has("B05", 1) then fr.featherHoly = true end
-			if self:Has("B05", 4) then fr.mark = true end
-			table.insert(list, fr)
-		end
+		-- 트라이엄프 페더: 기본 공격도 직접 공격
+		self:TryFeather(0.3, false)
 		local skills = self:RunSkills(mgr)
 		-- 프레이(Instinct): 기본 공격이 맞으면 확률로 발동 (동작 없음)
 		local pray = self._T.skills.B12
@@ -1435,9 +1447,9 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method boolean PickCooldownCast(Component mgr, table skills, table list)
-		-- 쿨타임형 스킬 1개 시전 (트라이엄프 페더는 깃털을 다 쓴 뒤). 돌려주는 값: 시전했는지.
+		-- 쿨타임형 스킬 1개 시전. 돌려주는 값: 시전했는지.
 		for _, sk in ipairs(skills) do
-			if sk.trigger == "Cooldown" and (self._T.cd[sk.id] or 0) <= 0 and not (sk.id == "B05" and self.FeatherLeft > 0) then
+			if sk.trigger == "Cooldown" and (self._T.cd[sk.id] or 0) <= 0 then
 				self._T.cd[sk.id] = self:Cooldown(sk)
 				table.insert(list, self:MakeCast(sk))
 				self:TryCastRefund(mgr, sk, 0)
@@ -1547,22 +1559,9 @@ script BishopCombat extends Component
 		end
 		if r.prayUlt then
 			local sk = r.sk
-			-- 2026-12-09 돌파 1 '기적의 기도': 시전 시 쓰러진 파티원을 체력 30%로 일으키고, 일으킨 사람이 있으면 기적 +1
-			if self:Has("B12", 1) and (mgr.PlayerDown or mgr:AnyMateDownAlive()) then
-				local downs = {}
-				for _, e in ipairs(mgr:Actors()) do
-					if mgr:IsDown(e) then table.insert(downs, e) end
-				end
-				mgr:ReviveDownedPct(30)
-				for _, e in ipairs(downs) do
-					if isvalid(e) then _EffectService:PlayEffectAttached(self.ResurrectRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-				end
-				log("[VRF] bishop pray revive n=" .. tostring(#downs))
-				self:AddMiracle("pray")
-			end
 			self:StartPray(mgr, sk)
-			if (sk.v1 or 0) > 0 then mgr:AddBuff("v2PartyDmgB12", "PartyDmg", sk.v1, sk.buffTime * _BreakLogic:DurMul(mgr, "B12"), 0) end
-			log("[VRF] v2 pray ult partyDmg=" .. tostring(sk.v1) .. " dur=" .. tostring(sk.buffTime * _BreakLogic:DurMul(mgr, "B12")))
+			if (sk.v1 or 0) > 0 then mgr:AddBuff("v2PartyDmgB12", "PartyDmg", sk.v1, self._T.prayDur or sk.buffTime, 0) end
+			log("[VRF] v2 pray ult partyDmg=" .. tostring(sk.v1) .. " dur=" .. tostring(self._T.prayDur or sk.buffTime))
 			return
 		end
 		if (r.delay or 0) > 0 then
@@ -1570,13 +1569,6 @@ script BishopCombat extends Component
 			local d = r.delay
 			info.delay = 0
 			_SimLogic:Once(self, function() self:ApplyCast(mgr, info, target) end, d)
-			return
-		end
-		if r.feather then
-			self.FeatherLeft = self.FeatherCharges
-			if self:Has("B05", 2) then self.FeatherLeft = 8 end
-			if self:Has("B05", 5) then self.FeatherLeft = 1 end
-			log("[VRF] bishop feather charged " .. tostring(self.FeatherLeft))
 			return
 		end
 		if r.buffSkill then
@@ -1598,10 +1590,8 @@ script BishopCombat extends Component
 			end
 		end
 		if r.resurrect then
-			-- 헤븐즈 도어 돌파 4 '리저렉션': 쓰러진 파티원이 있으면 일으키고 기적 +1
-			local any = mgr.PlayerDown or mgr:AnyMateDownAlive()
+			-- 헤븐즈 도어 돌파 4 '천상의 부름': 쓰러진 파티원을 체력 50%로 일으킨다
 			mgr:ReviveDownedPct(50)
-			if any then self:AddMiracle("revive") end
 		end
 		if r.mark then self:MarkTarget(0, 0, "", target) end
 		if (r.markPct or 0) > 0 then self:MarkTarget(r.markPct, r.markSec or 8, r.markSrc or "", target) end
@@ -1609,7 +1599,6 @@ script BishopCombat extends Component
 			local o = self:StatusOwner()
 			if o ~= nil then o:ApplyDebuff("Darkness", target) end
 		end
-		if r.featherHoly and _UtilLogic:RandomDouble() < 0.4 then self:GainHoly(1, target) end
 		if r.isRecast then
 			self:OnRecast()
 			if r.id == "B06" and self:Has("B06", 4) then self:GainHoly(1, target) end
@@ -1634,21 +1623,13 @@ script BishopCombat extends Component
 			end, 0.35)
 		end
 		if (r.ward or 0) > 0 then
-			mgr:SetDeathWardPct(r.ward, self.WardPct)
+			mgr:SetDeathWardPct(r.ward, self.WardPct + (r.wardAdd or 0))
 			for _, e in ipairs(mgr:Actors()) do
 				if not mgr:IsDown(e) and (r.sk.a.mobFx or "") ~= "" then _EffectService:PlayEffectAttached(r.sk.a.mobFx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
 			end
 		end
-		-- 헤븐즈 도어 돌파 3 '가호의 막': 가호 대상에게 최대 체력 30% 보호막 (×HealMul)
-		if (r.guardShield or 0) > 0 then
-			local g = self:Guardian()
-			if isvalid(g) and not mgr:IsDown(g) then
-				local amt = mgr:ActorMaxHp(g) * r.guardShield / 100
-				self:BishopShield(g, amt)
-				_EffectService:PlayEffectAttached(self.ShellAllyRUID, g, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
-				log("[VRF] bishop guard shield B10 to=" .. self:WhoLog(g) .. " amt=" .. tostring(math.floor(amt * self:HealMul())))
-			end
-		end
+		-- 헤븐즈 도어 돌파 3 '성스러운 막': 파티 전원 보호막 (×HealMul)
+		if (r.partyShield or 0) > 0 then self:PartyShield(r.partyShield) end
 		if r.vuln then mgr:HeroSetVuln(self.PeaceVulnPct, self.PeaceVulnTime) end
 		local n = #r.hitDmg
 		local tp = self.Entity:GetComponent("script.TowerPlayer")
@@ -1686,7 +1667,10 @@ script BishopCombat extends Component
 			end, r.finisherDelay or 1)
 		end
 		if (r.holyGain or 0) > 0 then self:GainHoly(r.holyGain, target) end
-		if r.id ~= "B05hit" then self:RollHolyHits(n, target) end
+		self:RollHolyHits(n, target)
+		-- 트라이엄프 페더: 주력·보조·기술 시전 1회 = 직접 공격 1회. 제네시스는 '심판의 깃털'이 있으면 기다림 없이
+		local fslot = (self._T.slotOf or {})[r.id or ""]
+		if n > 0 and not r.isRecast and not r.gearEcho and (fslot == "Main" or fslot == "Sub" or fslot == "Tech") then self:TryFeather(0.1, r.id == "B21" and self:Has("B05", 4)) end
 		if r.stun ~= nil and n > 0 then
 			local o = self:StatusOwner()
 			if o ~= nil then o:StunTarget(mgr, r.stun, target) else mgr:HeroSetStun(r.stun) end
@@ -1804,6 +1788,16 @@ script BishopCombat extends Component
 			self:DealTo(target, rest, true, "", 1, 0.8)
 			log("[VRF] bishop execute dmg=" .. tostring(rest) .. " vuln=" .. tostring(r.executeVuln == true))
 		end
+		-- 제네시스 돌파 5 '처형자': 함께 맞은 뒤쪽 적도 같은 규칙
+		if r.id == "B21" and (r.execute or 0) > 0 and h == #r.hitDmg then
+			for _, e in ipairs(mgr:AoeTargets(self.Entity, r.targets or 1, r.hitFront or 0, r.hitBack or 0)) do
+				local mc = e ~= mgr:HeroMonster() and e:GetComponent("script.TowerMonster") or nil
+				if mc ~= nil and not mc.IsDead and mc.Hp > 0 and mc.Hp <= mc.MaxHp * r.execute and not _StatusLogic:IsBossLike(mgr, e) then
+					_BreakLogic:Under(mgr, r.id, function() mgr:ApplySplashDamage(e, math.ceil(mc.Hp), true, 0.8) end)
+					log("[VRF] bishop execute splash " .. e.Name)
+				end
+			end
+		end
 		-- 피스메이커 돌파 5 '심판의 날': 낙인 걸린 몬스터를 처치하면 주변에 빛기둥 200%
 		if r.judgment and mgr:IsVuln() then
 			local tm = isvalid(target) and target:GetComponent("script.TowerMonster") or nil
@@ -1820,17 +1814,8 @@ script BishopCombat extends Component
 		end
 		-- 엔젤레이: 가장 다친 파티원 회복 / 피스메이커: 파티 전원 회복
 		if (r.lowHeal or 0) > 0 then
-			if r.guardHeal then
-				-- 엔젤레이 돌파 5 '가호의 빛': 가호 대상에게만 2배
-				local g = self:Guardian()
-				if isvalid(g) then
-					self:HealTo(g, r.lowHeal * 2)
-					if self:VrfOnce("guardHealB06", 2) then log("[VRF] bishop guard heal B06 to=" .. self:WhoLog(g) .. " pct=" .. tostring(r.lowHeal * 2)) end
-				end
-			else
-				local low = mgr:LowestAlly()
-				if isvalid(low) then self:HealTo(low, r.lowHeal) end
-			end
+			local low = mgr:LowestAlly()
+			if isvalid(low) then self:HealTo(low, r.lowHeal) end
 		end
 		if (r.partyHeal or 0) > 0 then
 			for _, e in ipairs(mgr:Actors()) do
@@ -1924,26 +1909,19 @@ script BishopCombat extends Component
 			-- 공통 돌파 '지속' (옛 돌파 2 '22초'는 2026-12-30 교체)
 			dur = dur * _BreakLogic:DurMul(mgr, "B11")
 			local atk = sk.pct
-			if self:Has("B11", 1) then atk = 24 end
+			if self:Has("B11", 1) then atk = _HyperSkillLogic:Vi(self, "B11") and 29 or 24 end
 			local red = self.BlessReducePct
-			-- 2026-12-09 돌파 3 '가호의 축복': 파티 버프 대신 가호 대상에게만 공격력·받는 피해 감소 2배 (DmgTaken 음수 = 감소)
-			local guardOnly = nil
-			if self:Has("B11", 3) then
-				guardOnly = self:Guardian()
-				mgr:AddActorBuff(guardOnly, "bishopB11g", "AtkPct", atk * 2 * power, dur)
-				mgr:AddActorBuff(guardOnly, "bishopB11gd", "DmgTaken", -red * 2 * power, dur)
-				log("[VRF] bishop bless guardian to=" .. self:WhoLog(guardOnly) .. " atk=" .. tostring(atk * 2 * power) .. " red=" .. tostring(red * 2 * power))
-			else
-				mgr:AddBuff("bishopB11", "AtkPct", atk * power, dur, 0)
-				mgr:AddBuff("bishopB11def", "DmgReduce", red * power, dur, 0)
-			end
+			mgr:AddBuff("bishopB11", "AtkPct", atk * power, dur, 0)
+			mgr:AddBuff("bishopB11def", "DmgReduce", red * power, dur, 0)
+			-- 돌파 3 '성수의 축복': 시전할 때 성수 3
+			if self:Has("B11", 3) then self:GainHoly(3, mgr:HeroMonster()) end
 			-- 돌파 6 '신속의 축복' (스킬 Lv.7): 지속 중 파티 공격 속도 +10%
 			if self:Has("B11", 6) then mgr:AddBuff("bishopB11spd", "Speed", 10, dur, 0) end
 			self:SetTill("B11", self:Now() + dur)
 			-- 돌파 5 '신성 낙인': 시전 시 앞 적이 받는 피해 +15% (블레스 지속 동안)
 			if self:Has("B11", 5) then self:MarkTarget(15, dur, "B11", mgr:HeroMonster()) end
 			for _, e in ipairs(mgr:Actors()) do
-				if not mgr:IsDown(e) and (sk.a.mobFx or "") ~= "" and (guardOnly == nil or e == guardOnly) then _EffectService:PlayEffectAttached(sk.a.mobFx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
+				if not mgr:IsDown(e) and (sk.a.mobFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.mobFx, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
 			end
 			self:Sfx(sk.a.useSound)
 			log("[VRF] bishop bless atk+" .. tostring(atk * power) .. " reduce=" .. tostring(red * power) .. " dur=" .. tostring(dur))
@@ -1956,6 +1934,9 @@ script BishopCombat extends Component
 		local dur = sk.buffTime
 		-- 공통 돌파 '지속' (옛 돌파 2 '+7초'는 2026-12-30 교체)
 		dur = dur * _BreakLogic:DurMul(mgr, "B12")
+		-- 돌파 1 '길어지는 기도': 성수를 모두 써 1개당 1초 (최대 10초)
+		if self:Has("B12", 1) then dur = dur + self:UseHoly(10) end
+		self._T.prayDur = dur
 		self:SetTill("B12", self:Now() + dur)
 		-- 돌파 3 '성스러운 막': 파티 전원 보호막 15% (×HealMul)
 		for _, e in ipairs(mgr:Actors()) do
@@ -1964,14 +1945,6 @@ script BishopCombat extends Component
 				-- 돌파 6 '응답받은 기도' (스킬 Lv.7): 파티 전원 체력 20% 회복
 				if self:Has("B12", 6) then self:BishopHeal(e, mgr:ActorMaxHp(e) * 20 / 100) end
 			end
-		end
-		-- 돌파 5 '가호의 기도': 지속 중 가호 대상 공격력 +30%, 공격 속도 +15%
-		if self:Has("B12", 5) then
-			local g = self:Guardian()
-			mgr:AddActorBuff(g, "bishopB12g", "AtkPct", 30, dur)
-			mgr:AddActorBuff(g, "bishopB12gs", "Speed", 15, dur)
-			if isvalid(g) and (sk.a.mobFx or "") ~= "" then _EffectService:PlayEffectAttached(sk.a.mobFx, g, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false) end
-			log("[VRF] bishop pray guardian to=" .. self:WhoLog(g) .. " dur=" .. tostring(dur))
 		end
 		mgr:AddBuff("bishopB12", "HealRecv", self.PrayHealPct * self:BuffPower(sk.id), dur, 0)
 		-- 전투 개편 B3: 원본 repeat(앞)·repeat0(뒤) = 기도 지속 동안 캐릭터에 반복
@@ -2095,9 +2068,12 @@ script BishopCombat extends Component
 		if self._T.statusTick <= 0 then
 			self._T.statusTick = 0.2
 			self:UpdateStatus()
-			-- 빌드 돌파: 가호 대상 표시, 기적 버프(층이 바뀌면 0), 벤전스 켜짐 연출
+			-- 빌드 돌파: 가호 대상 표시, 벤전스 켜짐 연출
 			self:TickGuardFx(mgr)
-			self:ApplyMiracleBuff()
+			-- 프레이 돌파 5 '겹친 축복': 블레스와 프레이가 함께 켜진 동안만 파티 공격력·공격 속도 +10%
+			local both = self:Has("B12", 5) and self:On("B11") and self:On("B12")
+			mgr:SetAuraBuff("bishopB12atk", "AtkPct", both and 10 or 0)
+			mgr:SetAuraBuff("bishopB12spd", "Speed", both and 10 or 0)
 			self:TickVengeance()
 		end
 	end
@@ -2219,10 +2195,14 @@ script BishopCombat extends Component
 
 	@ExecSpace("ServerOnly")
 	method void TickHolyPassive(Component mgr, number delta)
-		-- 스킬 V2 패시브2: 아군 HP HolyFountainLine% 이하 → 성수 3 소모해 자동 설치 (재사용 6초, 캐릭터 동작 없음).
+		-- 스킬 V2 패시브2: 파운틴 포 엔젤(B33)은 TickSpring. 아래는 풀에서 빠진 옛 스킬 — 아군 HP HolyFountainLine% 이하 → 성수 3 소모해 자동 설치 (재사용 6초, 캐릭터 동작 없음).
 		-- 3차 홀리 파운틴(B30): 샘 8초, 1초마다 파티 3%. 4차~ 홀리 워터(B31): 성배, 0.27초에 가장 다친 아군 15% + 5초간 파티 초당 2%.
 		self._T.holyCd = math.max(0, (self._T.holyCd or 0) - delta)
 		local id = ""
+		if self:Equipped("B33") then
+			self:TickSpring(mgr)
+			return
+		end
 		if self:Equipped("B31") then id = "B31" elseif self:Equipped("B30") then id = "B30" end
 		if id == "" then return end
 		-- 돌파 2 초당 회복 +1%p, 3 성수 소모 2, 5 파티 보호막 8%, 6 파티 공격력 (B30·B31 공통)
@@ -2343,6 +2323,84 @@ script BishopCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void TickSpring(Component mgr)
+		-- 파운틴 포 엔젤(B33)의 회복: 아군 체력이 HolyFountainLine% 이하면 성수를 써서 발동 (HolyFountainCd초에 1번). 샘 그림과 주기 공격은 BreakNewLogic.TickSpring.
+		if mgr.RunState ~= "FIGHT" or self._T.holyCd > 0 then return end
+		-- 돌파 6 '심판의 빛': 회복 대신 성수 3개마다 샘이 터진다
+		if self:Has("B33", 6) then
+			if self.HolyWater < self.HolyFountainCost then return end
+			self._T.holyCd = 1
+			self:UseHoly(self.HolyFountainCost)
+			_BreakNewLogic:SpringBurst(mgr, self)
+			return
+		end
+		local cost = self.HolyFountainCost
+		if self:Has("B33", 3) then cost = 2 end
+		if self.HolyWater < cost then return end
+		local low = mgr:LowestAlly()
+		if not isvalid(low) or mgr:ActorHp(low) > mgr:ActorMaxHp(low) * self.HolyFountainLine / 100 then return end
+		self._T.holyCd = self.HolyFountainCd
+		self:UseHoly(cost)
+		self:SpringHeal(mgr, "cost" .. tostring(cost))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpringHeal(Component mgr, string why)
+		-- 샘의 회복 1회: 파티 전원 즉시 V1% + BuffTime초 동안 초당 V2%. 돌파 1 초당 +1%p · 4 공격력 +10% · 5 보호막 8% · 8 성수 비.
+		local sk = self._T.skills.B33
+		if sk == nil or not self:Equipped("B33") or self:Has("B33", 6) then return end
+		local dur = math.max(1, sk.buffTime)
+		local per = sk.v2
+		if self:Has("B33", 1) then per = per + 1 end
+		local function all(pct)
+			for _, e in ipairs(mgr:Actors()) do
+				if not mgr:IsDown(e) then
+					self:BishopHeal(e, mgr:ActorMaxHp(e) * pct / 100)
+					_EffectService:PlayEffectAttached(self.FountainAllyRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+				end
+			end
+		end
+		all(sk.v1)
+		for k = 1, math.floor(dur) do
+			_SimLogic:Once(self, function()
+				if mgr.RunState == "FIGHT" or mgr.RunState == "CLEAR" then all(per) end
+			end, k)
+		end
+		if self:Has("B33", 4) then mgr:AddBuff("bishopB33atk", "AtkPct", 10, 5, 0) end
+		if self:Has("B33", 5) then self:PartyShield(8) end
+		if self:Has("B33", 8) then _BreakNewLogic:SpringRain(mgr, self, dur) end
+		log("[VRF] bishop spring heal " .. why .. " first=" .. tostring(sk.v1) .. " per=" .. tostring(per) .. " holy=" .. tostring(self.HolyWater))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PartyShield(number pct)
+		-- 파티 전원 최대 체력 pct% 보호막 (×HealMul) + 보호막 그림.
+		local mgr = self._T.mgr
+		for _, e in ipairs(mgr:Actors()) do
+			if not mgr:IsDown(e) then
+				self:BishopShield(e, mgr:ActorMaxHp(e) * pct / 100)
+				_EffectService:PlayEffectAttached(self.ShellAllyRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false)
+			end
+		end
+		if self:VrfOnce("partyShield", 2) then log("[VRF] bishop party shield pct=" .. tostring(pct) .. " mul=" .. tostring(self:HealMul())) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TryFeather(number delay, boolean force)
+		-- 트라이엄프 페더(B05): 직접 공격이 맞으면 깃털을 날린다 (쿨타임마다 1번, force = 쿨타임과 상관없이).
+		if not self:Learned("B05") then return end
+		local ready = (self._T.cd.B05 or 0) <= 0
+		if not ready and not force then return end
+		if ready then
+			local cd = self:Cooldown(self._T.skills.B05)
+			-- 돌파 7 '기도의 날개': 프레이 동안 간격 절반
+			if self:Has("B05", 7) and self:On("B12") then cd = cd * 0.5 end
+			self._T.cd.B05 = cd
+		end
+		_BreakNewLogic:Feathers(self, delay)
+	end
+
+	@ExecSpace("ServerOnly")
 	method integer PlayBack(string ruid, Entity e, boolean loop, number dur)
 		-- 전투 개편 B3: 원본 z<0 노드 = 대상 캐릭터 뒤 층 (아바타 OrderInLayer −2). loop면 dur초 뒤 지운다. 재생 번호를 돌려준다(실패 0).
 		if ruid == nil or ruid == "" or not isvalid(e) then return 0 end
@@ -2416,7 +2474,6 @@ script BishopCombat extends Component
 		-- HUD용 상태 줄·스킬 칸 (id:남은 쿨:최대 쿨:레벨).
 		local parts = {}
 		if self.HolyWater > 0 then table.insert(parts, "<color=#BFE8FF>성수 " .. tostring(self.HolyWater) .. "/" .. tostring(self:HolyMax()) .. "</color>") end
-		if self.FeatherLeft > 0 then table.insert(parts, "<color=#FFE9A8>깃털 " .. tostring(self.FeatherLeft) .. "</color>") end
 		if self._T.summon ~= nil then table.insert(parts, "<color=#9FD8FF>바하뮤트 " .. tostring(math.ceil(self._T.summon.left)) .. "초</color>") end
 		if self._T.infinity ~= nil then table.insert(parts, "<color=#C9A8FF>인피니티 " .. tostring(self._T.infinity.stacks) .. "단계</color>") end
 		if self:On("B11") then table.insert(parts, "<color=#FFD9A8>블레스</color>") end

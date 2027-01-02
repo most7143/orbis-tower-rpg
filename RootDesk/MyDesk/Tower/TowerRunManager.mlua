@@ -286,7 +286,7 @@ script TowerRunManager extends Component
 	property string BreakCommonColor = "#9AA0A8"
 	-- 몬스터에 붙는 이름표(정예 접두사·황금) 표시
 	property boolean ShowMonsterTag = false
-	property string BreakTasteSkills = "H22,B31,B32,B11,N04,N11,A08,A11,V22,V27,V10"
+	property string BreakTasteSkills = "B11,N04,N11,A08,V22,V27,H10"
 	property integer BreakPickBigBase = 3
 	-- 지금 BREAK 화면이 스킬 3장 돌파(큰 카드)인지 · 다시 뽑기 가능(남은 돌파 > 보인 장 수) — 화면(TarotLogic)이 다시 뽑기 버튼·오토 선택에 쓴다
 	@Sync
@@ -411,7 +411,7 @@ script TowerRunManager extends Component
 	property string RunMissionJobStages = "4|13|22"
 	property integer RunMissionFallbackMeso = 8
 	-- 동료를 회복하는 비숍 스킬 Id (수호의 손길을 줄 수 있는 조건): 힐·홀리 매직쉘 B04/B20, 엔젤레이 B06/B22, 피스메이커 B14, 홀리 파운틴 B30, 홀리 워터 B31
-	property string RunMissionHealSkills = "B04|B20|B06|B22|B14|B30|B31"
+	property string RunMissionHealSkills = "B04|B20|B06|B22|B14|B30|B31|B33"
 	@Sync
 	property string RunMisCInfo = ""
 	@Sync
@@ -975,6 +975,8 @@ script TowerRunManager extends Component
 	-- 구간 계단 난이도: 구간 1·2·3(1~10 / 11~20 / 21~30 스테이지) 몬스터 체력·공격력 배율. 층 안 곡선(StageStatMul·StageAtkLast)에 곱한다. 일반 탑 판에만. RunConfig StarSegHpMul·StarSegAtkMul
 	property string StarSegHpMul = "1|1.25|1.6"
 	property string StarSegAtkMul = "1|1.3|1.7"
+	-- 1층 전용 구간 공격력 배율(2027-01-02): 비어 있지 않으면 1층에서만 StarSegAtkMul 대신 쓴다. 1레벨 계정이 15스테이지쯤에서 지게. RunConfig Floor1SegAtkMul
+	property string Floor1SegAtkMul = "1|2.6|3.4"
 	-- 별 첫 달성 보상(층마다 별마다 한 번, 다이아만): 다이아 = StarFirstDia[별] + 내림(층 번호 × StarFirstDiaPerFloor[별]). RunConfig
 	-- ★3 값(200 + 40 × 층)이 옛 층 첫 클리어 다이아를 대신한다(2026-12-27 2차: 첫 클리어 보상 폐지, 열쇠 지급 삭제)
 	property string StarFirstDia = "20|50|200"
@@ -1095,7 +1097,8 @@ script TowerRunManager extends Component
 	property boolean DuoTest = true
 	property string CompanionModelId = "towerbishop"
 	-- 구성원 사이 간격 (구성원 1 뒤로 2번, 그 뒤로 3번)
-	property number CompanionGap = 0.45
+	-- 2027-01-02 사용자 확정: 0.45 → 0.6 (캐릭터가 겹쳐 보여 조금 벌림). RunConfig CompanionGap
+	property number CompanionGap = 0.6
 	-- 펫 P-C: 장착 펫(최대 3)이 파티 맨 뒤에 줄지어 따라 걷는다 (시각 전용, 포탈 모델 재사용). 첫 펫 간격 / 펫끼리 간격 / 걷기 속도 / 크기
 	property number PetFirstGap = 0.3
 	property number PetGap = 0.17
@@ -1481,7 +1484,12 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method number WardHp(number maxHp)
 		-- 쓰러짐 무시로 남길 체력 (생명의 축복이면 최대 체력 %, 아니면 1).
-		return math.max(1, math.floor(maxHp * (self._T.wardPct or 0) / 100 + 0.5))
+		local pct = self._T.wardPct or 0
+		if self._T.wardOnce then
+			self._T.wardOnce = nil
+			pct = 10
+		end
+		return math.max(1, math.floor(maxHp * pct / 100 + 0.5))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1502,13 +1510,17 @@ script TowerRunManager extends Component
 		if _UtilLogic.ElapsedSeconds > (self._T.wardUntil or 0) or not isvalid(e) then return false end
 		local used = self._T.wardUsed or {}
 		local key = e.Name
-		if used[key] then return false end
+		-- 이미 되살아났으면: 헤븐즈 도어 VI 의 추가 버팀(스테이지에 1번, 체력 10%)
+		if used[key] then return _HyperSkillLogic:SecondWard(self, e) end
 		used[key] = true
 		self._T.wardUsed = used
 		log("[VRF] duo death ward used by " .. key)
 		-- 비숍 빌드 '기적': 헤븐즈 도어 버팀도 쓰러짐을 이겨낸 것으로 센다
 		for _, h in ipairs(self:Heroes()) do
-			if h.JobId == "Bishop" and h.Active then h:AddMiracle("ward") end
+			if h.JobId == "Bishop" and h.Active then
+				h:AddMiracle("ward")
+				_BreakNewLogic:OnWard(self, h)
+			end
 		end
 		return true
 	end
@@ -2345,6 +2357,7 @@ script TowerRunManager extends Component
 				if sk == "StarStages" then self.StarStages = sv
 				elseif sk == "StarSegHpMul" then self.StarSegHpMul = sv
 				elseif sk == "StarSegAtkMul" then self.StarSegAtkMul = sv
+				elseif sk == "Floor1SegAtkMul" then self.Floor1SegAtkMul = sv
 				elseif sk == "StarFirstDia" then self.StarFirstDia = sv
 				elseif sk == "StarFirstDiaPerFloor" then self.StarFirstDiaPerFloor = sv end
 			end
@@ -2363,6 +2376,7 @@ script TowerRunManager extends Component
 		self.RangedGap = n("RangedGap", self.RangedGap)
 		self.SplashReach = n("SplashReach", self.SplashReach)
 		self.SpawnOffsetX = n("SpawnOffsetX", self.SpawnOffsetX)
+		self.CompanionGap = n("CompanionGap", self.CompanionGap)
 		self.MonsterWalkSpeed = n("MonsterWalkSpeed", self.MonsterWalkSpeed)
 		self.QueueShowMax = i("QueueShowMax", self.QueueShowMax)
 		self.WaveGroupInterval = n("WaveGroupInterval", self.WaveGroupInterval)
@@ -2833,7 +2847,8 @@ script TowerRunManager extends Component
 					adv = self:AdvOf(js:GetCell(i, "OriginalId") or "") }
 				if (sk.element or "") ~= "" then sk.elemId = self:ElemIdOf(sk.element) end
 				if self._T.jobSkills[job] == nil then self._T.jobSkills[job] = {} end
-				table.insert(self._T.jobSkills[job], sk)
+				-- 하이퍼 스킬(VI·어센트·연계)은 칸·상점·돌파 목록에 넣지 않는다
+				if not _HyperSkillLogic:IsExtra(id) then table.insert(self._T.jobSkills[job], sk) end
 				self._T.skillById[id] = sk
 			end
 		end
@@ -2861,7 +2876,7 @@ script TowerRunManager extends Component
 				end
 			end
 		end
-		-- 2026-12-09 빌드: 직업별 빌드 5개(이름·대표 스킬·색). 돌파 Build 열이 이 번호를 가리킨다.
+		-- 2026-12-09 빌드: 직업별 빌드(히어로·비숍 3개, 나머지 5개. 이름·대표 스킬·색). 돌파 Build 열이 이 번호를 가리킨다.
 		self._T.buildInfo = {}
 		local bdt = _DataService:GetTable("SkillBuildTable")
 		if bdt ~= nil then
@@ -3069,7 +3084,7 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method number PassiveCritDmg(Entity actor)
-		-- 2026-12-25: 고유 패시브가 주는 치명타 피해 %p (보우마스터 강화 화살 1개당).
+		-- 2026-12-25: 고유 패시브가 주는 치명타 피해 %p (보우마스터 화살촉 1개당).
 		local h = self:HeroOf(actor)
 		if h ~= nil and h.JobId == "Bowmaster" then return h:QuiverCritDmg() end
 		return 0
@@ -3284,7 +3299,7 @@ script TowerRunManager extends Component
 		end
 		local info = (self._T.buildInfo or {})[self:BreakJob(b.skill) .. ":" .. tostring(b.build or 0)]
 		if info == nil then return "|||" .. tail end
-		local icon = ((self._T.shopSkillView or {})[info.icon] or {}).icon or ""
+		local icon = ((self._T.shopSkillView or {})[(self._T.aliasOf or {})[info.icon] or info.icon] or {}).icon or ""
 		if icon == "" then
 			local sk = (self._T.skillById or {})[info.icon]
 			if sk ~= nil then icon = sk.icon or "" end
@@ -6370,10 +6385,10 @@ script TowerRunManager extends Component
 		self.RunBooks = 0
 		self.RunGoldMeso = 0
 		self.RunElixirs = 0
+		self.RunHyper = 0
 		self.RunSkillPoints = 0
 		self.RunDiamonds = 0
 		-- 오토·보상 배수: 다시 도전은 직전 판 배수(에너지를 그만큼 냄), 로비 입장은 낸 배수(AutoRunLogic), 보스전은 항상 1배
-		self.RunHyper = 0
 		local runUid = isvalid(self._T.player) and self._T.player.PlayerComponent.UserId or ""
 		local paidMul = 1
 		if self._T.retryMul ~= nil then
@@ -7784,7 +7799,9 @@ script TowerRunManager extends Component
 		if self.RunMode == "boss" or self.RunMode == "abyss" then return 1 end
 		local seg = self:StarSegOf(self.Stage)
 		local hp = self:StarListVal(self.StarSegHpMul, seg)
-		local atk = self:StarListVal(self.StarSegAtkMul, seg)
+		local atkList = self.StarSegAtkMul
+		if self.StageNo <= 1 and (self.Floor1SegAtkMul or "") ~= "" then atkList = self.Floor1SegAtkMul end
+		local atk = self:StarListVal(atkList, seg)
 		if hp <= 0 then hp = 1 end
 		if atk <= 0 then atk = 1 end
 		local key = tostring(self.Floor) .. ":" .. tostring(self.Stage)
@@ -8109,7 +8126,7 @@ script TowerRunManager extends Component
 			if (self._T.waveSpawned or 0) >= (self._T.released or 0) then self:ReleaseWaveGroup() end
 			monster = self:SpawnWaveMonster(info, self.MonsterPos.x + self.SpawnOffsetX)
 			local nc = isvalid(monster) and monster:GetComponent("script.TowerMonster") or nil
-			if nc ~= nil then nc.IsRanged = info.ranged == true end
+			if nc ~= nil then nc.IsRanged = info.ranged == true or (self._T.sim ~= nil and self._T.sim.ranged == true) end
 		end
 		if monster == nil then
 			log_error("[VRF] SpawnByModelId returned nil id=" .. self.MonsterModelId)
@@ -8359,7 +8376,7 @@ script TowerRunManager extends Component
 				if mi.slime == true then qhp = 1 end
 				mc.MaxHp = qhp
 				mc.Hp = qhp
-				mc.IsRanged = mi.ranged == true
+				mc.IsRanged = mi.ranged == true or (self._T.sim ~= nil and self._T.sim.ranged == true)
 				mc.AtkTimer = -1
 			end
 			local sprite = m.SpriteRendererComponent
@@ -9958,9 +9975,6 @@ script TowerRunManager extends Component
 			self.RunElixirs = self.RunElixirs + ex
 			log("[VRF] elixir +" .. tostring(ex) .. " run=" .. tostring(self.RunElixirs))
 		end
-		-- 2026-12-08: 판 보상 스킬 포인트 폐지 (하루 수급 정리, 사용자 확정). RunSkillPoints는 늘 0
-	end
-
 		-- 하이퍼 성장의 비약: 층 보스(일반 도전)만. 20레벨 캐릭터가 없으면 지급도 표시도 없다
 		if isBoss and self.RunMode == "normal" and roster ~= nil and roster:HyperOpen() then
 			local hy = math.floor(roster:Cfg("HyperBossGive", 1)) * self:RewardMulNow()
@@ -9970,6 +9984,9 @@ script TowerRunManager extends Component
 				log("[VRF] hyper boss +" .. tostring(hy) .. " run=" .. tostring(self.RunHyper))
 			end
 		end
+		-- 2026-12-08: 판 보상 스킬 포인트 폐지 (하루 수급 정리, 사용자 확정). RunSkillPoints는 늘 0
+	end
+
 	@ExecSpace("ServerOnly")
 	method void DropGear(boolean boss, boolean elite)
 		-- 장비 드롭 (2026-12-03, 장비 뽑기 대체): 일반 낮은 확률 / 정예 높은 확률 / 보스 확정 (GearConfig DropGearNormal·Elite·Boss %).
@@ -13298,6 +13315,8 @@ script TowerRunManager extends Component
 	method integer MonRange(Component mc)
 		-- 몬스터 사거리 (MonsterTable AttackRange 1~3): 파티 앞에서 몇 번째 자리까지 때릴 수 있는지 (PickTarget). 서는 자리와는 무관.
 		if mc == nil then return 1 end
+		-- 스킬 시뮬레이션 [원거리]: 파티 누구든 때린다
+		if self._T.sim ~= nil and self._T.sim.ranged == true then return 3 end
 		return math.max(1, math.min(3, mc.AttackRange))
 	end
 

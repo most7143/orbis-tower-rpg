@@ -577,7 +577,7 @@ script TarotLogic extends Logic
 				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				sk.text = text
 				if self._T.jobSkills[job] == nil then self._T.jobSkills[job] = {} end
-				table.insert(self._T.jobSkills[job], sk)
+				if not _HyperSkillLogic:IsExtra(sk.id) then table.insert(self._T.jobSkills[job], sk) end
 				self._T.skillById[sk.id] = sk
 			end
 		end
@@ -1197,6 +1197,43 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method string WrapBreak(Entity e, string text)
+		-- 돌파 카드 설명: 글자 칸 폭에 맞춰 띄어쓰기에서만 줄을 나눈다 (단어 중간 꺾임 방지, 2027-01-01). 줄 수는 가장 적게, 줄 길이는 고르게.
+		if text == nil or text == "" or not isvalid(e) or string.find(text, "\n", 1, true) ~= nil then return text or "" end
+		local t = e.TextGUIRendererComponent
+		local font = t.FontSize
+		local maxW = e.UITransformComponent.RectSize.x - 12
+		local words = {}
+		for w in string.gmatch(text, "%S+") do table.insert(words, w) end
+		local function cut(limit)
+			local out = {}
+			local line = ""
+			for _, w in ipairs(words) do
+				local cand = line == "" and w or (line .. " " .. w)
+				if line ~= "" and self:TextWidthGuess(cand, font) > limit then
+					table.insert(out, line)
+					line = w
+				else
+					line = cand
+				end
+			end
+			if line ~= "" then table.insert(out, line) end
+			return out
+		end
+		local best = cut(maxW)
+		local lim = maxW
+		-- 줄 수가 늘지 않는 데까지 폭을 좁혀 마지막 줄에 한 단어만 남지 않게 한다
+		for _ = 1, 20 do
+			lim = lim - 10
+			if lim < maxW * 0.5 then break end
+			local o = cut(lim)
+			if #o > #best then break end
+			best = o
+		end
+		return table.concat(best, "\n")
+	end
+
+	@ExecSpace("ClientOnly")
 	method string MapGet(string list, string key)
 		-- "k=v,k=v" 목록에서 key 값.
 		for k, v in string.gmatch(list or "", "([^,=]+)=([^,]+)") do
@@ -1466,7 +1503,7 @@ script TarotLogic extends Logic
 		local n = self:NewCardPart(slot, "BkName")
 		if isvalid(n) then n.TextGUIRendererComponent.Text = b.name or id end
 		local d = self:NewCardPart(slot, "BkDesc")
-		if isvalid(d) then d.TextGUIRendererComponent.Text = self:HiNums(self:WrapDesc(b.desc)) end
+		if isvalid(d) then d.TextGUIRendererComponent.Text = self:HiNums(self:WrapBreak(d, b.desc)) end
 		local icon = ""
 		local skName = ""
 		if sk ~= nil then

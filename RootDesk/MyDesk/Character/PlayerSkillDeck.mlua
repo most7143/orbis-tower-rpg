@@ -5,7 +5,7 @@ script PlayerSkillDeck extends Component
 	-- 2026-12-07 개편: 스킬 최대 Lv.7, 레벨 위력 = LvDmgList 표(2026-12-22, 비면 레벨당 +LvDmgPct%). 고유 돌파는 SkillBreakTable.UnlockLv(1·1·2·3·4·5·6·7, 2026-12-30)에 열린다. 공통 돌파(Kind = common)는 처음부터 나오므로 덱에서 세지 않는다.
 	-- 2026-12-08 사용자 확정: 강화 = 메소만 + 확률 + 보정. Lv.n → n+1 시도마다 메소 UpMesoList[n] 소모, 기본 확률 UpRateList[n]%.
 	-- 실패하면 레벨 유지 + 그 스킬 보정 +PityStepPct%p, 성공하면 보정 0. 실제 확률 = min(100, 기본 + 보정). 스킬 포인트·초기화는 없앴다.
-	-- 저장 {"직업":{"o":{Id:1},"l":{Id:스킬 레벨},"e":{칸:Id},"p":{Id:보정%}}, "_":{v=4, cm=보상 메소}} (옛 "_".sp는 읽지 않고 버린다)
+	-- 저장 {"직업":{"o":{Id:1},"l":{Id:스킬 레벨},"e":{칸:Id},"p":{Id:보정%}}, "_":{v=5, cm=보상 메소, mv={직업:스킬 이전 판 번호}}} (옛 "_".sp는 읽지 않고 버린다)
 
 	property string DeckKey = "OrbisSkillDeck"
 	property string PoolTableName = "CharSkillPoolTable"
@@ -399,6 +399,52 @@ script PlayerSkillDeck extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method table LoadMoves()
+		-- 스킬 자리 이전 표(CharSkillMoveTable)에서 켜진(On = 1) 직업만: { 직업 = { ver = 가장 큰 Ver, list = { {from, to, ver} } } }.
+		local out = {}
+		local ds = _DataService:GetTable("CharSkillMoveTable")
+		if ds == nil then return out end
+		for i = 1, ds:GetRowCount() do
+			if (tonumber(ds:GetCell(i, "On")) or 0) == 1 then
+				local job = ds:GetCell(i, "JobId") or ""
+				local ver = math.floor(tonumber(ds:GetCell(i, "Ver")) or 1)
+				if out[job] == nil then out[job] = { ver = 0, list = {} } end
+				out[job].ver = math.max(out[job].ver, ver)
+				table.insert(out[job].list, { from = ds:GetCell(i, "FromId") or "", to = ds:GetCell(i, "ToId") or "", ver = ver })
+			end
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method table MoveLevels(string job, table list, table lsrc, table psrc)
+		-- 저장된 스킬 레벨·강화 보정을 새 스킬로 옮긴 새 표 { l, p }. 옛 값을 먼저 다 읽고 한꺼번에 쓰므로 서로 자리를 바꾸는 이동(B11 → B33 과 B32 → B11)도 섞이지 않는다. 한 곳으로 여럿이 오면 높은 레벨.
+		local l2 = {}
+		local p2 = {}
+		local got = {}
+		for k, v in pairs(lsrc) do l2[k] = v end
+		for k, v in pairs(psrc) do p2[k] = v end
+		for _, m in ipairs(list) do
+			if m.from ~= m.to then
+				l2[m.from] = nil
+				p2[m.from] = nil
+			end
+		end
+		for _, m in ipairs(list) do
+			local lv = math.max(1, math.floor(tonumber(lsrc[m.from]) or 1))
+			local pity = math.max(0, math.floor(tonumber(psrc[m.from]) or 0))
+			local g = got[m.to]
+			if g == nil or lv > g.lv or (lv == g.lv and pity > g.p) then
+				got[m.to] = { lv = lv, p = pity }
+				l2[m.to] = lv
+				p2[m.to] = pity
+			end
+			log("[VRF] deck move " .. job .. " " .. m.from .. " -> " .. m.to .. " lv=" .. tostring(lv) .. " p=" .. tostring(pity))
+		end
+		return { l = l2, p = p2 }
+	end
+
+	@ExecSpace("ServerOnly")
 	method void LoadDeck()
 		-- 저장값을 읽고, 해금 캐릭터에 시작 스킬을 준다.
 		local ds = _DataStorageService:GetUserDataStorage(self.Entity.PlayerComponent.ProfileCode)
@@ -415,12 +461,24 @@ script PlayerSkillDeck extends Component
 		local meta = (t or {})["_"] or {}
 		local ver = math.floor(tonumber(meta["v"]) or 0)
 		local comp = math.max(0, math.floor(tonumber(meta["cm"]) or 0))
+		-- 스킬 개편 이전(2027-01-01): 직업별로 적용한 판 번호 mv = {직업:Ver}. CharSkillMoveTable 에서 켜진 직업만, 한 번만 옮긴다
+		local moves = self:LoadMoves()
+		local mvDone = {}
+		for job, v in pairs(meta["mv"] or {}) do mvDone[job] = math.floor(tonumber(v) or 0) end
 		-- v2(레벨업으로 받던 포인트)에서 올렸던 스킬 레벨은 1로 되돌린다. v3 이후 레벨은 그대로, v4부터 보정(p)도 읽는다.
 		for _, job in ipairs(self._T.jobs or {}) do
 			local src = (t or {})[job] or {}
 			local lsrc = src["l"] or {}
 			local psrc = src["p"] or {}
 			local d = { o = {}, e = {}, l = {}, p = {} }
+			if moves[job] ~= nil then
+				if t ~= nil and moves[job].ver > math.floor(tonumber(mvDone[job]) or 0) then
+					local mv = self:MoveLevels(job, moves[job].list, lsrc, psrc)
+					lsrc = mv.l
+					psrc = mv.p
+				end
+				mvDone[job] = math.max(moves[job].ver, math.floor(tonumber(mvDone[job]) or 0))
+			end
 			-- 옛 저장(뽑기·조각): 빠지는 스킬과 남은 조각을 메소로 보상하고 스킬 레벨은 1부터 (포인트는 캐릭터 레벨로 다시 받음)
 			if ver < 2 then
 				for id, n in pairs(src["o"] or {}) do
@@ -450,7 +508,7 @@ script PlayerSkillDeck extends Component
 		end
 		if ver < self.DeckVersion then log("[VRF] deck migrate v" .. tostring(ver) .. " -> v" .. tostring(self.DeckVersion) .. " comp=" .. tostring(comp) .. " oldSp(ignored)=" .. tostring(meta["sp"] or 0)) end
 		-- 계정 공통 칸 "_": v = 저장 형식, cm = 아직 못 준 보상 메소 (+ 옛 뽑기 값 p·f). 옛 스킬 포인트 sp는 버린다.
-		self._T.deck["_"] = { p = 0, f = math.floor(tonumber(meta["f"]) or 0), v = self.DeckVersion, cm = comp, pm = ((t ~= nil and ver < 5) or math.floor(tonumber(meta["pm"]) or 0) == 1) and 1 or nil }
+		self._T.deck["_"] = { p = 0, f = math.floor(tonumber(meta["f"]) or 0), v = self.DeckVersion, cm = comp, pm = ((t ~= nil and ver < 5) or math.floor(tonumber(meta["pm"]) or 0) == 1) and 1 or nil, mv = mvDone }
 		self.DrawPity = self._T.deck["_"].p
 		self.DeckLoaded = true
 		self:RefreshFree()

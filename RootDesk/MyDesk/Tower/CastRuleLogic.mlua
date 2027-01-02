@@ -2,7 +2,7 @@
 script CastRuleLogic extends Logic
 	-- 스킬 시전 규칙 공용 (설계 Docs/Plans/20261231-Attack-Speed-Skills.md, 2026-12-31).
 	--   · 메인 칸 = 확률 발동(CharSkillPoolTable.ProcPct) — 기본 공격이 맞을 때마다 굴려 걸리면 다음 행동으로 시전. 쿨타임·마나 없음.
-	--   · 서브 칸 = 마나, 테크 칸 = 쿨타임, 궁극기 = 게이지. 예외: 폭풍의 시(A06, 채널링 = 마나 + 쿨타임), 퀴버 풀버스트(A12, 쿨타임).
+	--   · 서브 칸 = 마나, 테크 칸 = 쿨타임, 궁극기 = 게이지. 예외: 폭풍의 시(A06, 채널링 = 마나 + 쿨타임), 퀴버 풀버스트(A12, 패시브 칸: 쿨타임마다 스스로 켜짐).
 	--   · 공격 속도 배율(SpeedMul)은 기본 공격 간격과 스킬 동작·시전 이펙트·타격 시각이 함께 쓴다. 발사체 비행·버프·궁극기·폭풍의 시는 제외.
 	-- 상태는 전투 컴포넌트(Hero·Bishop·JobCombat)의 _T.procSt[스킬] = { fail, ready, rolls, hits, sure, casts, maxFail }.
 	property number SpeedMin = 0.3
@@ -73,7 +73,14 @@ script CastRuleLogic extends Logic
 	method number CastSpeed(Component c, table sk, boolean still)
 		-- 이 스킬 시전에 곱할 공격 속도 배율. still = 버프·소환·충전. 궁극기·폭풍의 시도 받지 않는다(1).
 		if still or sk == nil or c._T.ultId == sk.id or sk.id == self.ChannelId then return 1 end
-		return self:SpeedMul(c._T.mgr, c.Entity)
+		local m = self:SpeedMul(c._T.mgr, c.Entity)
+		-- 피스트 인레이지 돌파 4 '도박 주먹': 주사위 눈 합 1마다 이 스킬 속도 +3% (최대 +36%)
+		if sk.id == "V24" and c.JobId == "Viper" and c:Has("V24", 4) then
+			local add = math.min(36, 3 * c:DiceEyeSum())
+			m = m * (1 + add / 100)
+			if add > 0 then c:BrkLog("V24_B4", "speed +" .. tostring(add)) end
+		end
+		return m
 	end
 
 	method string ScaleFrames(string frames, number rate)
@@ -116,6 +123,8 @@ script CastRuleLogic extends Logic
 		local mgr = c._T.mgr
 		local v = sk.procPct or 0
 		if _BreakLogic:Com(mgr, sk.id, 19) then v = v + self.ProcAdd end
+		-- 발할라 돌파 2 '끝없는 행진': 지속 중 레이징 블로우 +15%p
+		if sk.id == "H08" and c.JobId == "Hero" and c:On("H10") and c:Has("H10", 2) then v = v + 15 end
 		if mgr ~= nil then v = v + mgr:Bonus("ProcChance") end
 		return math.max(1, math.min(100, v))
 	end

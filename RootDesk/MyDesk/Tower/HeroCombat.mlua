@@ -91,14 +91,8 @@ script HeroCombat extends Component
 	property integer BleedMax = 10
 	property number SummonPeriod = 3
 	property integer SummonChargeNeed = 5
-	-- 발할라: 시전 시 ValhallaCharges회 충전 (돌파 2면 ValhallaChargesUp). 직접 공격 스킬 적중마다 1회 써서 0.3초 뒤 추가타.
 	-- 충전을 다 써야 쿨타임이 돈다. 돌파 1 콤보 40%, 돌파 3 충전 반환 50%, 돌파 4 자상 50%, 돌파 5 1회 발동(충전량만큼 피해 배수, 쿨타임 3초)
-	property integer ValhallaCharges = 5
 	-- 스킬 V2 (히어로): 발할라 검격 최대 횟수, 검격 2타 시각(초), 검격 피격 그림(레이징 블로우 hit/0 재사용), 흉터 지속(초)
-	property integer V2ValhallaCharges = 8
-	property number V2ValhallaHit1 = 0.06
-	property number V2ValhallaHit2 = 0.18
-	property string V2ValhallaHitFx = "c04bd755e6334f8eb47a3c5037795cf7"
 	property number V2ScarSec = 5
 	property string V2ScarMobFx = "009c13421b474ba08094d6171994fd25"
 	property string V2AffectedFx = "d960b518dd634c5f9c8dc0183f7ad7a6"
@@ -140,13 +134,6 @@ script HeroCombat extends Component
 	property number EpicRegenPct = 2
 	property number EpicDurUp = 5
 	property number EpicShieldRegenPct = 2
-	property integer ValhallaChargesUp = 8
-	property number ValhallaComboChance = 40
-	property number ValhallaRefundChance = 50
-	property number ValhallaBleedChance = 50
-	property number ValhallaOneShotCd = 3
-	-- 돌파 5 피해 배수 = 충전량 × ValhallaOneShotMulPct% (5충전 2.5배, 8충전 4배)
-	property number ValhallaOneShotMulPct = 50
 	property number SoundVolume = 0.7
 	-- 공용 연출 리소스 (메이플 리소스 팩)
 	-- 기절: skill/1111.img/skill/11111003 코마 mob (머리 위 별) / 자상: skill/112.img/skill/1121015 인사이징 mob
@@ -216,7 +203,6 @@ script HeroCombat extends Component
 	property number MiniDelay1 = 0.18
 	property number MiniDelay2 = 0.36
 	-- 발할라 추가 검격: skill/112.img/skill/1121055 summon/attack1~6
-	property string ValhallaSlashRUIDs = "e14608f966224da2b03c7e52d4b76d0e|4c21454522464bb8945d764ba30aaba5|698b0dadc46340c9a251136d8a702b07|1d85b5a2c02647e3b49042f95dc0355b|28f0803db0504c889ca8b44d15184f85|a3b351e2b8144f188d78187b0c7bf8cd"
 	-- 콤보 인스팅트 균열 (400011074 hit) / 콤보 어택 구슬 (110.img 1101013 state)
 	property string RiftHitRUID = "0fb7f5fdf27648ca9e85a0cfd754f9c2"
 	property string RiftSound = "9b6460afd71f402c87f02e536806d5da"
@@ -582,7 +568,6 @@ script HeroCombat extends Component
 		t.nextSword = nil
 		t.swordSet = {}
 		t.summon = nil
-		t.valCharge = 0
 		t.deathfaultEcho = nil
 		t.illusionStack = 0
 		t.comboRefund = 0
@@ -629,6 +614,8 @@ script HeroCombat extends Component
 		else
 			self:ApplySlots(mgr, d)
 		end
+		-- 하이퍼 3차: 열린 단계의 VI 수치·연출을 입힌다 (_HyperSkillLogic)
+		_HyperSkillLogic:Overlay(self, mgr)
 		-- 4-F: 돌파 저장 키(직업.칸) 등록
 		mgr:RegisterSlots(self.JobId, self._T.slotOf)
 		-- 스킬 개편: 새 스킬 이름·속성을 판 매니저(돌파 카드·타격 속성)에 알린다
@@ -672,9 +659,7 @@ script HeroCombat extends Component
 			for ruid in string.gmatch(self.ComaFinishRUIDs, "[^|]+") do table.insert(list, ruid) end
 			table.insert(list, self.ComaFieldRUID)
 		end
-		if self:Equipped("H10") then
-			for ruid in string.gmatch(self.ValhallaSlashRUIDs, "[^|]+") do table.insert(list, ruid) end
-		end
+		for _, ruid in ipairs(_HyperSkillLogic:FxList(self)) do table.insert(list, ruid) end
 		self:PreloadFx(table.concat(list, "|"))
 		self._T.lastBasic = _UtilLogic.ElapsedSeconds
 		log("[VRF] hero run equip=" .. table.concat(self._T.equip, ","))
@@ -894,7 +879,7 @@ script HeroCombat extends Component
 		end
 		if breakId == "H09_B4" then return self:Learned("H02") or self:Learned("H07") or self:Learned("H08") or self:Has("H01", 5) end
 		-- 빌드 3 '꺼지지 않는 투지' ↔ 빌드 4 '투지 해방' 갈림길: 한쪽 핵심 돌파를 가졌으면 반대쪽은 나오지 않는다
-		local release = { H06_B6 = { "H06", 6 }, H09_B1 = { "H09", 1 }, H09_B2 = { "H09", 2 }, H32_B2 = { "H32", 2 }, H33_B3 = { "H33", 3 }, H12_B3 = { "H12", 3 } }
+		local release = { H06_B6 = { "H06", 6 }, H09_B1 = { "H09", 1 }, H09_B2 = { "H09", 2 }, H32_B2 = { "H32", 2 }, H33_B3 = { "H33", 3 }, H12_B3 = { "H12", 3 }, H10_B1 = { "H10", 1 } }
 		if release[breakId] ~= nil and self:Has("H33", 5) then
 			log("[VRF] brk allow " .. breakId .. "=false (H33_B5)")
 			return false
@@ -1163,8 +1148,6 @@ script HeroCombat extends Component
 		if sk.id == "H14" and self:Has("H14", 2) then cd = 8 end
 		-- 콤보 데스폴트 돌파 2: 쿨타임 없음 (최대 콤보에서 우선 시전)
 		if sk.id == "H13" and self:Has("H13", 2) then cd = 0 end
-		-- 발할라 돌파 5 '1회 발동': 쿨타임 3초
-		if sk.id == "H10" and self:Has("H10", 5) then cd = self.ValhallaOneShotCd end
 		if cut[sk.id] ~= nil and self:Has(sk.id, 2) then cd = cut[sk.id] end
 		-- 슬래시 블러스트는 1번 돌파가 쿨타임 감소
 		if sk.id == "H01" and self:Has("H01", 1) then cd = 3 end
@@ -1211,6 +1194,7 @@ script HeroCombat extends Component
 			local mon = mgr:HeroMonster()
 			if isvalid(mon) then self:AddBleed(1, "H05", mon) end
 		end
+		self:ValhallaScar(mgr:HeroMonster())
 		self:EpicCdCut(1)
 		-- 4-D: 기본 공격 적중 → 궁극기 게이지
 		self:AddUlt(mgr.UltGaugeBasic)
@@ -1314,14 +1298,13 @@ script HeroCombat extends Component
 	@ExecSpace("ServerOnly")
 	method boolean PickCooldownCast(Component mgr, table skills, table list)
 		-- 쿨타임형 스킬 1개 시전 (인레이지는 따로 자동). 돌려주는 값: 동작이 있는 시전이었는지.
-		-- 4-G 보완: 발할라는 충전이 남아 있어도 쿨타임이 끝나면 다시 시전해 충전을 최대치로 채운다 (돌파 5 '1회 발동'만 예전처럼 충전을 쓴 뒤).
 		for _, sk in ipairs(skills) do
-			if sk.trigger == "Cooldown" and sk.id ~= "H05" and (self._T.cd[sk.id] or 0) <= 0 and not (sk.id == "H10" and self._T.valCharge > 0 and self:Has("H10", 5)) then
+			if sk.trigger == "Cooldown" and sk.id ~= "H05" and (self._T.cd[sk.id] or 0) <= 0 then
 				self._T.cd[sk.id] = self:Cooldown(sk)
 				table.insert(list, self:MakeCast(sk))
 				self:TryCastRefund(mgr, sk, 0)
 				if self._T.slotOf[sk.id] == "Hyper" then log("[VRF] hyper cast job=" .. self.JobId .. " id=" .. sk.id) end
-				return self:HasAction(sk) and not (sk.id == "H10" and self:Has("H10", 5))
+				return self:HasAction(sk)
 			end
 		end
 		return false
@@ -1851,30 +1834,15 @@ script HeroCombat extends Component
 				if n == stage then r.casterFx = ruid end
 			end
 			log("[VRF] coma stage=" .. tostring(stage) .. " used=" .. tostring(used))
-		elseif id == "H10" then
-			-- 발할라: 충전을 최대치로 새로 채움. 4-G 보완: 쿨타임은 시전 순간부터 (돌파 5 '1회 발동'만 충전을 다 쓴 뒤부터)
-			local n = self.V2ValhallaCharges
-			if self:Has(id, 2) then n = math.max(n, self.ValhallaChargesUp) end
-			self._T.cd.H10 = self:Has(id, 5) and 0 or self:Cooldown(sk)
-			if self:Has(id, 5) then
-				-- 돌파 5: 동작 없이 1회 충전, 피해 = 충전량 배수
-				self._T.valCharge = 1
-				self._T.valMul = n * self.ValhallaOneShotMulPct / 100
-				r.actionFrames = ""
-				r.actionTime = 0
-			else
-				self._T.valCharge = n
-				self._T.valMul = 1
-			end
-			log("[VRF] valhalla charge=" .. tostring(self._T.valCharge) .. " mul=" .. tostring(self._T.valMul))
-		elseif id == "H05" or id == "H11" then
+		elseif id == "H05" or id == "H11" or id == "H10" then
+			-- 발할라: 피해 없는 버프 (ApplyBuffV2)
 			r.buff = true
 		elseif id == "H06" then
 			local bonus = 0
 			-- 돌파 1 '영혼 절개': 피해 +60%, 자상 1중첩당 +6%, 강화 시전 그림
 			if self:Has(id, 1) then
 				bonus = bonus + 60 + #self:MS()._T.bleed * self.IncisingBleedPct
-				r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1)
+				if not _HyperSkillLogic:Vi(self, "H06") then r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1) end
 			end
 			self:AddHits(r, p.hits, p.pct, bonus, false)
 			-- 기본: 화상 — 상태이상 엔진 DotBurn (JobSkillTable H06 Status, ApplyStrikes 끝 ApplySkillStatus)
@@ -2038,8 +2006,6 @@ script HeroCombat extends Component
 			-- 재발동 공통 처리(재발동의 탄력·검의 메아리·추격 재발동)는 재발동이 실제로 나갈 때 PlayRecast → OnRecast
 			log("[VRF] hero recast " .. id)
 		end
-		-- 발할라: 직접 공격 스킬 적중마다 충전 1회로 추가타
-		if id ~= "H10" and #r.hitDmg > 0 then self:UseValhalla(r) end
 		-- 에픽 어드벤쳐 돌파 2: 직접 공격 1타마다 쿨타임 감소
 		if #r.hitDmg > 0 then self:EpicCdCut(#r.hitDmg) end
 		-- 검술 공통: 소환검 충전, 피로 물든 검, 파멸의 잔흔
@@ -2076,10 +2042,17 @@ script HeroCombat extends Component
 			local full = self.Combo >= self:ComboCap()
 			local pct = p.pct
 			if full then pct = 115 end
+			-- VI: 콤보 최대 125% + 더 큰 그림, 마지막 2타는 언제나 크리티컬
+			local vi = _HyperSkillLogic:Vi(self, "H08")
+			if vi and full then
+				pct = 125
+				r.fxId = "H08_6M"
+				r.fx = _HyperSkillLogic.RbMaxHit
+			end
 			r.hitDmg = {}
 			r.hitCrit = {}
 			for i = 1, n do
-				local st = self:Strike(id, pct, 0, true, i == n or (full and i == n - 1))
+				local st = self:Strike(id, pct, 0, true, i == n or ((full or vi) and i == n - 1))
 				table.insert(r.hitDmg, st.dmg)
 				table.insert(r.hitCrit, st.crit)
 			end
@@ -2105,7 +2078,7 @@ script HeroCombat extends Component
 			if dense then
 				n = self.Combo
 				per = 20
-				r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1)
+				if not _HyperSkillLogic:Vi(self, "H06") then r.casterFx = self:TagScale(self.IncisingEnhCasterFx, p.fxScale or 1) end
 			end
 			-- 업라이징 돌파 2 '해방의 일격': 콤보 1개당 +12% → +20%
 			if id == "H09" and self:Has("H09", 2) then per = 20 end
@@ -2129,11 +2102,17 @@ script HeroCombat extends Component
 				log("[VRF] brk H09_B5 keep full mul=1.40")
 			end
 			-- 인사이징: 일반 몬스터(보스 아님) 피해 +30%
-			if id == "H06" and mgr ~= nil and mgr.StageKind ~= "boss" then mul = mul * 1.3 end
+			if id == "H06" and mgr ~= nil and mgr.StageKind ~= "boss" then mul = mul * (_HyperSkillLogic:Vi(self, "H06") and 1.5 or 1.3) end
 			if mul ~= 1 then
 				for i, d in ipairs(r.hitDmg) do r.hitDmg[i] = math.max(1, math.floor(d * mul + 0.5)) end
 			end
 			r.comboSpent = n
+			-- 발할라 돌파 1 '투지 회수': 지속 중 콤보를 쓴 스킬이 맞으면 절반을 돌려받는다
+			if n > 0 and self:On("H10") and self:Has("H10", 1) then
+				r.comboGain = (r.comboGain or 0) + math.floor(n / 2)
+				_BreakLogic:Note(mgr, "H10_B1", 0)
+				log("[VRF] brk H10_B1 back=" .. tostring(math.floor(n / 2)) .. " id=" .. id)
+			end
 			log("[VRF] v2 combo spend id=" .. id .. " n=" .. tostring(n) .. " mul=" .. string.format("%.2f", mul))
 		end
 		-- 콤보 데스폴트: 시전 그림은 시간표(SkillFxTable H13)로
@@ -2157,6 +2136,8 @@ script HeroCombat extends Component
 		if fsk == nil then return 0 end
 		local fChance = fsk.proc.chance
 		if self:Has(fid, 1) and self.Combo >= self:ComboCap() then fChance = fChance + 20 end
+		-- 발할라 돌파 6 '승리의 함성': 지속 중 확률 +20%p
+		if self:On("H10") and self:Has("H10", 6) then fChance = fChance + 20 end
 		if self:Has(fid, 2) and (r.comboSpent or 0) >= 5 then
 			fChance = 100
 			log("[VRF] brk H32_B2 sure spent=" .. tostring(r.comboSpent))
@@ -2171,7 +2152,7 @@ script HeroCombat extends Component
 		if _UtilLogic:RandomDouble() * 100 >= fChance then return 0 end
 		if r.after == nil then r.after = {} end
 		local fx = self.V2FinalHitFx
-		if fid == "H32" then fx = self.V2AdvFinalHitFx end
+		if fid == "H32" then fx = _HyperSkillLogic:Vi(self, "H32") and _HyperSkillLogic.FaHit or self.V2AdvFinalHitFx end
 		local last = (#r.hitDmg - 1) * (r.gap or 0.06) + 0.12
 		local fHits = math.max(1, fsk.proc.hits)
 		local fBonus = 0
@@ -2220,13 +2201,20 @@ script HeroCombat extends Component
 	end
 
 	@ExecSpace("ServerOnly")
+	method void ValhallaScar(Entity e)
+		-- 발할라 돌파 4 '흉터': 지속 중 직접 공격(기본·주력·보조·기술) 1회마다 50% 확률로 자상 1중첩.
+		if not self:On("H10") or not self:Has("H10", 4) or not self:Alive(e) then return end
+		if _UtilLogic:RandomDouble() * 100 < 50 then self:AddBleedTo(1, "H10", e) end
+	end
+
+	@ExecSpace("ServerOnly")
 	method void ApplyBuffV2(table sk, number dur)
-		-- 스킬 V2 버프 칸: 파티 피해 증가(PartyDmg)·받는 피해 감소·크리티컬·흉터. 콤보 최대치에서 시전하면 지속 +50%.
+		-- 스킬 V2 버프 칸: 파티 피해 증가(PartyDmg)·받는 피해 감소·크리티컬·흉터. 콤보 최대치에서 시전하면 지속 +50% (발할라는 돌파 3 '영원한 전장'이 있을 때만).
 		local mgr = self._T.mgr
 		local id = sk.id
 		if mgr == nil or (sk.type1 or "") == "" then return end
 		local full = self.Combo >= self:ComboCap()
-		if full then
+		if full and (id ~= "H10" or self:Has("H10", 3)) then
 			dur = dur * 1.5
 			self._T.till[id] = self:Now() + dur
 			-- 스카링 소드 돌파 1 '해방의 함성': 콤보 최대에서 발동하면 레이지 업라이징 쿨타임 즉시 0
@@ -2254,6 +2242,10 @@ script HeroCombat extends Component
 		if id == "H10" then
 			self.Combo = self:ComboCap()
 			self:UpdateOrb()
+			-- 돌파 7 '불굴': 지속 중 파티 받는 피해 -12%
+			if self:Has(id, 7) then mgr:AddBuff("v2H10def", "DmgReduce", 12, dur, 0) end
+			_BreakNewLogic:Valhalla(self)
+			log("[VRF] valhalla full=" .. tostring(full) .. " b3=" .. tostring(self:Has(id, 3)) .. " b7=" .. tostring(self:Has(id, 7)))
 		end
 		-- (2026-12-09: 스카링 소드 옛 '전장의 함성' 폐지 — 칸 6은 '불꽃 낙인', 소환검·추가타 쪽에서 처리)
 		-- 스피릿 블레이드 돌파 5 '검과 영혼': 지속 중 파티 공격력 +15%
@@ -2341,7 +2333,7 @@ script HeroCombat extends Component
 			hitFx = self.BrandishRecastHitFx
 		end
 		-- 인사이징 '되풀이 절개': 시전 그림이 시간표(SkillFxTable H06)라 비어 있으면 같은 원본(1121015 effect·effect0)으로
-		if r.id == "H06" and casterFx == "" then casterFx = self.IncisingRecastCasterFx end
+		if r.id == "H06" and casterFx == "" then casterFx = _HyperSkillLogic:Vi(self, "H06") and _HyperSkillLogic.InFx or self.IncisingRecastCasterFx end
 		if isvalid(player) then
 			for entry in string.gmatch(casterFx, "[^|]+") do
 				local ruid, sc = string.match(entry, "^([^@]+)@?(.*)$")
@@ -2423,22 +2415,6 @@ script HeroCombat extends Component
 		if self:Now() < (self._T.h22b6Log[key] or 0) then return end
 		self._T.h22b6Log[key] = self:Now() + 2
 		log("[VRF] brk H22_B6 sword " .. text)
-	end
-
-	@ExecSpace("ServerOnly")
-	method void UseValhalla(table r)
-		-- 발할라 충전 1회로 추가타 예약. 돌파 3은 50% 확률로 충전을 쓰지 않음. (돌파 5는 다 쓰면 쿨타임 시작, 그 밖은 시전 순간부터 쿨타임)
-		if (self._T.valCharge or 0) <= 0 then return end
-		local sk = self._T.skills["H10"]
-		if sk == nil then return end
-		local hit = self:Strike("H10", sk.proc.pct * (self._T.valMul or 1), 0, true, false)
-		r.valhalla = { dmg = hit.dmg, crit = hit.crit,
-			combo = self:Has("H10", 1) and _UtilLogic:RandomDouble() * 100 < self.ValhallaComboChance,
-			bleed = self:Has("H10", 4) }
-		local refund = self:Has("H10", 3) and _UtilLogic:RandomDouble() * 100 < self.ValhallaRefundChance
-		if not refund then self._T.valCharge = self._T.valCharge - 1 end
-		if self._T.valCharge <= 0 and self:Has("H10", 5) then self._T.cd.H10 = self:Cooldown(sk) end
-		log("[VRF] valhalla use dmg=" .. tostring(hit.dmg) .. " left=" .. tostring(self._T.valCharge) .. " refund=" .. tostring(refund) .. " combo=" .. tostring(r.valhalla.combo) .. " bleed=" .. tostring(r.valhalla.bleed))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -2626,10 +2602,6 @@ script HeroCombat extends Component
 			local info = r
 			_SimLogic:Once(self, function() self:PlayRecast(mgr, info, target) end, n * (r.gap or 0.06) + self.RecastDelay)
 		end
-		if r.valhalla ~= nil then
-			local v = r.valhalla
-			self:PlayValhalla(target, v.dmg, v.crit, 0, v.combo == true, v.bleed == true)
-		end
 		-- 기절·자상은 첫 타가 실제로 들어간 뒤 (그사이 쓰러졌으면 걸지 않음)
 		if r.stun ~= nil and n > 0 and self:Alive(target) then self:ApplyStun(mgr, r, target) end
 		-- 범위로 맞은 줄 선 몬스터도 기절 (그동안 공격하지 않음)
@@ -2660,6 +2632,8 @@ script HeroCombat extends Component
 				if e ~= target and tm ~= nil and not tm.IsDead then table.insert(sl, e) end
 			end
 			for _, e in ipairs(sl) do self:ApplySkillStatus(r.id or "", e, tostring(r)) end
+			local sslot = (self._T.slotOf or {})[r.id or ""]
+			if #sl > 0 and not r.gearEcho and (sslot == "Main" or sslot == "Sub" or sslot == "Tech") then self:ValhallaScar(sl[1]) end
 			-- A1(2026-12-16 통합 테스트): 첫 타에 맞은 몬스터가 모두 쓰러졌으면(한 방 처치) 다음 맨 앞 몬스터에게 넘겨 건다.
 			-- 비숍·바이퍼·나이트로드·보우마스터는 맞는 순간 걸려 처치와 상관없이 부여가 생기므로, 히어로만 강할수록 상태이상을 못 보는 차이를 없앤다.
 			if #sl == 0 and #_StatusLogic:SkillStatus(r.id or "") > 0 then
@@ -2890,37 +2864,6 @@ script HeroCombat extends Component
 		end
 		mgr:ClearHitSrc(prevSrc)
 		return hit
-	end
-
-	@ExecSpace("ServerOnly")
-	method void PlayValhalla(Entity target, integer dmg, boolean crit, number delay, boolean combo, boolean bleed)
-		-- 발할라 추가타: 영웅 혼령 베기 그림(1121055 summon/attack1~6 중 하나)을 몬스터 앞에 그리고 0.3초 뒤 피해 (돌파 1 콤보, 돌파 4 자상).
-		local list = {}
-		for ruid in string.gmatch(self.ValhallaSlashRUIDs, "[^|]+") do table.insert(list, ruid) end
-		_SimLogic:Once(self, function()
-			if not self:Alive(target) then return end
-			local ruid = list[_UtilLogic:RandomIntegerRange(1, #list)]
-			local wp = target.TransformComponent.WorldPosition
-			_EffectService:PlayEffect(ruid, target, Vector3(wp.x - 0.35, wp.y, wp.z), 0, Vector3(1, 1, 1), false, { FlipX = true })
-			_SimLogic:Once(self, function()
-				if not self:Alive(target) then return end
-				local vt = 1
-				local vsk = self._T.skills["H10"]
-				if vsk ~= nil then vt = vsk.proc.targets or 1 end
-				-- 스킬 V2: 검격 2타 (생성 + 60ms / 180ms, 원본 attackDelay 120), 두 타 모두 레이징 블로우 hit/0
-				local hit = self:ApplyExtra(target, dmg, self.V2ValhallaHitFx, crit, "d6b71bed8f0d450fb1fe81ba80a05362", vt)
-				_SimLogic:Once(self, function()
-					if self:Alive(target) then self:ApplyExtra(target, dmg, self.V2ValhallaHitFx, crit, "d6b71bed8f0d450fb1fe81ba80a05362", vt) end
-				end, self.V2ValhallaHit2 - self.V2ValhallaHit1)
-				if combo then self:AddCombo(1) end
-				-- 돌파 4: 맞은 몬스터마다 확률로 자상 1중첩
-				if bleed then
-					for _, e in ipairs(hit) do
-						if _UtilLogic:RandomDouble() * 100 < self.ValhallaBleedChance then self:AddBleedTo(1, "H10", e) end
-					end
-				end
-			end, self.V2ValhallaHit1)
-		end, delay)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -4167,12 +4110,11 @@ script HeroCombat extends Component
 	method void UpdateStatus()
 		-- HUD 상태 줄: 버프 남은 시간, 소환검 충전·시간, 몬스터 자상 중첩, 기절.
 		local parts = {}
-		local names = { H05 = "인레이지", H11 = "에픽 어드벤쳐", H15 = "콤보 인스팅트" }
-		for _, id in ipairs({ "H05", "H11", "H15" }) do
+		local names = { H05 = "인레이지", H11 = "에픽 어드벤쳐", H15 = "콤보 인스팅트", H10 = "발할라" }
+		for _, id in ipairs({ "H05", "H11", "H15", "H10" }) do
 			local left = (self._T.till[id] or 0) - self:Now()
 			if left > 0 then table.insert(parts, names[id] .. " " .. tostring(math.ceil(left)) .. "초") end
 		end
-		if (self._T.valCharge or 0) > 0 then table.insert(parts, "<color=#FFD36A>발할라 충전 " .. tostring(self._T.valCharge) .. "</color>") end
 		local mgr = self._T.mgr
 		if self:On("H11") and mgr ~= nil and mgr:ShieldOf(self.Entity) > 0 then table.insert(parts, "<color=#9FE3FF>보호막 " .. tostring(math.floor(mgr:ShieldOf(self.Entity))) .. "</color>") end
 		if self:On("H11") and (self._T.epicAtk or 0) > 0 then table.insert(parts, "<color=#FFB36A>공격력 +" .. tostring(math.floor(self._T.epicAtk)) .. "%</color>") end
@@ -4296,7 +4238,6 @@ script HeroCombat extends Component
 			if isvalid(m) and isvalid(player) and mgr.RunState == "FIGHT" then
 				self._T.cd[id] = 0
 				self._T.till[id] = 0
-				if id == "H10" then self._T.valCharge = 0 end
 				local r = self:MakeCast(sk)
 				local pc = player:GetComponent("script.TowerPlayer")
 				if pc ~= nil then pc:DoAttack(m, 5, 0, 150, { r }) end

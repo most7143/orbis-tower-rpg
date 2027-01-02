@@ -425,7 +425,16 @@ script BreakLogic extends Logic
 		local mgr = c._T.mgr
 		if mgr == nil or not self:Live(mgr, e) then return 0 end
 		local s = nil
-		if o.raw ~= nil then s = { dmg = o.raw, crit = o.crit == true } else s = self:StrikeOf(c, o.id or "", o.pct) end
+		if o.rawOf ~= nil then
+			s = o.rawOf(e)
+		elseif o.raw ~= nil then
+			s = { dmg = o.raw, crit = o.crit == true }
+		else
+			-- calc = 레벨 배율·공통 돌파를 이어받을 스킬 (하이퍼 연계), sure = 확정 치명타
+			if o.sure and c.JobId ~= "Hero" then c._T.sureCrit = true end
+			s = self:StrikeOf(c, o.calc or o.id or "", o.pct)
+			if o.sure and c.JobId ~= "Hero" then c._T.sureCrit = false end
+		end
 		local dmg = math.max(1, math.floor(s.dmg * (mul or 1) + 0.5))
 		if (o.hitFx or "") ~= "" and not o.fxOff and self:FxOk(mgr) then
 			local hs = o.hitScale or 1
@@ -434,7 +443,7 @@ script BreakLogic extends Logic
 		local front = e == mgr:HeroMonster()
 		local prevSrc = mgr:SetHitSrc(c.Entity, self:BaseId(o.id or ""), false)
 		local prevBrk = mgr._T.brkSrc
-		mgr._T.brkSrc = nil
+		mgr._T.brkSrc = o.calc
 		local prevCtx = mgr:SwapDmgCtx({ aoe = (o.targets or 1) > 1, single = (o.targets or 1) <= 1, elem = false, elemId = "None", dot = false })
 		-- 추가 피해 표시: 이 피해로 난 치명타·처치는 다른 돌파의 횟수·연쇄에 들어가지 않는다 (BreakNewLogic.OnCrit·OnKill)
 		local prevHit = mgr._T.bkHit
@@ -551,7 +560,7 @@ script BreakLogic extends Logic
 				local bx = mgr:MonBodyX(e)
 				if bx.y >= lo and bx.x <= hi then
 					f.seen[e.Id] = true
-					self:Hit(o, e, f.mul, 0.1 * (f.n % 3))
+					self:Hit(o, e, f.mul * (o.mulOf ~= nil and o.mulOf(e) or 1), 0.1 * (f.n % 3))
 					f.n = f.n + 1
 					if (o.fallPer or 0) > 0 then f.mul = math.max((o.minPct or 0) / 100 * (f.base or 1), f.mul - o.fallPer / 100 * (f.base or 1)) end
 					if (o.maxHit or 0) > 0 and f.n >= o.maxHit then f.done = true end
@@ -1163,7 +1172,7 @@ script BreakLogic extends Logic
 
 	@ExecSpace("ServerOnly")
 	method void OnStormEnd(Component h)
-		-- 무한 화살: 화살 폭풍 뒤 30%로 강화 화살 가득 (연속 최대 2번). 화살 획득으로 세지 않는다.
+		-- 무한 화살: 화살 폭풍 뒤 30%로 화살촉 가득 (연속 최대 2번). 화살 획득으로 세지 않는다.
 		local mgr = h._T.mgr
 		if mgr == nil or not self:PHas(mgr, "Bowmaster", 3) then return end
 		local ps = self:Ps(mgr, "Bowmaster")
@@ -1496,7 +1505,7 @@ script BreakLogic extends Logic
 						st.noMarkTill = 0
 						h:SaveMon(e, st)
 						h:AddMarks(e, 1)
-						h:MarkBurst(e)
+						h:MarkBurst(e, false)
 					end
 				elseif job == "Bowmaster" then
 					h.Res = h.ResMax

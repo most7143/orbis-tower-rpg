@@ -10,8 +10,6 @@ script SimLogic extends Logic
 	property integer ViewLevel = 24
 	-- 시뮬레이션 캐릭터의 전직 차수
 	property integer ViewTier = 5
-	-- 비숍의 기적 개수 (쓰러짐을 이겨내야 쌓이는 값이라 시뮬레이션에서는 가득으로 시작)
-	property integer ViewMiracle = 5
 	property string Jobs = "Hero,Bishop,NightLord,Bowmaster,Viper"
 	property string BreakTable = "SkillBreakTable"
 	-- 처치 뒤 새 몬스터까지(초) · 통계 갱신 간격 · 최근 초당 피해 구간 · 점유율 줄 수 · 로비 예약 유효 시간
@@ -71,7 +69,7 @@ script SimLogic extends Logic
 			end
 			if not ok then job = "Hero" end
 		end
-		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, party = true, speed = 1, pets = {}, petLv = 30, petTurn = 0, timers = {}, fx = {}, tkey = 0, statT = 0 }
+		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, ranged = false, party = true, hyper = 0, speed = 1, pets = {}, petLv = 30, petTurn = 0, timers = {}, fx = {}, tkey = 0, statT = 0 }
 		self._T.live = true
 		self:PickFirst(mgr)
 		self:ResetStat(mgr)
@@ -160,6 +158,8 @@ script SimLogic extends Logic
 		d.passiveLv = 7
 		-- 전직 차수에 따라 커지는 효과(쉐도우 파트너·주사위 2개 등)도 마지막 차수로
 		d.tier = math.max(self.ViewTier, math.floor(d.tier or 1))
+		-- 하이퍼 단계는 화면에서 고른 값 (계정 단계와 무관)
+		d.hyper = sim.hyper or 0
 		local deck = isvalid(p) and p:GetComponent("script.PlayerSkillDeck") or nil
 		for _, sk in ipairs(self:PoolOf(mgr, job)) do
 			d.slots[sk.slot] = sk.id
@@ -199,6 +199,7 @@ script SimLogic extends Logic
 			if m == nil then m = { jobId = j, level = 1, tier = 1, tierName = "", atk = 10, hp = 100, def = 0, skills = {} } end
 			m.slots = {}
 			m.tune = {}
+			m.hyper = 0
 			mgr._T.runData[j] = m
 		end
 		mgr._T.mateJobs = mates
@@ -299,12 +300,6 @@ script SimLogic extends Logic
 		-- 파티 표시의 기준값: 시간제 버프가 걸리기 전
 		sim.pbase = {}
 		for _, e in ipairs(mgr:Actors()) do sim.pbase[self:JobOf(mgr, e)] = self:StatOf(mgr, e) end
-		local mh = mgr:MainHero()
-		if mh ~= nil and mh.JobId == "Bishop" then
-			mh._T.miracleFloor = mgr.Floor
-			mh._T.miracle = self.ViewMiracle
-			mh:ApplyMiracleBuff()
-		end
 	end
 
 	@ExecSpace("ServerOnly")
@@ -503,7 +498,7 @@ script SimLogic extends Logic
 		mgr.SimOn = table.concat(on, ",")
 		mgr.SimBreaks = table.concat(br, ",")
 		mgr.SimPets = tostring(sim.petLv) .. "|" .. table.concat(sim.pets, ",")
-		mgr.SimOpt = (sim.auto and "1" or "0") .. "|" .. (sim.basic and "1" or "0") .. "|" .. tostring(sim.count) .. "|" .. (sim.boss and "1" or "0") .. "|" .. tostring(sim.speed) .. "|" .. (sim.party and "1" or "0")
+		mgr.SimOpt = (sim.auto and "1" or "0") .. "|" .. (sim.basic and "1" or "0") .. "|" .. tostring(sim.count) .. "|" .. (sim.boss and "1" or "0") .. "|" .. tostring(sim.speed) .. "|" .. (sim.party and "1" or "0") .. "|" .. tostring(sim.hyper or 0) .. "|" .. (sim.ranged and "1" or "0")
 	end
 
 	-- ───────── 전투 규칙 ─────────
@@ -813,9 +808,25 @@ script SimLogic extends Logic
 			sim.boss = arg == "1"
 			self:Sync(mgr)
 			self:Respawn(mgr)
+		elseif cmd == "ranged" then
+			-- 몬스터 공격 방식: 켜면 돌진 없이 제자리에서 파티 아무나 때린다 (맞는 쪽에 피격 이펙트·피해 숫자). 서 있는 몬스터에도 바로 적용
+			sim.ranged = arg == "1"
+			for _, e in ipairs(mgr:LiveMonsters()) do
+				local mc = e:GetComponent("script.TowerMonster")
+				local info = mgr:InfoOfTarget(e)
+				if mc ~= nil then mc.IsRanged = sim.ranged or (info ~= nil and info.ranged == true) end
+			end
+			self:Sync(mgr)
 		elseif cmd == "party" then
 			sim.party = arg == "1"
 			self:Apply(mgr, true)
+		elseif cmd == "hyper" then
+			-- 하이퍼 단계 0(없음)~5(Lv.25)
+			local n = math.max(0, math.min(5, math.floor(tonumber(arg) or 0)))
+			if n == sim.hyper then return end
+			sim.hyper = n
+			self:Apply(mgr, true)
+			log("[SIM] hyper stage=" .. tostring(n))
 		elseif cmd == "down" then
 			self:Down(mgr)
 		elseif cmd == "kill" then
@@ -911,6 +922,16 @@ script SimLogic extends Logic
 			h._T.holyCd = 0
 			log("[SIM] cast ready B31")
 			return
+		elseif id == "B33" then
+			mgr.PlayerHp = math.max(1, math.floor(mgr.PlayerMaxHp * 0.3))
+			h.HolyWater = h:HolyMax()
+			h._T.holyCd = 0
+			log("[SIM] cast ready B33")
+			return
+		elseif id == "B05" then
+			h:TryFeather(0.05, true)
+			log("[SIM] cast B05")
+			return
 		elseif id == "B32" then
 			h._T.resFloor = -1
 			h._T.gResFloor = -1
@@ -927,9 +948,23 @@ script SimLogic extends Logic
 			h._T.diceFloor = -1
 			log("[SIM] cast V22 roll")
 			return
-		elseif id == "N30" then
-			h:CountBlast(8, mon)
-			log("[SIM] cast N30")
+		elseif id == "N31" then
+			h:AddMarks(mon, 1)
+			h:MarkBurst(mon, false)
+			log("[SIM] cast N31")
+			return
+		elseif id == "A21" then
+			_BreakNewLogic:MagicArrow(h, 1, 0.05)
+			log("[SIM] cast A21")
+			return
+		elseif id == "V21" then
+			_BreakNewLogic:SeaSerpent(h, 0.05)
+			log("[SIM] cast V21")
+			return
+		elseif id == "A12" then
+			h.Res = h.ResMax
+			h._T.cd.A12 = 0
+			log("[SIM] cast ready A12")
 			return
 		end
 		local sk = (h._T.skills or {})[id]
@@ -1032,6 +1067,12 @@ script SimLogic extends Logic
 	end
 
 	@ExecSpace("ServerOnly")
+	method void SimRanged(boolean on)
+		-- 몬스터 원거리 공격 켬/끔.
+		self:Run(_BreakLogic:TestMgr(), "ranged", on and "1" or "0")
+	end
+
+	@ExecSpace("ServerOnly")
 	method void SimBoss(boolean on)
 		-- 일반/보스.
 		self:Run(_BreakLogic:TestMgr(), "boss", on and "1" or "0")
@@ -1047,6 +1088,12 @@ script SimLogic extends Logic
 	method void SimParty(boolean on)
 		-- 시험: 파티원 함께 켬/끔.
 		self:Run(_BreakLogic:TestMgr(), "party", on and "1" or "0")
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimHyper(integer n)
+		-- 시험: 하이퍼 단계 0(없음)~5(Lv.25). 직업 비교 측정도 이 단계로 잰다.
+		self:Run(_BreakLogic:TestMgr(), "hyper", tostring(n))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -1102,7 +1149,7 @@ script SimLogic extends Logic
 		local level_ = sim.bench.level
 		for k, j in ipairs(sim.bench.jobs) do
 			local st = roster:CharStat(j, sim.bench.level, sim.bench.tier)
-			local m = { loaded = true, unlocked = true, jobId = j, level = sim.bench.level, tier = sim.bench.tier, tierName = "", atk = st.atk, hp = st.hp, def = st.def, awakenLv = 0, skills = {}, slots = {}, tune = {} }
+			local m = { loaded = true, unlocked = true, jobId = j, level = sim.bench.level, tier = sim.bench.tier, hyper = sim.hyper or 0, tierName = "", atk = st.atk, hp = st.hp, def = st.def, awakenLv = 0, skills = {}, slots = {}, tune = {} }
 			for _, sk in ipairs(self:PoolOf(mgr, j)) do
 				m.slots[sk.slot] = sk.id
 				m.tune[sk.id] = { pctMul = sk.pctMul, cdSec = sk.cdSec, mana = sk.mana, triggerAs = sk.triggerAs }

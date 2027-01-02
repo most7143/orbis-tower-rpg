@@ -52,6 +52,7 @@ script SimUILogic extends Logic
 		self:Bind("Top/Auto", function() self:Cmd("auto", self:Opt(1) == "1" and "0" or "1") end)
 		self:Bind("Top/Basic", function() self:Cmd("basic", self:Opt(2) == "1" and "0" or "1") end)
 		self:Bind("Top/Boss", function() self:Cmd("boss", self:Opt(4) == "1" and "0" or "1") end)
+		self:Bind("Top/Ranged", function() self:Cmd("ranged", self:Opt(8) == "1" and "0" or "1") end)
 		self:Bind("Top/N1", function() self:Cmd("count", "1") end)
 		self:Bind("Top/N3", function() self:Cmd("count", "3") end)
 		self:Bind("Top/N5", function() self:Cmd("count", "5") end)
@@ -59,6 +60,10 @@ script SimUILogic extends Logic
 		self:Bind("Top/S2", function() self:Cmd("speed", "0.5") end)
 		self:Bind("Top/S3", function() self:Cmd("speed", "0.25") end)
 		self:Bind("Left/Party", function() self:Cmd("party", self:Opt(6) == "1" and "0" or "1") end)
+		for i = 0, 5 do
+			local n = i
+			self:Bind("Hyper/H" .. tostring(i), function() self:Cmd("hyper", tostring(n)) end)
+		end
 		self:Bind("Party/Down", function() self:Cmd("down", "") end)
 		-- 펫 (2026-12-31): 고르는 판 여닫기 · 칸 켬/끔 · 레벨 · 바로 쓰기
 		self:Bind("Top/Pet", function() self:TogglePets() end)
@@ -185,6 +190,14 @@ script SimUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method table InfoOf(Component m, string id)
+		-- 지금 하이퍼 단계에서 보이는 스킬 정보 (VI 가 켜졌으면 VI 이름·아이콘).
+		if string.sub(id, 1, 3) == "PS_" then return self._T.info[id] or {} end
+		local show = _HyperSkillLogic:ShowId(m.SimJob, id, math.floor(tonumber(self:Opt(7)) or 0))
+		return self._T.info[show] or self._T.info[id] or {}
+	end
+
+	@ExecSpace("ClientOnly")
 	method boolean Has(string csv, string id)
 		-- 쉼표 목록에 id 가 있는지.
 		return string.find("," .. csv .. ",", "," .. id .. ",", 1, true) ~= nil
@@ -234,7 +247,7 @@ script SimUILogic extends Logic
 		local m = self:Mgr()
 		local id = m ~= nil and (self._T.list[m.SimJob] or {})[k] or nil
 		if id == nil then return end
-		local info = self._T.info[id] or {}
+		local info = self:InfoOf(m, id)
 		self:Text("Strip/Desc", (info.name or id) .. ((info.desc or "") ~= "" and ("\n" .. info.desc) or ""))
 	end
 
@@ -290,6 +303,7 @@ script SimUILogic extends Logic
 		if self._T.petsOpen then
 			self._T.keys.pets = nil
 			e:SetEnable(true)
+			_UILogic:SetSiblingIndex(e.UITransformComponent, 9999)
 			_MainPanelLogic:UiRiseIn(e, 0, 24, 0.2)
 		else
 			_MainPanelLogic:UiRiseOut(e, 0, 16, 0.16, true, nil)
@@ -400,7 +414,7 @@ script SimUILogic extends Logic
 			self._T.keys.skill = nil
 			self:DrawJobs(m)
 		end
-		if self:Changed("skill", m.SimOn .. "/" .. m.SimSel) then
+		if self:Changed("skill", m.SimOn .. "/" .. m.SimSel .. "/" .. self:Opt(7)) then
 			self:DrawSkills(m)
 			self._T.keys.brk = nil
 		end
@@ -428,14 +442,14 @@ script SimUILogic extends Logic
 			self:Show("Pets", false)
 			root:SetEnable(true)
 			self:Selected("Left/Multi", false)
-			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
+			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Strip" }) do
 				self:Show(p, true)
 				_MainPanelLogic:UiRiseIn(self:E(p), (i - 1) * 0.04, 24, 0.22)
 			end
 		else
 			if self._T.petsOpen then self:TogglePets() end
-			for i, p in ipairs({ "Top", "Left", "Party", "Right", "Strip" }) do
-				local last = i == 5
+			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Strip" }) do
+				local last = i == 6
 				_MainPanelLogic:UiRiseOut(self:E(p), 0, 16, 0.18, true, function()
 					if last and self._T.slideNo == no and isvalid(root) then root:SetEnable(false) end
 				end)
@@ -461,18 +475,18 @@ script SimUILogic extends Logic
 			if id ~= nil then
 				local on = self:Has(m.SimOn, id)
 				local ic = self:E(p .. "/Icon")
-				_IconLogic:Set(ic, (self._T.info[id] or {}).icon or "")
+				_IconLogic:Set(ic, self:InfoOf(m, id).icon or "")
 				ic.SpriteGUIRendererComponent.Color = on and Color(1, 1, 1, 1) or self.IconOff
 				self:Show(p .. "/Ring", on)
 				self:Show(p .. "/Now", id == m.SimSel)
 			end
 		end
-		local info = self._T.info[m.SimSel] or {}
+		local info = self:InfoOf(m, m.SimSel)
 		if (info.icon or "") ~= "" then _IconLogic:Set(self:E("Strip/Icon"), info.icon) end
 		self:Text("Strip/Name", info.name or "")
 		self:Text("Strip/Desc", info.desc or "")
-		-- 늘 켜져 있는 패시브는 시전할 것이 없다 (발동 조건을 만들 수 있는 네 개는 누를 수 있음)
-		local canCast = self:Has(m.SimOn, m.SimSel) and (not info.passive or self:Has("B31,B32,V22,N30", m.SimSel))
+		-- 늘 켜져 있는 패시브는 시전할 것이 없다 (발동 조건을 만들 수 있는 것은 누를 수 있음)
+		local canCast = self:Has(m.SimOn, m.SimSel) and (not info.passive or self:Has("B05,B33,V22,N31,A21,V21", m.SimSel))
 		_UIButtonLogic:SetDisabled(self:E("Top/Cast"), not canCast)
 	end
 
@@ -534,10 +548,13 @@ script SimUILogic extends Logic
 		for _, n in ipairs({ "1", "3", "5" }) do self:Selected("Top/N" .. n, self:Opt(3) == n) end
 		self:Selected("Left/Party", self:Opt(6) == "1")
 		self:Selected("Top/Boss", self:Opt(4) == "1")
+		self:Selected("Top/Ranged", self:Opt(8) == "1")
 		local v = tonumber(self:Opt(5)) or 1
 		self:Selected("Top/S1", v == 1)
 		self:Selected("Top/S2", v == 0.5)
 		self:Selected("Top/S3", v == 0.25)
+		local hy = math.floor(tonumber(self:Opt(7)) or 0)
+		for i = 0, 5 do self:Selected("Hyper/H" .. tostring(i), i == hy) end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -559,7 +576,8 @@ script SimUILogic extends Logic
 			for _, p in ipairs(self:Pets()) do if p.id == string.sub(key, 5) then return p.name end end
 		end
 		if self._T.bname[key] ~= nil then return self._T.bname[key] end
-		local info = self._T.info[key]
+		local m = self:Mgr()
+		local info = m ~= nil and self:InfoOf(m, key) or self._T.info[key]
 		return info ~= nil and info.name or key
 	end
 

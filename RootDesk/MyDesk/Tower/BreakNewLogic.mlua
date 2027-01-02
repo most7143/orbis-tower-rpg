@@ -10,6 +10,8 @@ script BreakNewLogic extends Logic
 	property string BladeBig = "7ef5bf84060b4addaaf04c64d4436bd3"
 	property string BladeHit = "b7d4c8f4b9c443caa1a4fb991ac2e7e4"
 	property string FireGround = "94a373a7e73446568049a1103982b715"
+	-- 바닥 불길 그림은 원본 기준점이 불길 아래 끝보다 10픽셀 낮아 그대로 놓으면 떠 보인다 → 아래 끝이 발바닥 높이에 닿게 내린다 (월드 단위)
+	property number FireGroundY = -0.12
 	property string RageFx = "63b77512479649dcbaec7e54cd7b9731"
 	property string RageHit = "a6a4fc3c86cd464781d12fda1c441919"
 	property string IllusionFx = "30318dcde407497bb1d3f201f333f9d2"
@@ -99,6 +101,25 @@ script BreakNewLogic extends Logic
 	property string HowlHit = "9ed6e9f8dcbb4bf29408764ec06e5aef"
 	property string OrbBall = "ccdb2268fa40432ab7973c5e7ce76327"
 
+	-- 스킬 개편 1차 (2027-01-01): 파운틴 포 엔젤 원본 2311014 (output/ui/skill_reform/manifest.json)
+	property string FountainIn = "cc23c9e1a8d44794a7269715e6e933ac"
+	property string FountainStand = "e3debee05b76483f83fe2e0cada414b8"
+	property string FountainAttack = "a57ef3e0bb98457db3a9d6e4664d8d46"
+	property string FountainOut = "b4d41de58a934dfdb179ab9a9731e76f"
+	property string FountainHit = "22731a8264e2423c95816da712ff3f73"
+	property number FountainScale = 0.45
+	property number FountainDx = -0.7
+	-- 스킬 개편 2차 (2027-01-01): 베놈 버스트 400041000 · 씨 서펜트 5101019 · 배틀쉽 봄버 5221022(배 그림) · 언카운터블 애로우 3121015
+	property string VenomMax = "0a1116e4c8db41d38bd45d28e89d7276"
+	property string VenomSound = "4b30eca17f3040629900b01a4d7ec7d5"
+	property string GuideHit = "3fa8beee3cee4cadac0c37c2817b4d15"
+	property string SeaFx = "41922ac06497496996034331718a22c4"
+	property string SeaHit = "8077f59e1c554eab9e5e2c3d90ad5d0a"
+	property string ShipStand = "1fc7ef1d66364d778ff13a307b065203"
+	property string ShipOut = "ed827039b5404f64b02164bcf2049e59"
+	property string ShipHit = "ffcc594cf76543acbea5edf0c06e71d0"
+	property number SeaScale = 1
+
 	-- ========== 상태 ==========
 
 	@ExecSpace("ServerOnly")
@@ -111,12 +132,14 @@ script BreakNewLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method void Clear(Component mgr)
 		-- 판 시작: 세던 수·기록을 모두 비운다 (그림은 BreakLogic.Clear → StopAll 이 먼저 지운다).
+		_HyperSkillLogic:Clear(mgr)
 		mgr._T.bkn = nil
 	end
 
 	@ExecSpace("ServerOnly")
 	method void StopAll(Component mgr)
 		-- 스테이지 끝·패배·새 판: 반복 그림(성룡·석상·날개·조준점)과 바람막을 지운다. 세던 수와 버프 켜짐 기억은 다음 스테이지로 이어진다.
+		_HyperSkillLogic:StopAll(mgr)
 		local st = mgr._T.bkn
 		if st == nil then return end
 		for _, a in pairs(st.aura) do self:Unloop(a) end
@@ -207,6 +230,7 @@ script BreakNewLogic extends Logic
 		local mgr = h._T.mgr
 		if mgr == nil or r.gearEcho or #(r.hitDmg or {}) == 0 then return end
 		local last = self:Last(r)
+		_HyperSkillLogic:HeroStrikes(h, r, last)
 		if r.id == "H08" then
 			if h:Has("H08", 7) then
 				self:Dash(h, 2.6, 0.12, 0.25)
@@ -217,7 +241,7 @@ script BreakNewLogic extends Logic
 			end
 		elseif r.id == "H06" then
 			if h:Has("H06", 7) then
-				_BreakLogic:Field({ c = h, id = "H06", no = "H06_B7", key = "H06_B7", pct = 60, targets = 5, dur = 4.05, interval = 1, at = "front", range = 2.2, loop = self.FireGround, copies = 3, copyGap = 0.95, off = Vector2(0.95, 0) })
+				_BreakLogic:Field({ c = h, id = "H06", no = "H06_B7", key = "H06_B7", pct = 60, targets = 5, dur = 4.05, interval = 1, at = "front", range = 2.2, loop = self.FireGround, copies = 3, copyGap = 0.95, off = Vector2(0.95, self.FireGroundY) })
 			end
 			if h:Has("H06", 8) then
 				_BreakLogic:Drop({ c = h, id = "H06", no = "H06_B8", pct = 400, targets = 8, stun = 1, delay = last + 0.2, wait = 0.1, hitFx = _BreakLogic.SwordFx, hitScale = 1.2, jitter = 0, sound = _BreakLogic.SwordSound })
@@ -255,6 +279,7 @@ script BreakNewLogic extends Logic
 		r.riftNew = nil
 		if mgr == nil or r.gearEcho then return end
 		if at ~= nil then
+			_HyperSkillLogic:EdgeCount(h)
 			if h:Has("H32", 7) then
 				_BreakLogic:Fly({ c = h, id = "H32", no = "H32_B7", pct = 60, targets = 3, maxHit = 3, skip = target, clip = self.BladeSmall, scale = 0.5, speed = 15, delay = at, hitFx = self.BladeSmallHit })
 			end
@@ -290,16 +315,24 @@ script BreakNewLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method void HeroBasic(Component h)
 		-- 기본 공격 (HeroCombat.RollCasts): 예기 방출 — 스카링 소드 지속 중 작은 검기.
+		_HyperSkillLogic:EdgeCount(h)
 		if h:On("H22v2") and h:Has("H22", 7) then
 			_BreakLogic:Fly({ c = h, id = "H22", no = "H22_B7", pct = 70, targets = 9, clip = self.BladeSmall, scale = 0.4, speed = 15, delay = 0.3, hitFx = self.BladeSmallHit })
 		end
 	end
 
 	@ExecSpace("ServerOnly")
+	method void Valhalla(Component h)
+		-- 발할라를 쓴 순간 (HeroCombat.ApplyBuffV2): 돌파 5 '전사의 현신' 빛의 검이 화면 안 적 전원에게.
+		if not h:Has("H10", 5) then return end
+		_BreakLogic:Drop({ c = h, id = "H10", no = "H10_B5", pct = 400, all = true, delay = 0.3, wait = 0.2, centerFx = _BreakLogic.SwordFx, centerScale = 1.6, centerOff = Vector2(0.3, 0.6), hitFx = self.SwordHit, jitter = 0, sound = _BreakLogic.SwordSound })
+	end
+
+	@ExecSpace("ServerOnly")
 	method void HeroSword(Component h, Entity target)
 		-- 소환검이 벤 순간 (작은 검 제외): 불타는 자리.
 		if not isvalid(target) or not h:Has("H12", 7) then return end
-		_BreakLogic:Field({ c = h, id = "H12", no = "H12_B7", key = "H12_B7", pct = 40, targets = 4, dur = 3.05, interval = 1, pos = Vector3(target.TransformComponent.WorldPosition.x, h.Entity.TransformComponent.WorldPosition.y, 0), range = 1.8, loop = self.FireGround, copies = 2, copyGap = 0.95, off = Vector2(0.48, 0) })
+		_BreakLogic:Field({ c = h, id = "H12", no = "H12_B7", key = "H12_B7", pct = 40, targets = 4, dur = 3.05, interval = 1, pos = Vector3(target.TransformComponent.WorldPosition.x, h.Entity.TransformComponent.WorldPosition.y, 0), range = 1.8, loop = self.FireGround, copies = 2, copyGap = 0.95, off = Vector2(0.48, self.FireGroundY) })
 	end
 
 	@ExecSpace("ServerOnly")
@@ -323,6 +356,7 @@ script BreakNewLogic extends Logic
 		local mgr = h._T.mgr
 		if mgr == nil or r.isRecast or r.gearEcho then return end
 		local last = self:Last(r)
+		_HyperSkillLogic:BishopCast(h, r, last)
 		if r.id == "B12light" then
 			if h:Has("B12", 2) then
 				_BreakLogic:Chain({ c = h, id = "B12", no = "B12_B2", pct = 60, targets = 2, first = target, skipFirst = true, jumps = 2, delay = 0.1, hitFx = self.LightHit })
@@ -338,6 +372,21 @@ script BreakNewLogic extends Logic
 			if h:Has("B06", 8) and self:Cnt(mgr, "B06_B8", 3) then
 				_BreakLogic:Drop({ c = h, id = "B06", no = "B06_B8", pct = 500, all = true, delay = last + 0.25, wait = 0.18, centerFx = self.HolySword, centerScale = 0.42, centerOff = Vector2(0.4, 0), hitFx = self.HolyBlast, hitScale = 0.8, sound = self:HS(h, "B06") })
 				_BreakLogic:After(mgr, last + 0.45, function() self:PartyHeal(mgr, h, 5) end)
+			end
+		elseif r.id == "B21" then
+			local n = #mgr:AoeTargets(h.Entity, r.targets or 1, r.hitFront or 0, r.hitBack or 0)
+			if h:Has("B21", 2) and n > 0 then
+				local low = mgr:LowestAlly()
+				if isvalid(low) then h:HealTo(low, math.min(8, n)) end
+				_BreakLogic:Note(mgr, "B21_B2", 0)
+			end
+			if h:Has("B21", 6) and n >= 3 then
+				h:GainHoly(1, target)
+				_BreakLogic:Note(mgr, "B21_B6", 0)
+			end
+			if h:Has("B21", 8) and self:Cnt(mgr, "B21_B8", 3) then
+				self:Cast(mgr, h, self.BangFx, 0.8, last + 0.15, 0)
+				_BreakLogic:Drop({ c = h, id = "B21", no = "B21_B8", pct = 500, all = true, delay = last + 0.55, hitFx = self.BangHit, hitScale = 0.8, knock = 1, sound = self:HS(h, "B07") })
 			end
 		elseif r.id == "B15" then
 			local back = math.floor((r.holyUse or 0) / 2)
@@ -394,6 +443,142 @@ script BreakNewLogic extends Logic
 		if h:Has("B31", 8) then
 			_BreakLogic:Field({ c = h, id = "B31", no = "B31_B8", key = "B31_B8", pct = 150, targets = 5, dur = dur + 0.05, interval = 1, at = "front", hitFx = self.FeatherHit, hitScale = 0.7,
 				onTick = function() self:PartyHeal(mgr, h, 1) end })
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Feathers(Component h, number delay)
+		-- 트라이엄프 페더 1회 (BishopCombat.TryFeather): 깃털 3장(돌파 2 5장)이 앞의 적을 쫓아간다.
+		local mgr = h._T.mgr
+		local sk = h._T.skills.B05
+		if mgr == nil or sk == nil then return end
+		local n = sk.hits
+		if h:Has("B05", 2) then n = _HyperSkillLogic:BrkHits(h, "B05", 5) end
+		-- VI: 큰 깃털 그림, 같은 적에게 두 번째부터 절반
+		local vi = _HyperSkillLogic:Vi(h, "B05")
+		local seen = {}
+		local half = nil
+		if vi then
+			half = function(e)
+				seen[e.Id] = (seen[e.Id] or 0) + 1
+				return seen[e.Id] > 1 and 0.5 or 1
+			end
+		end
+		for k = 1, n do
+			_BreakLogic:Fly({ c = h, id = "B05", own = true, pct = sk.pct, maxHit = 1, src = h.Entity, mulOf = half, clip = vi and _HyperSkillLogic.TfBall or self.Feather, scale = vi and 1 or 0.55, speed = 14, delay = delay + 0.1 * (k - 1), from = Vector2(0.1 - 0.12 * ((k - 1) % 2), 0.2 + 0.18 * k), hitFx = vi and _HyperSkillLogic.TfHit or self.FeatherHit, hitScale = vi and 1 or 0.6, sound = k == 1 and sk.a.useSound or "",
+				onHit = function(e)
+					if k == 1 then _BreakLogic:Snd(mgr, sk.a.hitSound) end
+					if h:Has("B05", 3) and _UtilLogic:RandomDouble() < 0.2 then h:GainHoly(1, e) end
+					if h:Has("B05", 5) then h:MarkTarget(10, 4, "", e) end
+					if h:Has("B05", 6) then
+						local low = mgr:LowestAlly()
+						if isvalid(low) then h:HealTo(low, 1) end
+					end
+				end })
+			if h:Has("B05", 8) and self:Cnt(mgr, "B05_B8", 30) then
+				_BreakLogic:After(mgr, delay + 0.3, function() if self:Alive(mgr, h) then self:Body(h.Entity, self.WingFx, 0.9) end end)
+				_BreakLogic:Drop({ c = h, id = "B05", no = "B05_B8", pct = 400, all = true, delay = delay + 0.5, hitFx = self.FeatherHit, sound = self:HS(h, "B05") })
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer Spring(Component h, string ruid, boolean loop)
+		-- 샘 그림 (파티 뒤 층, 비숍 뒤쪽 바닥). 재생 번호를 돌려준다.
+		local wp = h.Entity.TransformComponent.WorldPosition
+		local opt = { FlipX = true, Alpha = 0.9 }
+		local sc = self.FountainScale
+		if _HyperSkillLogic:Vi(h, "B33") then
+			ruid = _HyperSkillLogic:Fountain(ruid)
+			sc = 1
+		end
+		local ar = h.Entity.AvatarRendererComponent
+		if isvalid(ar) then
+			opt.SortingLayer = ar.SortingLayer
+			opt.OrderInLayer = ar.OrderInLayer - 4
+		end
+		return _EffectService:PlayEffect(ruid, h.Entity, Vector3(wp.x + self.FountainDx, wp.y, wp.z), 0, Vector3(sc, sc, 1), loop, opt) or 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TickSpring(Component mgr, Component h, boolean up, number delta)
+		-- 파운틴 포 엔젤(B33): 샘이 늘 서 있고(등장 → 반복, 공격할 때는 공격 그림), 쿨타임(5초)마다 주위 적을 친다.
+		local st = self:St(mgr)
+		local a = st.aura.B33
+		if not up or not h:Learned("B33") then
+			if a ~= nil then
+				self:Unloop(a)
+				st.aura.B33 = nil
+				if isvalid(h.Entity) then self:Spring(h, self.FountainOut, false) end
+			end
+			return
+		end
+		if a == nil then
+			a = { serial = 0, wait = _HyperSkillLogic:Vi(h, "B33") and 1.38 or 1.15 }
+			st.aura.B33 = a
+			self:Spring(h, self.FountainIn, false)
+		end
+		if a.wait > 0 then
+			a.wait = a.wait - delta
+			if a.wait <= 0 then
+				self:Unloop(a)
+				a.serial = self:Spring(h, self.FountainStand, true)
+				_SimLogic:Fx(mgr, a.serial)
+			end
+			return
+		end
+		if mgr.RunState ~= "FIGHT" or (h._T.cd.B33 or 0) > 0 then return end
+		local sk = h._T.skills.B33
+		local vi = _HyperSkillLogic:Vi(h, "B33")
+		if #self:SpringList(mgr, h) == 0 then return end
+		h._T.cd.B33 = h:Cooldown(sk)
+		self:Unloop(a)
+		a.wait = vi and 0.9 or 1.4
+		self:Spring(h, self.FountainAttack, false)
+		_BreakLogic:Drop({ c = h, id = "B33", own = true, pct = sk.pct, targets = vi and 12 or 8, hits = sk.hits, gap = 0.12, delay = 0.5, hitFx = self.FountainHit, hitScale = vi and 1 or 0.5, sound = sk.a.useSound, list = function() return self:SpringList(mgr, h) end })
+	end
+
+	@ExecSpace("ServerOnly")
+	method table SpringList(Component mgr, Component h)
+		-- 샘이 닿는 적 (앞에서부터 최대 8명, VI 12명).
+		return _BreakLogic:Targets(mgr, _HyperSkillLogic:Vi(h, "B33") and 12 or 8)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpringBurst(Component mgr, Component h)
+		-- 샘 돌파 6 '심판의 빛': 샘이 터져 8명에게.
+		local wp = h.Entity.TransformComponent.WorldPosition
+		local opt = { FlipX = true, Alpha = 0.9, PlayRate = 1.4 }
+		-- 큰 샘도 평소 샘처럼 파티 뒤 층 (동료를 덮지 않게)
+		local ar = h.Entity.AvatarRendererComponent
+		if isvalid(ar) then
+			opt.SortingLayer = ar.SortingLayer
+			opt.OrderInLayer = ar.OrderInLayer - 4
+		end
+		_EffectService:PlayEffect(self.FountainAttack, h.Entity, Vector3(wp.x + self.FountainDx, wp.y, wp.z), 0, Vector3(self.FountainScale * 1.4, self.FountainScale * 1.4, 1), false, opt)
+		_BreakLogic:Drop({ c = h, id = "B33", no = "B33_B6", pct = 250, targets = 8, delay = 0.4, hitFx = self.FountainHit, hitScale = 0.8, sound = self:HS(h, "B33"), list = function() return self:SpringList(mgr, h) end })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpringRain(Component mgr, Component h, number dur)
+		-- 샘 돌파 8 '성수 비': 회복하는 동안 1초마다 앞 5명, 파티 1% 회복.
+		_BreakLogic:Field({ c = h, id = "B33", no = "B33_B8", key = "B33_B8", pct = 150, targets = 5, dur = dur + 0.05, interval = 1, at = "front", hitFx = self.FeatherHit, hitScale = 0.7,
+			onTick = function() self:PartyHeal(mgr, h, 1) end })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SpringWave(Component h)
+		-- 샘 돌파 7 '성수 물결': 블레스·프레이를 쓴 순간 화면 끝까지.
+		_BreakLogic:Fly({ c = h, id = "B33", no = "B33_B7", pct = 150, targets = 9, clip = self.LightWave, scale = 0.9, speed = 9, reach = 0.8, hitFx = self.LightHit,
+			onHit = function(e) self:Slow(h, e, "B33") end })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnWard(Component mgr, Component h)
+		-- 헤븐즈 도어가 아군을 되살린 순간 (TowerRunManager.UseDeathWard): 샘 돌파 2 '다시 솟는 샘' (10초에 1번). 되살린 체력이 먼저 들어가게 조금 뒤에.
+		if h:Has("B33", 2) and h:Equipped("B33") and self:Gate(mgr, "B33_B2", 10) then
+			_BreakLogic:Note(mgr, "B33_B2", 0)
+			_BreakLogic:After(mgr, 0.15, function() h:SpringHeal(mgr, "ward") end)
 		end
 	end
 
@@ -477,6 +662,12 @@ script BreakNewLogic extends Logic
 		local h = self:HeroJob(mgr, "Bowmaster")
 		if h == nil then return end
 		local st = self:St(mgr)
+		-- 퀴버 카트리지 돌파 6 '약점 추적' (마법 화살 자신의 치명타는 세지 않는다)
+		local src = mgr._T.hitSrc
+		if h:Learned("A21") and h:Has("A21", 6) and (src == nil or src.skill ~= "A21") and self:Gate(mgr, "A21_B6", 1) then
+			h:BrkLog("A21_B6", "crit arrow")
+			self:MagicArrow(h, 1, 0.05)
+		end
 		if h:Has("A08", 7) and st.aim ~= nil and isvalid(e) and e.Id == st.aim.id then
 			st.aim.n = st.aim.n + 1
 			if st.aim.n >= 6 then
@@ -552,6 +743,14 @@ script BreakNewLogic extends Logic
 					_BreakLogic:Note(mgr, "H22_B3", 0)
 				end
 			elseif h.JobId == "NightLord" then
+				-- 마크 오브 어쌔신 돌파 7 '남은 원한'
+				if h:Learned("N31") and h:Has("N31", 7) and h:Marks(e) > 0 then
+					local near = _StatusLogic:Nearest(mgr, e, 3)
+					if #near > 0 then
+						h:BrkLog("N31_B7", "grudge near=" .. tostring(#near))
+						for k = 1, 3 do self:MarkStar(h, e, near[((k - 1) % #near) + 1], h._T.skills.N31.pct, 0.05 + 0.07 * k, "N31_B7") end
+					end
+				end
 				local a = h:Has("N07", 4) and (rec.N07 or 0) > now
 				local b = h:Has("N11", 7) and h:On("N11")
 				if a or b then self:SpreadVenom(mgr, e, b and "N11_B7" or "N07_B4") end
@@ -599,6 +798,7 @@ script BreakNewLogic extends Logic
 		-- 본체 스킬 시전 1회 (JobCombat.ApplyCast 타격 예약 뒤, 추가타·분신·재발동·메아리 제외).
 		local mgr = h._T.mgr
 		if mgr == nil or r.extra or r.isPartner or r.brkAgain or r.gearEcho or #(r.hitDmg or {}) == 0 then return end
+		_HyperSkillLogic:JobCast(mgr, h, r, self:Last(r))
 		if h.JobId == "NightLord" then self:NightCast(mgr, h, r, target) elseif h.JobId == "Bowmaster" then self:BowCast(mgr, h, r, target) else self:ViperCast(mgr, h, r, target) end
 	end
 
@@ -682,19 +882,267 @@ script BreakNewLogic extends Logic
 		return true
 	end
 
+	-- ───────── 스킬 개편 2차 (2027-01-01): 쿨타임·동작 없이 스스로 나가는 기본 효과. 자동 발동은 다른 자동 발동을 부르지 않는다. ─────────
+
 	@ExecSpace("ServerOnly")
-	method void OnVenom(Component h, Entity e, integer before)
-		-- 맹독이 새로 걸림 (JobCombat.AddVenom): 베놈 버스트 — 5중첩이 되는 순간.
+	method void Direct(Component h, Entity target, string id, boolean shot)
+		-- 직접 공격 1회가 맞음 (기본 공격·메인·서브·테크 시전 1번, 폭풍의 시는 shot = true 로 화살마다): 맹독·마법 화살·수룡. id = 시전한 스킬("" = 기본 공격).
 		local mgr = h._T.mgr
-		if mgr == nil or mgr._T.bkVenom == true or not h:Has("N11", 8) or before >= 5 or not isvalid(e) or _StatusLogic:PoisonStacks(e) < 5 then return end
-		if not self:Gate(mgr, "burst" .. e.Id, 3) then return end
-		_BreakLogic:Drop({ c = h, id = "N11", no = "N11_B8", pct = 300, targets = 1, delay = 0.08, hitFx = self.VenomBoom, hitScale = 0.8, jitter = 0, list = function() return { e } end })
-		_BreakLogic:After(mgr, 0.15, function()
-			-- 번진 2중첩으로 다시 터지지 않게 표시
-			mgr._T.bkVenom = true
-			for _, q in ipairs(_StatusLogic:Nearest(mgr, e, 3)) do h:AddVenom(q, 2, 0) end
-			mgr._T.bkVenom = false
+		if mgr == nil or not isvalid(target) then return end
+		_HyperSkillLogic:Direct(h)
+		if h.JobId == "NightLord" then
+			-- 스킬은 맞은 적마다 OnJobHit 가 쌓는다
+			if id == "" then h:VenomHit(target) end
+		elseif h.JobId == "Bowmaster" and h:Learned("A21") then
+			local vi = _HyperSkillLogic:Vi(h, "A21")
+			if _UtilLogic:RandomDouble() * 100 < (shot and (vi and 9 or 7.5) or (vi and 30 or 25)) then self:MagicArrow(h, 1, 0.08) end
+		elseif h.JobId == "Viper" and h:Learned("V21") then
+			local p = _HyperSkillLogic:Vi(h, "V21") and 17 or 15
+			if id == "V24" and h:Has("V21", 3) then
+				p = p * 2
+				h:BrkLog("V21_B3", "call x2")
+			end
+			if h:Has("V21", 5) then
+				local add = math.min(12, h:DiceEyeSum())
+				p = p + add
+				if add > 0 then h:BrkLog("V21_B5", "dice +" .. tostring(add)) end
+			end
+			if _UtilLogic:RandomDouble() * 100 < p then self:SeaSerpent(h, 0.1) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MarkStars(Component h, Entity e, boolean byPartner)
+		-- 마크 오브 어쌔신(N31): 표식이 터진 자리에서 표창 2장(분신이 터뜨리면 1장), 각 260%. JobCombat.MarkBurst 가 부른다.
+		local mgr = h._T.mgr
+		if mgr == nil then return end
+		local sk = h._T.skills.N31
+		local n = byPartner and 1 or math.max(1, math.floor(sk.hits or 2))
+		if h:Has("N31", 5) and _StatusLogic:PoisonStacks(e) >= 5 then
+			n = n + 1
+			h:BrkLog("N31_B5", "venom star+1")
+		end
+		local near = _StatusLogic:Nearest(mgr, e, 3)
+		table.insert(near, 1, e)
+		for k = 1, n do self:MarkStar(h, e, near[((k - 1) % #near) + 1], sk.pct, 0.2 + 0.08 * k, "") end
+		-- 돌파 6 '이어 던지기': 8번 터질 때마다 쿼드러플 스로우
+		if h:Has("N31", 6) and self:Cnt(mgr, "N31_B6", 8) then
+			h:BrkLog("N31_B6", "quad")
+			self:FreeCast(mgr, h, "N06", 1, 0.15)
+		end
+		-- 돌파 8 '마크 오브 나이트로드'
+		if h:Has("N31", 8) and self:Cnt(mgr, "N31_B8", 10) then
+			h:BrkLog("N31_B8", "great mark")
+			_EffectService:PlayEffect(h.MarkMob4RUID, e, mgr:MonHitPos(e, 0), 0, Vector3(3, 3, 1), false)
+			_BreakLogic:Drop({ c = h, id = "N31", no = "N31_B8", pct = 500, all = true, delay = 0.45, hitFx = self.StarHit, hitScale = 1.5, sound = self:HS(h, "N10") })
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MarkStar(Component h, Entity from, Entity to, number pct, number delay, string no)
+		-- 마크 표창 1장: from 자리에서 to 로 (to 가 왼쪽이면 캐릭터가 던진다). 맞으면 되새김·독 바른 표창·튕기는 표창.
+		local mgr = h._T.mgr
+		if mgr == nil or not isvalid(from) or not isvalid(to) then return end
+		_BreakLogic:After(mgr, delay, function()
+			if not isvalid(to) or not _BreakLogic:Live(mgr, to) then to = _BreakLogic:Targets(mgr, 1)[1] end
+			if to == nil then return end
+			local src = nil
+			if isvalid(from) and from.TransformComponent.WorldPosition.x <= to.TransformComponent.WorldPosition.x then src = from end
+			_BreakLogic:Fly({ c = h, id = "N31", no = no, pct = pct, own = true, only = to, maxHit = 1, clip = self.StarBall, speed = 16, fromE = src, hitFx = _HyperSkillLogic:Vi(h, "N31") and _HyperSkillLogic.MaHit or self.StarHit,
+				onHit = function(q)
+					if not _BreakLogic:Live(mgr, q) then return end
+					if h:Has("N31", 1) and _UtilLogic:RandomDouble() < 0.5 then
+						-- 방금 터진 적은 0.5초 동안 다시 새길 수 없으므로 그 뒤에 새긴다
+						_BreakLogic:After(mgr, 0.35, function()
+							if not _BreakLogic:Live(mgr, q) then return end
+							h:AddMarks(q, 1)
+							h:BrkLog("N31_B1", "re-mark " .. q.Name)
+						end)
+					end
+					if h:Has("N31", 3) then
+						h:AddVenom(q, 1, 0)
+						h:BrkLog("N31_B3", "venom star")
+					end
+					if h:Has("N31", 4) then
+						_BreakLogic:Chain({ c = h, id = "N31", no = "N31_B4", pct = 60, targets = 2, first = q, skipFirst = true, jumps = 2, delay = 0.05, step = 0.08, hitFx = self.StarHit, hitScale = 0.8 })
+					end
+				end })
 		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void FreeCast(Component mgr, Component h, string id, number mul, number delay)
+		-- 동작 없이 스킬을 한 번 더 (재발동과 같은 규칙: 직접 공격·시전 돌파로 세지 않는다). mul = 피해 배율.
+		_BreakLogic:After(mgr, delay, function()
+			local sk = h._T.skills[id]
+			local e = mgr:HeroMonster()
+			if sk == nil or not isvalid(h.Entity) or not isvalid(e) then return end
+			local r = h:MakeCast(sk)
+			r.brkAgain = true
+			r.accCounted = true
+			r.recast = false
+			r.resUse = 0
+			r.endCharge = false
+			r.actionFrames = ""
+			for k = 1, #r.hitDmg do r.hitDmg[k] = math.max(1, math.floor(r.hitDmg[k] * mul + 0.5)) end
+			h:ApplyCast(mgr, r, e)
+		end)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void VenomBurst(Component h, Entity e, boolean big)
+		-- 베놈 버스트: 맹독이 가득 찬 적을 맞히면 그 적과 주위 3명에게 300%(상한 10인 동안 600%). 적마다 3초에 1번, 맹독은 그대로.
+		local mgr = h._T.mgr
+		if mgr == nil or not self:Gate(mgr, "burst" .. e.Id, 3) then return end
+		local near = _StatusLogic:Nearest(mgr, e, 3 + _BreakLogic:Wider(mgr, "N11"))
+		local list = { e }
+		for _, q in ipairs(near) do table.insert(list, q) end
+		log("[VRF] venom burst big=" .. tostring(big) .. " n=" .. tostring(#list))
+		_BreakLogic:Drop({ c = h, id = "N11", pct = big and 600 or 300, targets = #list, own = true, delay = 0.08, hitFx = big and self.VenomMax or self.VenomBoom, jitter = 0, sound = self.VenomSound, list = function() return list end })
+		-- 돌파 8 '맹독 파열'
+		if h:Has("N11", 8) then
+			h:BrkLog("N11_B8", "spread near=" .. tostring(#near))
+			_BreakLogic:After(mgr, 0.15, function()
+				for _, q in ipairs(near) do if _BreakLogic:Live(mgr, q) then h:AddVenom(q, 2, 0) end end
+			end)
+			if self:Cnt(mgr, "N11_B8", 3) then
+				_BreakLogic:Drop({ c = h, id = "N11", no = "N11_B8", pct = 300, all = true, delay = 0.35, hitFx = self.VenomMax, jitter = 0, sound = self.VenomSound })
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void MagicArrow(Component h, integer n, number delay)
+		-- 퀴버 카트리지(A21) 마법 화살 n발: 화면 안 적 하나를 쫓아가 70%.
+		local mgr = h._T.mgr
+		local sk = h._T.skills.A21
+		if mgr == nil or sk == nil or not h:Learned("A21") then return end
+		if h:Has("A21", 5) then
+			n = n * 2
+			h:BrkLog("A21_B5", "twin n=" .. tostring(n))
+		end
+		for k = 1, n do
+			_BreakLogic:After(mgr, delay + 0.07 * (k - 1), function()
+				local all = _BreakLogic:Targets(mgr, 6)
+				if #all == 0 or not isvalid(h.Entity) then return end
+				local pct = sk.pct
+				if h:Has("A21", 7) and h.Res > 0 then
+					pct = pct * (1 + 0.08 * h.Res)
+					h:BrkLog("A21_B7", "res=" .. tostring(h.Res))
+				end
+				_BreakLogic:Fly({ c = h, id = "A21", pct = pct, own = true, only = all[_UtilLogic:RandomIntegerRange(1, #all)], maxHit = 1, clip = self.ArrowBall, speed = 17, from = Vector2(0.1, 0.75), hitFx = _HyperSkillLogic:Vi(h, "A21") and _HyperSkillLogic.QcHit or self.GuideHit, sound = k == 1 and self:HS(h, "A21") or "",
+					onHit = function(q)
+						if h:Has("A21", 3) and _UtilLogic:RandomDouble() < 0.25 then
+							h:ArrowGain(1)
+							h:BrkLog("A21_B3", "arrow+1")
+						end
+						if not _BreakLogic:Live(mgr, q) then return end
+						if h:Has("A21", 2) then
+							_StatusLogic:Apply(h.Entity, "DebSlow", _StatusLogic:LegacySlowLv(h.SlowPct), q, { sec = 2, skill = "A21" })
+							h:BrkLog("A21_B2", "slow")
+						end
+						if h:Has("A21", 4) and _UtilLogic:RandomDouble() < 0.3 then
+							_StatusLogic:Apply(h.Entity, "DotBurn", 5, q, { skill = "A21" })
+							h:BrkLog("A21_B4", "burn")
+						end
+					end })
+				-- 돌파 8 '마법 화살비': 20발마다 12발
+				if h:Has("A21", 8) and self:Cnt(mgr, "A21_B8", 20) then
+					h:BrkLog("A21_B8", "rain")
+					self:Cast(mgr, h, _BreakLogic.EndlessArrowFx, 0.8, 0.02, 0)
+					for j = 1, 12 do
+						_BreakLogic:Drop({ c = h, id = "A21", no = "A21_B8", pct = 120, targets = 1, delay = 0.6 + 0.06 * j, hitFx = self.ShadeHit, hitScale = 0.8, jitter = 8,
+							list = function()
+								local l = _BreakLogic:Targets(mgr, 99)
+								if #l == 0 then return {} end
+								return { l[((j - 1) % #l) + 1] }
+							end })
+					end
+				end
+			end)
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SeaSerpent(Component h, number delay)
+		-- 씨 서펜트(V21) 수룡 1마리: 캐릭터 자리에서 앞으로 나타나 4명 180%×2. 10번째는 돌파 8 '서펜트 스크류'.
+		local mgr = h._T.mgr
+		local sk = h._T.skills.V21
+		if mgr == nil or sk == nil or not h:Learned("V21") then return end
+		if h:Has("V21", 8) and self:Cnt(mgr, "V21_B8", 10) then
+			h:BrkLog("V21_B8", "screw")
+			self:Cast(mgr, h, self.SerpentFx, 0.7, delay, 0)
+			_BreakLogic:Drop({ c = h, id = "V21", no = "V21_B8", pct = 600, all = true, delay = delay + 0.5, hitFx = self.SerpentHit, sound = self:HS(h, "V12") })
+		else
+			self:Sea(mgr, h, delay, false, "")
+		end
+		-- 돌파 7 '쌍둥이 수룡': 30%로 뒤쪽 적에게 한 마리 더
+		if h:Has("V21", 7) and _UtilLogic:RandomDouble() < 0.3 then
+			h:BrkLog("V21_B7", "twin")
+			self:Sea(mgr, h, delay + 0.3, true, "V21_B7")
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Sea(Component mgr, Component h, number delay, boolean rear, string no)
+		-- 수룡 그림 + 타격 2번 (rear = 맨 뒤 적부터).
+		local sk = h._T.skills.V21
+		local n = (sk.a.targets or 4) + _BreakLogic:Wider(mgr, "V21")
+		local vi = _HyperSkillLogic:Vi(h, "V21")
+		self:Cast(mgr, h, vi and _HyperSkillLogic.SsFx or self.SeaFx, self.SeaScale, delay, rear and 1.6 or 0.3)
+		_BreakLogic:After(mgr, delay, function() _BreakLogic:Snd(mgr, sk.a.useSound) end)
+		local first = {}
+		_BreakLogic:Drop({ c = h, id = "V21", no = no, pct = sk.pct, own = true, targets = n, hits = math.max(1, sk.hits), gap = 0.14, delay = delay + 0.2, hitFx = vi and _HyperSkillLogic.SsHit or self.SeaHit, sound = self:HS(h, "V21"),
+			list = function()
+				local all = _BreakLogic:Targets(mgr, 99)
+				local out = {}
+				for k = 1, math.min(n, #all) do table.insert(out, rear and all[#all + 1 - k] or all[k]) end
+				if #out > 0 and h:Has("V21", 1) then
+					h:AddEnergy(10)
+					h:BrkLog("V21_B1", "energy+10")
+				end
+				if h:Has("V21", 2) then
+					mgr:PullQueued(2)
+					h:BrkLog("V21_B2", "pull")
+				end
+				return out
+			end,
+			mulOf = function(q)
+				if h:Has("V21", 6) and _BreakLogic:Stunned(mgr, q) then
+					h:BrkLog("V21_B6", "stun chase")
+					return 1.5
+				end
+				return 1
+			end,
+			onHit = function(q)
+				if first[q.Id] or not h:Has("V21", 4) or not _BreakLogic:Live(mgr, q) then return end
+				first[q.Id] = true
+				_StatusLogic:Apply(h.Entity, "DebWeak", _StatusLogic:LegacyWeakLv(15), q, { sec = 5, skill = "V21" })
+				h:BrkLog("V21_B4", "weak")
+			end })
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HookCheck(Component h, table r, table list)
+		-- 훅 봄버의 마지막 타 뒤: 맞은 적이 기절했으면 감전 변신.
+		if r.stunCut or not h:Has("V27", 7) then return end
+		for _, e in ipairs(list) do
+			if isvalid(e) and _BreakLogic:Stunned(h._T.mgr, e) then
+				self:HookStun(h, r)
+				return
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void HookStun(Component h, table r)
+		-- 라이트닝 폼 돌파 7 '감전 변신': 훅 봄버가 적을 기절시키면 라이트닝 폼 쿨타임 -4초 (시전 1번에 1번).
+		if r.stunCut or h._T.cd == nil or not h:Learned("V27") or not h:Has("V27", 7) then return end
+		r.stunCut = true
+		local cd = h._T.cd.V27 or 0
+		h._T.cd.V27 = math.max(0, cd - 4)
+		h:BrkLog("V27_B7", "form cd " .. string.format("%.1f", cd) .. " -> " .. string.format("%.1f", h._T.cd.V27))
+		_BreakLogic:Note(h._T.mgr, "V27_B7", 0)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -711,6 +1159,7 @@ script BreakNewLogic extends Logic
 	method void BookEnd(Component h, number delay)
 		-- 비전서 끝: 풍마수리검이 앞에서 3초 돈다.
 		local mgr = h._T.mgr
+		_HyperSkillLogic:BookEnd(mgr, h, delay)
 		if not h:Has("N15", 8) then return end
 		_BreakLogic:After(mgr, delay, function()
 			_BreakLogic:Snd(mgr, self:HS(h, "N10"))
@@ -727,6 +1176,11 @@ script BreakNewLogic extends Logic
 		end
 		if r.id == "A06" and h:Has("A06", 8) then
 			if r.chan == nil then self:Aquila(h, last + 0.15) end
+		elseif r.id == "A23" then
+			-- 언카운터블 애로우 돌파 8 '거대 화살'
+			if h:Has("A23", 8) and self:Cnt(mgr, "A23_B8", 3) then
+				_BreakLogic:Fly({ c = h, id = "A23", no = "A23_B8", pct = 500, targets = 9, clip = self.AquilaBall, scale = 0.42, speed = 20, reach = 0.8, delay = last + 0.1, hitFx = self.AquilaHit, hitScale = 0.8, sound = self:HS(h, "A23") })
+			end
 		elseif r.id == "A24" then
 			if h:Has("A24", 7) then
 				_BreakLogic:Field({ c = h, id = "A24", no = "A24_B7", key = "A24_B7", pct = 30, targets = 5, dur = 5.05, interval = 1, at = "self", ball = self.Tornado, scale = 0.5, speed = 0.9, range = 1.6, hitFx = self.StormEyeHit, hitScale = 0.6 })
@@ -811,6 +1265,50 @@ script BreakNewLogic extends Logic
 		elseif r.id == "V26" and h:Has("V26", 8) then
 			_BreakLogic:Drop({ c = h, id = "V26", no = "V26_B8", pct = 180, all = true, delay = last + 0.2, wait = 0.2, centerFx = self.HowlFx, centerScale = 0.7, centerOff = Vector2(-0.8, 0), hitFx = self.HowlHit, sound = self:HS(h, "V26"),
 				mulOf = function(e) return _BreakLogic:Stunned(mgr, e) and 2 or 1 end })
+		elseif r.id == "V25" then
+			-- 전함 노틸러스: 수룡 호위 · 갑판 사격 · 전함 돌격 (배 그림 = 원본 5221022 배틀쉽 봄버)
+			if h:Has("V25", 1) then
+				h:BrkLog("V25_B1", "escort")
+				self:SeaSerpent(h, last + 0.3)
+				self:SeaSerpent(h, last + 0.9)
+			end
+			if h:Has("V25", 7) then
+				_BreakLogic:After(mgr, last + 0.2, function()
+					local wp = h.Entity.TransformComponent.WorldPosition
+					_BreakLogic:Field({ c = h, id = "V25", no = "V25_B7", key = "V25_B7", pct = 50, targets = 3, dur = 6.05, interval = 1, pos = Vector3(wp.x - 0.9, wp.y + 0.1, wp.z), loop = self.ShipStand, outro = self.ShipOut, scale = 0.45, alpha = 0.9, hitFx = self.ShipHit, hitScale = 0.5 })
+				end)
+			end
+			if h:Has("V25", 8) then
+				local times = h._T.diceSame and 2 or 1
+				h:BrkLog("V25_B8", "charge x" .. tostring(times))
+				for k = 1, times do
+					_BreakLogic:Fly({ c = h, id = "V25", no = "V25_B8", pct = 500, targets = 9, knock = 1, clip = self.ShipStand, scale = 0.7, speed = 9, reach = 0.8, ground = true, from = Vector2(0, 0.05), delay = last + 0.3 + 0.7 * (k - 1), hitFx = self.ShipHit, hitScale = 0.8, sound = self:HS(h, "V25") })
+				end
+			end
+		elseif r.id == "V12" then
+			if h:Has("V12", 5) then
+				mgr:PullQueued(99)
+				h:BrkLog("V12_B5", "pull")
+			end
+			-- 같은 눈은 덤 주사위를 굴리기 전에 본다
+			if h:Has("V12", 2) and h._T.diceSame then
+				h:BrkLog("V12_B2", "same eyes again 50%")
+				self:FreeCast(mgr, h, "V12", 0.5, last + 0.3)
+			end
+			if h:Has("V12", 7) then
+				h:RollBonusDie(mgr, 1, 10, "V12")
+				h:BrkLog("V12_B7", "bonus die")
+			end
+			if h:Has("V12", 4) then
+				h:BrkLog("V12_B4", "serpents x3")
+				for k = 1, 3 do self:SeaSerpent(h, last + 0.1 + 0.35 * (k - 1)) end
+			end
+			if h:Has("V12", 8) then
+				for k = 1, 3 do
+					self:Cast(mgr, h, self.HowlFx, 0.7, last + 0.15 + 0.5 * (k - 1), 0)
+					_BreakLogic:Drop({ c = h, id = "V12", no = "V12_B8", pct = 250, all = true, delay = last + 0.35 + 0.5 * (k - 1), hitFx = self.HowlHit, sound = self:HS(h, "V12") })
+				end
+			end
 		elseif r.id == "V15" then
 			if h:Has("V15", 7) then
 				_BreakLogic:After(mgr, last * 0.5, function()
@@ -831,10 +1329,50 @@ script BreakNewLogic extends Logic
 		local id = r.id or ""
 		if mgr == nil or #list == 0 or r.isPartner or r.extra or id == "" then return end
 		local e = list[1]
+		_HyperSkillLogic:JobHit(h, r, k)
 		if h.JobId == "NightLord" then
+			if k == 1 then
+				-- 써든레이드 돌파 3 '표창 세례': 표식이 있는 적을 맞히면 마크 표창 1장 더
+				if id == "N07" and h:Learned("N31") and h:Has("N07", 3) then
+					for _, q in ipairs(list) do
+						if isvalid(q) and h:Marks(q) > 0 then
+							h:BrkLog("N07_B3", "star shower")
+							self:MarkStar(h, q, q, h._T.skills.N31.pct, 0.15, "")
+						end
+					end
+				end
+				-- 베놈 버스트: 직접 공격에 맞은 적마다 맹독 1중첩, 가득 찼으면 폭발
+				for _, q in ipairs(list) do h:VenomHit(q) end
+				-- 포 시즌 돌파 4 '맹독의 사계'
+				if id == "N10" and h:Has("N10", 4) then
+					for _, q in ipairs(list) do if isvalid(q) then h:AddVenom(q, 3, 0) end end
+					h:BrkLog("N10_B4", "venom3 n=" .. tostring(#list))
+				end
+			end
 			if id == "N07" and h:Has("N07", 4) then self:Remember(mgr, "N07", list, 10) end
 		elseif h.JobId == "Bowmaster" then
 			if id == "A15" and h:Has("A15", 7) then self:Remember(mgr, "A15", list, 5) end
+			if id == "A23" and not r.brkAgain then
+				if k == 1 then
+					if h:Has("A23", 1) then
+						h:ArrowGain(math.min(3, #list))
+						h:BrkLog("A23_B1", "arrow+" .. tostring(math.min(3, #list)))
+					end
+					if h:Learned("A21") and h:Has("A23", 2) then
+						h:BrkLog("A23_B2", "magic x3")
+						self:MagicArrow(h, 3, 0.1)
+					end
+					local o = h:StatusOwner()
+					if h:Has("A23", 7) and o ~= nil then
+						for _, q in ipairs(list) do if isvalid(q) then o:AddBleed(1, "job", q) end end
+						h:BrkLog("A23_B7", "bleed n=" .. tostring(#list))
+					end
+				end
+				if h:Has("A23", 3) and k == #(r.hitDmg or {}) and isvalid(e) then
+					_BreakLogic:Knock(h, e, 1)
+					h:BrkLog("A23_B3", "knock")
+				end
+			end
 			if id == "A06" and h:Has("A06", 7) and k % 4 == 0 and isvalid(e) and self:Gate(mgr, "A06_B7_" .. tostring(k), 0.5) then
 				-- 한 발이 여러 적에게 닿아도 갈라짐은 한 번
 				local near = _StatusLogic:Nearest(mgr, e, 2)
@@ -849,25 +1387,20 @@ script BreakNewLogic extends Logic
 					_BreakLogic:Chain({ c = h, id = "A12", no = "A12_B2", pct = 35, targets = 2, first = e, skipFirst = true, jumps = 2, delay = 0.08, hitFx = self.FlameHit })
 				end
 				if h:Has("A12", 7) and self:Gate(mgr, "A12_B7", 1.5) then
-					_BreakLogic:Field({ c = h, id = "A12", no = "A12_B7", key = "A12_B7", pct = 40, targets = 4, dur = 3.05, interval = 1, pos = Vector3(e.TransformComponent.WorldPosition.x, h.Entity.TransformComponent.WorldPosition.y, 0), range = 1.8, loop = self.FireGround, copies = 2, copyGap = 0.95, off = Vector2(0.48, 0) })
+					_BreakLogic:Field({ c = h, id = "A12", no = "A12_B7", key = "A12_B7", pct = 40, targets = 4, dur = 3.05, interval = 1, pos = Vector3(e.TransformComponent.WorldPosition.x, h.Entity.TransformComponent.WorldPosition.y, 0), range = 1.8, loop = self.FireGround, copies = 2, copyGap = 0.95, off = Vector2(0.48, self.FireGroundY) })
 				end
 			end
-		elseif h.JobId == "Viper" and h:On("V27") and isvalid(e) then
+		elseif h.JobId == "Viper" and isvalid(e) then
+			-- 전함 노틸러스 돌파 6 '에너지 탄환' · 3 '충격'
+			if id == "V25" and k == 1 and h:Has("V25", 6) then
+				h:AddEnergy(math.min(30, 5 * #list))
+				h:BrkLog("V25_B6", "energy+" .. tostring(math.min(30, 5 * #list)))
+			end
+			if not h:On("V27") then return end
 			if h:Has("V27", 1) and (r.brkHitAt or 0) ~= k then
 				-- 같은 타가 여러 적에게 나뉘어 들어와도 타마다 한 번
 				r.brkHitAt = k
 				_BreakLogic:Chain({ c = h, id = "V27", no = "V27_B1", pct = 40, targets = 1, first = e, skipFirst = true, jumps = 1, delay = 0.05, step = 0.05, hitFx = _BreakLogic.OverloadFx, hitScale = 0.6 })
-			end
-			if h:Has("V27", 7) then
-				for _, q in ipairs(list) do
-					if _BreakLogic:Stunned(mgr, q) and self:Gate(mgr, "V27_B7", 3) then
-						for _, n in ipairs(_StatusLogic:Nearest(mgr, q, 3)) do
-							_StatusLogic:StunOn(mgr, n, 0.7)
-							_EffectService:PlayEffect(_BreakLogic.OverloadFx, n, mgr:MonHitPos(n, 0), 0, Vector3(0.6, 0.6, 1), false, { FlipX = true })
-						end
-						_BreakLogic:Note(mgr, "V27_B7", 0)
-					end
-				end
 			end
 		end
 	end
@@ -1016,6 +1549,7 @@ script BreakNewLogic extends Logic
 				elseif job == "Viper" then self:TickViper(mgr, h, up, fight, delta) end
 			end
 		end
+		_HyperSkillLogic:Tick(mgr, delta)
 		st.quiet = false
 	end
 
@@ -1023,6 +1557,12 @@ script BreakNewLogic extends Logic
 	method void TickHero(Component mgr, Component h, boolean up, number delta)
 		-- 스카링 소드 끝 · 소환검 3초마다 돌진 · 소환검 끝.
 		if self:WatchTill(mgr, h, "H22v2") < 0 and up and h:Has("H22", 8) then self:ScarEnd(mgr, h) end
+		-- 발할라 돌파 8 '발키리의 검무': 지속 중 3초마다 검 3자루
+		if self:Aura(mgr, "H10_B8", up and h:On("H10") and h:Has("H10", 8), 3, 1, delta) then
+			for k = 1, 3 do
+				_BreakLogic:Fly({ c = h, id = "H10", no = "H10_B8", pct = 150, targets = 9, clip = self.SwordFly, scale = 0.6, speed = 15, reach = 0.5, delay = 0.12 * k, from = Vector2(0.2, 0.15 + 0.25 * k), hitFx = self.SwordHit, hitScale = 0.8, sound = k == 1 and _BreakLogic.SwordSound or "" })
+			end
+		end
 		local s = h._T.summon
 		local on = s ~= nil and s.mini ~= true
 		if self:Watch(mgr, "HeroH12", on, 0) < 0 and up and h:Has("H12", 8) then
@@ -1037,6 +1577,9 @@ script BreakNewLogic extends Logic
 	method void TickBishop(Component mgr, Component h, boolean up, boolean fresh, number delta)
 		-- 블레스 시작 빛기둥·성룡 · 프레이 시작 제네시스·석상 · 스테이지 시작 부활의 파동·날개.
 		local bless = self:WatchTill(mgr, h, "B11")
+		local pray = self:WatchTill(mgr, h, "B12")
+		self:TickSpring(mgr, h, up, delta)
+		if (bless > 0 or pray > 0) and up and h:Equipped("B33") and h:Has("B33", 7) then self:SpringWave(h) end
 		if bless > 0 and up and h:Has("B11", 7) then
 			local n = 0
 			for _, e in ipairs(mgr:Actors()) do
@@ -1064,9 +1607,9 @@ script BreakNewLogic extends Logic
 			a.looped = true
 			a.serial = _EffectService:PlayEffectAttached(self.DragonLoop, h.Entity, self:DragonPos(h), 0, Vector3(0.8, 0.8, 1), true, { FlipX = h.Entity.TransformComponent.Scale.x > 0 })
 		end
-		if self:WatchTill(mgr, h, "B12") > 0 and up and h:Has("B12", 7) then
+		if pray > 0 and up and h:Has("B12", 7) then
 			for k = 1, 3 do
-				_BreakLogic:Drop({ c = h, id = "B12", no = "B12_B7", pct = 250, all = true, delay = 0.3 + 0.6 * (k - 1), wait = 0.3, fx = _BreakLogic.PillarFx, hitFx = _BreakLogic.PillarHitFx, sound = k == 1 and self:HS(h, "B15") or "" })
+				_BreakLogic:Drop({ c = h, id = "B12", no = "B12_B7", pct = 250, all = true, delay = 0.3 + 0.6 * (k - 1), wait = 0.3, fx = _BreakLogic.PillarFx, hitFx = _BreakLogic.PillarHitFx, sound = k == 1 and self:HS(h, "B21") or "" })
 			end
 		end
 		local statue = up and h:On("B12") and h:Has("B12", 8)
@@ -1152,8 +1695,9 @@ script BreakNewLogic extends Logic
 		end
 		local all = h._T.summons or {}
 		local q = self:Watch(mgr, "BowA12", all.A12 ~= nil, 0)
-		if q > 0 and up and h:Has("A12", 5) and h.Res > 0 then
-			local n = h.Res
+		if q > 0 and up and h:Has("A12", 5) and (all.A12.arrows or h.Res) > 0 then
+			-- 켜질 때 가지고 있던 화살촉 수 (자동 발동이 먼저 쓴다)
+			local n = all.A12.arrows or h.Res
 			self:Cast(mgr, h, _BreakLogic.EndlessArrowFx, 0.8, 0.02, 0)
 			for k = 1, n do
 				_BreakLogic:Drop({ c = h, id = "A12", no = "A12_B5", pct = 80, targets = 1, delay = 2 + 0.07 * k, hitFx = self.ShadeHit, hitScale = 0.8, jitter = 6,
@@ -1174,6 +1718,12 @@ script BreakNewLogic extends Logic
 				_EffectService:PlayEffect(self.PhantomBody, h.Entity, Vector3(wp.x + dx, wp.y, wp.z), 0, Vector3(1, 1, 1), false, { FlipX = true, Alpha = 0.7 })
 				_BreakLogic:Fly({ c = h, id = "A15", no = "A15_B8", pct = 180, targets = 9, clip = _BreakLogic.PierceBall, speed = 18, delay = 0.4 + 0.08 * k, from = Vector2(0.3 + dx, 0.2 + 0.12 * k), hitFx = self.EchoHit, sound = k == 1 and self:HS(h, "A15") or "" })
 			end
+		end
+		-- 퀴버 카트리지 돌파 1 '특수 화살촉': 1초마다 화살촉 1개 → 마법 화살
+		if up and h:Learned("A21") and h:Has("A21", 1) and h.Res > 0 and _BreakLogic:Targets(mgr, 1)[1] ~= nil and self:Gate(mgr, "A21_B1", 1) then
+			h:ArrowUse(1)
+			h:BrkLog("A21_B1", "use 1 left=" .. tostring(h.Res))
+			self:MagicArrow(h, 1, 0.05)
 		end
 		if h:Has("A08", 7) then
 			-- 몬스터가 겹쳐 서면 맨 앞이 매 순간 바뀌므로, 한 번 조준한 몬스터는 쓰러질 때까지 바꾸지 않는다
@@ -1219,11 +1769,11 @@ script BreakNewLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method string TestIds(string job)
 		-- 직업별 2차 번호 목록.
-		if job == "Hero" then return "H08_B7,H08_B8,H06_B7,H06_B8,H09_B7,H09_B8,H32_B7,H32_B8,H33_B7,H33_B8,H22_B3,H22_B7,H22_B8,H12_B1,H12_B7,H12_B8" end
-		if job == "Bishop" then return "B06_B7,B06_B8,B15_B5,B15_B7,B15_B8,B10_B7,B10_B8,B31_B7,B31_B8,B32_B7,B32_B8,B11_B2,B11_B7,B11_B8,B12_B2,B12_B7,B12_B8" end
-		if job == "NightLord" then return "N06_B7,N06_B8,N07_B4,N07_B7,N07_B8,N10_B7,N10_B8,N04_B7,N04_B8,N30_B7,N30_B8,N11_B2,N11_B7,N11_B8,N15_B7,N15_B8" end
-		if job == "Bowmaster" then return "A06_B7,A06_B8,A12_B2,A12_B5,A12_B7,A12_B8,A24_B7,A24_B8,A08_B7,A08_B8,A14_B7,A14_B8,A11_B3,A11_B7,A11_B8,A15_B3,A15_B7,A15_B8" end
-		if job == "Viper" then return "V24_B3,V24_B7,V24_B8,V03_B2,V03_B7,V03_B8,V26_B7,V26_B8,V22_B7,V22_B8,V27_B1,V27_B2,V27_B7,V27_B8,V10_B7,V10_B8,V15_B7,V15_B8" end
+		if job == "Hero" then return "H08_B7,H08_B8,H06_B7,H06_B8,H09_B7,H09_B8,H32_B7,H32_B8,H33_B7,H33_B8,H10_B5,H10_B8,H12_B1,H12_B7,H12_B8" end
+		if job == "Bishop" then return "B06_B7,B06_B8,B21_B8,B10_B7,B10_B8,B05_B8,B33_B6,B33_B7,B33_B8,B11_B2,B11_B7,B11_B8,B12_B2,B12_B7,B12_B8" end
+		if job == "NightLord" then return "N06_B7,N06_B8,N07_B4,N07_B7,N07_B8,N10_B7,N10_B8,N04_B7,N04_B8,N31_B4,N31_B7,N31_B8,N11_B2,N11_B7,N11_B8,N15_B7,N15_B8" end
+		if job == "Bowmaster" then return "A06_B7,A06_B8,A23_B8,A21_B8,A12_B2,A12_B5,A12_B7,A12_B8,A24_B7,A24_B8,A08_B7,A08_B8,A15_B3,A15_B7,A15_B8" end
+		if job == "Viper" then return "V24_B3,V24_B7,V24_B8,V25_B7,V25_B8,V21_B7,V21_B8,V26_B7,V26_B8,V22_B7,V22_B8,V27_B1,V27_B2,V27_B7,V27_B8,V12_B8" end
 		return ""
 	end
 
@@ -1293,7 +1843,7 @@ script BreakNewLogic extends Logic
 		log("[BK2] test " .. id .. " has=" .. tostring(h:Has(sk, n)) .. " mobs=" .. tostring(#all))
 		local st = self:St(mgr)
 		-- '몇 번째마다' 는 다음 한 번에 터지게
-		local need = { H32_B8 = 5, H33_B8 = 3, B06_B8 = 3, N04_B8 = 8, N30_B8 = 4, A08_B8 = 25, A14_B8 = 5, V03_B8 = 3 }
+		local need = { H32_B8 = 5, H33_B8 = 3, B06_B8 = 3, N04_B8 = 8, N30_B8 = 4, A08_B8 = 25, A14_B8 = 5, V03_B8 = 3, B21_B8 = 3, B05_B8 = 30, N31_B6 = 8, N31_B8 = 10, N11_B8 = 3, A23_B8 = 3, A21_B8 = 20, V21_B8 = 10 }
 		if need[id] ~= nil then st.cnt[id] = need[id] - 1 end
 		local function cast(s)
 			local x = h._T.skills[s]
@@ -1301,7 +1851,7 @@ script BreakNewLogic extends Logic
 		end
 		if h.JobId == "Hero" then h.Combo = h:ComboCap() end
 		if h.JobId == "Bishop" then h.HolyWater = h:HolyMax() end
-		if h.JobId == "NightLord" and sk == "N10" then
+		if h.JobId == "NightLord" and (sk == "N10" or sk == "N31") then
 			for k = 1, math.min(5, #all) do
 				local ms = h:MonState(all[k])
 				ms.noMarkTill = 0
@@ -1319,6 +1869,14 @@ script BreakNewLogic extends Logic
 			self:HeroAfter(h, { id = "H08", riftNew = true }, e)
 		elseif id == "H12_B7" then
 			self:HeroSword(h, e)
+		elseif sk == "B05" then
+			self:Feathers(h, 0.1)
+		elseif id == "B33_B6" then
+			self:SpringBurst(mgr, h)
+		elseif id == "B33_B7" then
+			self:SpringWave(h)
+		elseif id == "B33_B8" then
+			self:SpringRain(mgr, h, 5)
 		elseif sk == "B31" then
 			self:BishopWater(h, 5)
 		elseif sk == "B32" then
@@ -1335,9 +1893,14 @@ script BreakNewLogic extends Logic
 			h:CountBlast(1, e)
 		elseif id == "N11_B8" then
 			st.at["burst" .. e.Id] = nil
-			local mc = _StatusLogic:MonOf(e)
-			if mc ~= nil and mc._T.st ~= nil then mc._T.st.poison.stacks = {} end
-			h:AddVenom(e, 5, 0)
+			h:AddVenom(e, 10, 0)
+			h:VenomHit(e)
+		elseif sk == "N31" then
+			if id ~= "N31_B7" then h:MarkBurst(e, false) end
+		elseif sk == "A21" then
+			self:MagicArrow(h, 1, 0.1)
+		elseif sk == "V21" then
+			for k = 1, id == "V21_B7" and 6 or 1 do self:SeaSerpent(h, 0.1 * k) end
 		elseif id == "N15_B7" then
 			self:BookVolley(h)
 		elseif id == "N15_B8" then
@@ -1362,10 +1925,11 @@ script BreakNewLogic extends Logic
 			elseif id == "B11_B2" then self:OnPartyCast(mgr, h, { id = "B06", sk = { id = "B06" } })
 			elseif id == "A11_B3" then cast("A06")
 			elseif id == "A11_B7" then self:TryBarrier(mgr, h.Entity)
-			elseif id == "V27_B1" or id == "V27_B7" then cast("V24")
+			elseif id == "V27_B1" then cast("V24")
+			elseif id == "V27_B7" then cast("V26")
 			elseif id == "V10_B7" then h:AddEnergy(30)
 			elseif id == "V10_B8" then h.Res = 100
-			elseif id == "H22_B3" or id == "N07_B4" or id == "N11_B7" or id == "A15_B7" or id == "V26_B7" then self:TestKill(mgr, h, sk) end
+			elseif id == "H22_B3" or id == "N07_B4" or id == "N11_B7" or id == "A15_B7" or id == "V26_B7" or id == "N31_B7" then self:TestKill(mgr, h, sk) end
 		end)
 		-- '끝날 때' 는 1.2초 뒤 끝낸다
 		if id == "H22_B8" or id == "V27_B8" or id == "H12_B8" or id == "A12_B8" or id == "A15_B8" then
@@ -1386,8 +1950,16 @@ script BreakNewLogic extends Logic
 		local all = _BreakLogic:Targets(mgr, 99)
 		local e = all[2] or all[1]
 		if e == nil then return end
-		if h.JobId == "Hero" then h:AddBleedTo(3, "H22", e) end
-		if h.JobId == "NightLord" then h:AddVenom(e, 3, 0) end
+		if h.JobId == "Hero" then h:AddBleedTo(3, h:Equipped("H22") and "H22" or "H06", e) end
+		if h.JobId == "NightLord" then
+			h:AddVenom(e, 3, 0)
+			if sk == "N31" then
+				local ms = h:MonState(e)
+				ms.noMarkTill = 0
+				h:SaveMon(e, ms)
+				h:AddMarks(e, 1)
+			end
+		end
 		if sk == "N07" or sk == "A15" then self:Remember(mgr, sk, { e }, 5) end
 		local mc = e:GetComponent("script.TowerMonster")
 		local hp = mc.Hp

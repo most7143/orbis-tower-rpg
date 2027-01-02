@@ -27,7 +27,7 @@
 | [Plans/20261212-Grade-Unify.md](Plans/20261212-Grade-Unify.md) | 등급 5단계 통일(일반·레어·에픽·유니크·레전더리) | 구현·확인 완료 |
 | [Plans/20261215-Nickname.md](Plans/20261215-Nickname.md) | 닉네임: 첫 입장 이프 대화창(이름 입력·검사·중복 금지), 저장 키·랭킹이 읽는 함수(5-6절), 이름 없으면 판 입장 거절 | 구현·Maker 확인 완료(한글 입력은 사람 확인 필요) |
 | [Plans/20270101-First-Hour-Growth.md](Plans/20270101-First-Hour-Growth.md) | 첫 1시간 성장 · 전직 재배치 · 특성(다이아 해금·계정 레벨) 개편 |
-| [Plans/20270101-Hyper.md](Plans/20270101-Hyper.md) | 하이퍼 21~25레벨: 하이퍼 성장의 비약·확률 강화·능력치·외형 (1차 구현·확인 완료, 2차 스킬은 Skill-Reform) |
+| [Plans/20270101-Hyper.md](Plans/20270101-Hyper.md) | 하이퍼 21~25레벨: 하이퍼 성장의 비약·확률 강화·능력치·외형 (1차 구현·확인 완료, 스킬은 Skill-Reform 5-2) |
 | [Plans/20270101-Weekly-Monthly-Packages.md](Plans/20270101-Weekly-Monthly-Packages.md) | 주간·월간 패키지 |
 | [Plans/20261222-Growth-Feel.md](Plans/20261222-Growth-Feel.md) | 판 밖 성장 체감 개편: A 파티 전투력 판(`PowerCalc`·`PowerUI`, 강화창 초록 빛 판 C안, 오를 때 굴림·▲N/▼N) · B 판 밖 공격력 % 축별 곱(`OutAxisRate` 0.42, 레벨 효과 축 1.0) · C 레벨업은 작게·전직 때 크게(`LvAtkRateAfter` 0.32, 차수 `AtkPct` 10/44/57/82/101, 전직 띠) + 스킬 레벨 위력 표 `LvDmgList` (D 소탕·E 허수아비는 사용자 결정으로 삭제). 환산 표·디버그 방법 | 구현·통합 테스트 완료, 소탕·허수아비 삭제 |
 
@@ -67,7 +67,7 @@
 | 문서 | 내용 |
 |---|---|
 | ★ [Character-Skill-System.md](Character-Skill-System.md) | 직업당 스킬 7개 고정, 최대 Lv7, 메소 확률 강화(실패 보정 +5%p), 스킬 레벨 위력 표 `LvDmgList`(Lv3·5·7에 몰림), 고유 돌파 8개 해금 Lv 1·1·2·3·4·5·6·7, 공통·전용 패시브 돌파, 캐릭터 공격력·전직 점프 |
-| ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 5개, 직업별 현재 돌파 목록·카드 빌드 색 (2026-12-30) |
+| ★ [Skills/Builds/README.md](Skills/Builds/README.md) | 직업별 빌드 3개, 직업별 현재 돌파 목록·카드 빌드 색 (2027-01-01) |
 | [Skills/V2/Jobs-Hero-Bishop-NightLord.md](Skills/V2/Jobs-Hero-Bishop-NightLord.md) · [Jobs-Bowmaster-Viper.md](Skills/V2/Jobs-Bowmaster-Viper.md) | 직업별 스킬 효과·원본 근거(참고) |
 | [Skills/V2/Skill-FX-Tech.md](Skills/V2/Skill-FX-Tech.md) | 스킬 이펙트 기술(참고) |
 | [Skills/V2/Orig/Field-Meaning.md](Skills/V2/Orig/Field-Meaning.md) · [Resources.md](Skills/V2/Orig/Resources.md) · [Apply-Plan.md](Skills/V2/Orig/Apply-Plan.md) | 원본 스킬 데이터 뜻·그림·적용 규칙(참고). 도구는 `Skills/V2/Orig/tools/` |
