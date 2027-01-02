@@ -83,6 +83,8 @@ script HyperSkillLogic extends Logic
 	property string VaS3 = "50d1673dc05a4ac09365fdee1f7240d8"
 	-- ===== 소리 (S + 원본 스킬 Id + 종류) =====
 	property string S1140005Use = "fa4e593d08764342948e7aca128c56f2"
+	property string S1141502Use = "9912c16762d34a8da477ba145641af55"
+	property string S3141504Use = "00e7089b62964d018cadcfb7e6eac7f0"
 	property string S1141503Use = "1415900e7c1640be8db0f88068049e66"
 	property string S2341001Use = "a3a3d36e706643cfaa1b97460c457bfd"
 	property string S2341507Use = "e660094f34c04f2e92c1f090475dde65"
@@ -107,11 +109,15 @@ script HyperSkillLogic extends Logic
 	property number DimMax = 15
 
 	-- ===== 수치 (설계 3-4) =====
+	-- 화면 전체 연출: 직업=클립:길이(초):첫 타격(초). 원본 Packs.zip 의 screen 영상을 한 클립으로 합침 (output/ui/ascent_cut/manifest.json)
+	property string AscCuts = "Hero=22d4027ea90f43e59b5e47ea9a21f470:3.0:2.15,Bishop=ea64c1bb4f36431dbef5641d3d28826d:3.9:1.4,NightLord=202607ead63243c389fcd544b463fb94:2.76:1.8,Bowmaster=6b6a9d4e9ccf4cafae7ecfb0e848e5e9:2.4:1.0,Viper=dd97ab46e3c0431eaa3af06bbeb84c31:2.34:0.5"
+	-- 오토일 때만: 층 보스(층 판이 아니면 정예·보스)가 나오고 이만큼 지나면 쓴다
 	property number AscWait = 5
-	property number AscGuard = 1.5
+	-- 어센트 레벨별 피해 배율 (21·22·25레벨)
+	property number AscMul2 = 1.5
+	property number AscMul3 = 2.2
 	property number AscGather = 0.9
 	property number AscRest = 0.5
-	property number AscAgain = 25
 	property number AscSoloMul = 2
 
 	-- ========== 단계 ==========
@@ -238,6 +244,7 @@ script HyperSkillLogic extends Logic
 			Bowmaster = { { self.PzFx, self.PzFx2, self.PzBurst, self.PzAll, self.PzHit2 }, { self.HmHit, self.QcHit, _BreakLogic.PierceBall }, { self.UaMaxHit }, { self.EqFx, self.EqBack }, { self.AqFx, self.AqFx1, self.AqFx2, self.AqHit2 } },
 			Viper = { { self.HyFx, self.HyHit, self.HyHit2 }, { self.FwFx, self.FwHit, self.SsFx, self.SsHit }, { self.NaHit2 }, {}, { self.NvCall, self.NvA, self.NvAb, self.NvB, self.NvBb, self.NvHit, self.NvEnd, self.NvEndHit } },
 		}
+		table.insert(out, self:Cut(h.JobId).clip)
 		for n, list in ipairs(own[h.JobId] or {}) do
 			if n <= stage then for _, r in ipairs(list) do table.insert(out, r) end end
 		end
@@ -321,25 +328,15 @@ script HyperSkillLogic extends Logic
 			m.stageAt = mgr._T.stageAt
 			m.seen = 0
 			m.wait = 0
-			m.done = {}
 			m.ward = {}
-		end
-		-- 시뮬레이션은 스테이지가 바뀌지 않는다: 보스가 사라지거나 AscAgain 초가 지나면 어센트를 다시 본다
-		if fight and mgr._T.sim ~= nil and m.seen > 0 and (m.seen > self.AscAgain or not self:BossHere(mgr)) then
-			m.seen = 0
-			m.done = {}
 		end
 		if fight then
 			m.wait = m.wait - delta
-			if self:BossHere(mgr) then
+			-- 오토: 층 판은 층 보스에게, 다른 판은 정예·보스에게 (시뮬레이션은 버튼만)
+			if mgr.AutoMode and mgr._T.sim == nil and (mgr.RunMode ~= "normal" or mgr.StageKind == "boss") and self:BossHere(mgr) then
 				m.seen = m.seen + delta
 				if m.seen >= self.AscWait and m.wait <= 0 then
-					for _, h in ipairs(mgr:Heroes()) do
-						if m.wait <= 0 and self:St(h) >= 1 and not m.done[h.JobId] and _BreakNewLogic:Alive(mgr, h) and _BreakLogic:Targets(mgr, 1)[1] ~= nil then
-							m.done[h.JobId] = true
-							m.wait = self:Ascent(mgr, h) + self.AscRest
-						end
-					end
+					for k = 1, 3 do if m.wait <= 0 then self:AscUse(mgr, k) end end
 				end
 			end
 		end
@@ -359,9 +356,16 @@ script HyperSkillLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method void StopAll(Component mgr)
 		-- 스테이지 끝·패배·새 판: 어두운 판과 시전 기운을 걷는다 (사라지는 그림까지 보이고 저절로 없어진다).
-		if mgr._T.hys == nil then return end
+		local m = mgr._T.hys
+		if m == nil then return end
+		-- 한 대도 때리기 전에 스테이지가 끝났으면 쓴 것으로 치지 않는다
+		if (m.cast or "") ~= "" then
+			m.done[m.cast] = nil
+			log("[HYS] ascent given back " .. m.cast)
+			m.cast = ""
+		end
 		self:Lift(mgr)
-		mgr._T.hys.wait = 0
+		m.wait = 0
 	end
 
 	@ExecSpace("ServerOnly")
@@ -375,6 +379,11 @@ script HyperSkillLogic extends Logic
 	method void Lift(Component mgr)
 		-- 어두운 판·시전 기운이 떠 있으면 사라지는 그림으로 바꾼다.
 		local m = self:Mem(mgr)
+		if m.cut then
+			m.cut = false
+			local p = mgr._T.player
+			if isvalid(p) and p.PlayerComponent ~= nil then self:CutStop(p.PlayerComponent.UserId) end
+		end
 		if m.dim ~= 0 then
 			m.dim = 0
 			self:Dim(mgr, false)
@@ -463,6 +472,206 @@ script HyperSkillLogic extends Logic
 
 	-- ========== 어센트 ==========
 
+	method table Cut(string job)
+		-- 직업의 화면 연출 { clip, len, hit }.
+		local c, l, t = string.match(self.AscCuts, job .. "=(%x+):([%d%.]+):([%d%.]+)")
+		return { clip = c or "", len = tonumber(l) or 0, hit = tonumber(t) or 0 }
+	end
+
+	method integer AscLv(integer stage)
+		-- 하이퍼 단계(21레벨 = 1) → 어센트 레벨.
+		if stage >= 5 then return 3 end
+		return stage >= 2 and 2 or 1
+	end
+
+	method table AscTexts(string job)
+		-- 어센트 2·3레벨에서 더해지는 효과 글 (피해 배율은 따로).
+		if job == "Hero" then return { "콤보를 가득 채운다", "10초 동안 스킬을 써도 콤보가 줄지 않는다" } end
+		if job == "Bishop" then return { "파티 체력 50% 회복, 최대 체력 30%만큼 보호막", "12초 동안 파티 공격력 +30%" } end
+		if job == "NightLord" then return { "모든 적에게 맹독 5중첩을 걸고 터뜨린다", "10초 동안 치명타 확률 +100%" } end
+		if job == "Bowmaster" then return { "10초 동안 모든 적이 받는 피해 +25%", "화살촉을 가득 채우고 스킬 쿨타임을 모두 초기화" } end
+		if job == "Viper" then return { "10초 동안 라이트닝 폼", "10초 동안 파티 공격 속도 +40%" } end
+		return { "", "" }
+	end
+
+	method string AscDesc(string id, integer stage)
+		-- 툴팁 설명 끝에 붙이는 레벨 효과. 열린 레벨은 초록, 아직이면 회색.
+		if string.match(id or "", "^%u50$") == nil then return "" end
+		local jobs = { H = "Hero", B = "Bishop", N = "NightLord", A = "Bowmaster", V = "Viper" }
+		local t = self:AscTexts(jobs[string.sub(id, 1, 1)] or "")
+		local lv = stage > 0 and self:AscLv(stage) or 0
+		local out = ""
+		for k = 2, 3 do
+			local col = lv >= k and "#9BF07A" or "#9AA0A8"
+			local mul = k == 2 and self.AscMul2 or self.AscMul3
+			out = out .. "\n<color=" .. col .. ">Lv." .. tostring(k) .. " 피해 " .. tostring(mul) .. "배. " .. t[k - 1] .. "</color>"
+		end
+		return out
+	end
+
+	@ExecSpace("ServerOnly")
+	method any AscHero(Component mgr, integer k)
+		-- 구성원 k번(1 = 메인)의 전투 컴포넌트.
+		for _, h in ipairs(mgr:Heroes()) do
+			if mgr:MateIndex(h.Entity) + 1 == k then return h end
+		end
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AscCan(Component mgr, Component h)
+		-- 지금 어센트를 쓸 수 있는 순간인지 (썼는지는 보지 않는다).
+		return self:St(h) >= 1 and mgr.RunState == "FIGHT" and mgr._T.stageEnding ~= true and self:Mem(mgr).wait <= 0 and _BreakNewLogic:Alive(mgr, h) and _BreakLogic:Targets(mgr, 1)[1] ~= nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AscSync(Component mgr)
+		-- 버튼 상태를 화면으로 보낸다 (HyperRunLogic.Tick: 전투가 아닐 때도 매 프레임, 바뀔 때만 보냄).
+		local m = self:Mem(mgr)
+		local s = { "0", "0", "0" }
+		if mgr._T.sim == nil and mgr.RunState ~= "WAIT" and mgr.RunState ~= "READY" and mgr.RunState ~= "RESULT" and mgr.RunState ~= "DEFEAT" then
+			for _, h in ipairs(mgr:Heroes()) do
+				local k = mgr:MateIndex(h.Entity) + 1
+				if self:St(h) >= 1 and k >= 1 and k <= 3 then
+					s[k] = m.done[h.JobId] and "2" or (self:AscCan(mgr, h) and "1" or "3")
+				end
+			end
+		end
+		local text = table.concat(s)
+		if mgr.AscState ~= text then mgr.AscState = text end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AscUse(Component mgr, integer k)
+		-- 어센트 버튼: 한 판에 캐릭터마다 1번.
+		local h = self:AscHero(mgr, k)
+		local m = self:Mem(mgr)
+		if mgr._T.sim ~= nil or h == nil or m.done[h.JobId] or not self:AscCan(mgr, h) then return end
+		m.done[h.JobId] = true
+		m.cast = h.JobId
+		m.wait = self:Ascent(mgr, h) + self.AscRest
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AscPower(Component mgr, Component h, integer lv)
+		-- 첫 타격 순간: 어센트 레벨 효과. 쓴 것으로 확정한다.
+		self:Mem(mgr).cast = ""
+		local e = h.Entity
+		local now = _UtilLogic.ElapsedSeconds
+		local job = h.JobId
+		if lv >= 2 then
+			if job == "Hero" then
+				h.Combo = h:ComboCap()
+				h:UpdateOrb()
+			elseif job == "Bishop" then
+				for _, a in ipairs(mgr:Actors()) do
+					if isvalid(a) and not mgr:IsDown(a) then
+						mgr:HealActor(a, mgr:ActorMaxHp(a) * 0.5)
+						mgr:AddShield(a, math.floor(mgr:ActorMaxHp(a) * 0.3))
+					end
+				end
+			elseif job == "NightLord" then
+				for _, q in ipairs(_BreakLogic:Targets(mgr, 99)) do
+					for n = 1, 5 do _StatusLogic:Apply(e, "DotPoison", 3, q, { skill = "N50" }) end
+				end
+			elseif job == "Bowmaster" then
+				for _, q in ipairs(_BreakLogic:Targets(mgr, 99)) do mgr:AddVuln(q, "asc", 25, 10) end
+			elseif job == "Viper" then
+				h:FormWake(10)
+			end
+		end
+		if lv >= 3 then
+			if job == "Hero" then h._T.ascKeep = now + 10
+			elseif job == "Bishop" then mgr:AddBuff("ascB50", "AtkPct", 30, 12, 0)
+			elseif job == "NightLord" then mgr:AddActorBuff(e, "ascN50", "Crit", 100, 10)
+			elseif job == "Bowmaster" then
+				h.Res = h.ResMax
+				for id, _ in pairs(h._T.cd or {}) do h._T.cd[id] = 0 end
+			elseif job == "Viper" then mgr:AddBuff("ascV50", "Speed", 40, 10, 0) end
+		end
+		log("[HYS] ascent power job=" .. job .. " lv=" .. tostring(lv))
+	end
+
+	-- ========== 어센트 화면 (클라이언트) ==========
+
+	@ExecSpace("Client")
+	method void CutPlay(string job, number gather, number rate)
+		-- 화면 전체 연출: 시작하자마자 터치를 막고 gather 초 뒤 영상을 1번 낸다. 서버 신호가 끊겨도 길이가 지나면 스스로 걷힌다.
+		local root = _EntityService:GetEntityByPath("/ui/AscentUI")
+		local block = _EntityService:GetEntityByPath("/ui/AscentUI/Block")
+		local cut = _EntityService:GetEntityByPath("/ui/AscentUI/Cut")
+		if not isvalid(root) or not isvalid(block) or not isvalid(cut) then return end
+		local c = self:Cut(job)
+		local no = (self._T.cutNo or 0) + 1
+		self._T.cutNo = no
+		rate = math.max(0.05, rate)
+		_TooltipLogic:Hide()
+		cut:SetEnable(false)
+		block:SetEnable(true)
+		_TimerService:SetTimerOnce(function()
+			if self._T.cutNo ~= no then return end
+			local w = math.max(1920, 1080 * _UILogic.ScreenWidth / math.max(1, _UILogic.ScreenHeight))
+			cut.UITransformComponent.RectSize = Vector2(w, w * 9 / 16)
+			local sp = cut.SpriteGUIRendererComponent
+			sp.ImageRUID = ""
+			sp.AnimClipPlayType = SpriteAnimClipPlayType.Onetime
+			sp.PlayRate = rate
+			sp.ImageRUID = c.clip
+			cut:SetEnable(true)
+		end, math.max(0.02, gather / rate))
+		_TimerService:SetTimerOnce(function()
+			if self._T.cutNo == no then self:CutHide() end
+		end, (gather + c.len) / rate + 0.05)
+	end
+
+	@ExecSpace("Client")
+	method void CutStop()
+		-- 스테이지가 끝나는 등 연출이 끊겼을 때.
+		self:CutHide()
+	end
+
+	@ExecSpace("ClientOnly")
+	method void CutHide()
+		-- 영상과 터치 막기를 걷는다.
+		self._T.cutNo = (self._T.cutNo or 0) + 1
+		for _, n in ipairs({ "Cut", "Block" }) do
+			local e = _EntityService:GetEntityByPath("/ui/AscentUI/" .. n)
+			if isvalid(e) then e:SetEnable(false) end
+		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean CutOn()
+		-- 연출 중(터치 막힘)인지: 단축키도 이때는 받지 않는다.
+		local e = _EntityService:GetEntityByPath("/ui/AscentUI/Block")
+		return isvalid(e) and e.Enable
+	end
+
+	@ExecSpace("ClientOnly")
+	method void AscHud(Component mgr, integer k, string job, string icon)
+		-- 구성원 카드 오른쪽 어센트 버튼: 쓸 수 있으면 빛 테두리, 못 쓰면 어둡게 + 입력 차단.
+		local e = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Asc")
+		if not isvalid(e) then return end
+		local s = string.sub(mgr.AscState or "", k, k)
+		local on = s ~= "" and s ~= "0"
+		if e.Enable ~= on then e:SetEnable(on) end
+		if not on then return end
+		local ready = s == "1"
+		if e.ButtonComponent.Enable ~= ready then e.ButtonComponent.Enable = ready end
+		local ic = _EntityService:GetEntityByPath(e.Path .. "/Icon")
+		local gl = _EntityService:GetEntityByPath(e.Path .. "/Glow")
+		if isvalid(ic) then
+			_IconLogic:Set(ic, icon)
+			local col = s == "2" and Color(0.28, 0.28, 0.3, 1) or (ready and Color(1, 1, 1, 1) or Color(0.62, 0.62, 0.66, 1))
+			if ic.SpriteGUIRendererComponent.Color ~= col then ic.SpriteGUIRendererComponent.Color = col end
+		end
+		if isvalid(gl) then
+			if gl.Enable ~= ready then gl:SetEnable(ready) end
+			-- 밝기만 천천히 오르내린다 (크기는 그대로)
+			if ready then gl.SpriteGUIRendererComponent.Color = Color(1, 0.72, 0.25, 0.6 + 0.4 * math.sin(_UtilLogic.ElapsedSeconds * 3)) end
+		end
+	end
+
 	@ExecSpace("ServerOnly")
 	method table AscRoll(Component mgr, Component h, number pct, Entity e)
 		-- 어센트 한 타: 공격력 × 계수 × 궁극기 칸 스킬 레벨 배율 × 치명타. 쿨타임·공격 속도·돌파는 보지 않는다.
@@ -479,14 +688,34 @@ script HyperSkillLogic extends Logic
 	end
 
 	@ExecSpace("ServerOnly")
+	method void AscNow(Component mgr)
+		-- 시뮬레이션 [어센트] 버튼: 보스·대기 시간을 보지 않고 메인 캐릭터가 바로 쓴다. 이미 쓰는 중이면 무시.
+		if mgr == nil or mgr._T.sim == nil then return end
+		local h = mgr:MainHero()
+		local m = self:Mem(mgr)
+		if h == nil or self:St(h) < 1 or mgr.RunState ~= "FIGHT" or m.wait > 0 or not _BreakNewLogic:Alive(mgr, h) or _BreakLogic:Targets(mgr, 1)[1] == nil then
+			log("[SIM] ascent skipped state=" .. mgr.RunState .. " wait=" .. tostring(m.wait))
+			return
+		end
+		m.done[h.JobId] = true
+		m.wait = self:Ascent(mgr, h) + self.AscRest
+	end
+
+	@ExecSpace("ServerOnly")
 	method number Ascent(Component mgr, Component h)
 		-- 어센트 1번: 어두운 판 + 시전 기운 → 원본 시전 그림과 타격 → 걷힘. 걸리는 시간(초)을 돌려준다.
 		local m = self:Mem(mgr)
 		local e = h.Entity
 		local job = h.JobId
-		mgr:AddGuard(e, self.AscGuard)
+		local cut = self:Cut(job)
+		local lv = self:AscLv(self:St(h))
+		local sp = mgr._T.sim ~= nil and mgr._T.sim.speed or 1
+		mgr:AddGuard(e, (self.AscGather + cut.len + 0.3) / sp)
 		self:Lift(mgr)
 		local step = m.step
+		m.cut = true
+		local pl = mgr._T.player
+		if isvalid(pl) and pl.PlayerComponent ~= nil then self:CutPlay(job, self.AscGather, sp, pl.PlayerComponent.UserId) end
 		m.who = e
 		m.dim = 1
 		self:Dim(mgr, true)
@@ -497,7 +726,8 @@ script HyperSkillLogic extends Logic
 			m.aura = _EffectService:PlayEffectAttached(self.AscLoop, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true, self:Opt(e, true)) or 0
 			_SimLogic:Fx(mgr, m.aura)
 		end)
-		local solo = (mgr._T.waveSize or 1) <= 1 and self.AscSoloMul or 1
+		local solo = ((mgr._T.waveSize or 1) <= 1 and self.AscSoloMul or 1) * (lv >= 3 and self.AscMul3 or (lv >= 2 and self.AscMul2 or 1))
+		_BreakLogic:After(mgr, g + cut.hit - 0.03, function() if isvalid(e) then self:AscPower(mgr, h, lv) end end)
 		local total = 0
 		local id = ""
 		local res = 0
@@ -510,9 +740,9 @@ script HyperSkillLogic extends Logic
 			frames = "alert:2:0|swingT2:0:-90|swingT2:1:-90|swingT2:2:-420|swingT2:2:60"
 			self:Show(h, self.ScFx, g, 0, false)
 			self:Show(h, self.ScFx2, g + 0.5, 0, false)
-			self:AscHits(mgr, h, id, p, 24, 0.07, g + 0.35, _BreakNewLogic.SilentHit, "")
-			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S1141503Use) end)
-			total = g + 0.35 + 24 * 0.07
+			self:AscHits(mgr, h, id, p, 24, 0.05, g + 2.15, _BreakNewLogic.SilentHit, "")
+			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S1141502Use) end)
+			total = g + 2.15 + 24 * 0.05
 		elseif job == "Bishop" then
 			id = "B50"
 			res = h.HolyWater
@@ -520,18 +750,18 @@ script HyperSkillLogic extends Logic
 			local k = (1 + 0.05 * res) * solo
 			frames = "swingO2:0:-180|swingO2:1:-180|swingO2:2:500"
 			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S2341507Use) end)
-			self:AscHits(mgr, h, id, 50 * k, 14, 0.07, g + 0.2, self.ChHit, "")
-			self:AscHits(mgr, h, id, 55 * k, 13, 0.07, g + 1.25, self.ChHit2, "")
-			total = g + 1.25 + 13 * 0.07
+			self:AscHits(mgr, h, id, 50 * k, 14, 0.07, g + 1.4, self.ChHit, "")
+			self:AscHits(mgr, h, id, 55 * k, 13, 0.07, g + 2.5, self.ChHit2, "")
+			total = g + 2.5 + 13 * 0.07
 		elseif job == "NightLord" then
 			id = "N50"
 			frames = "swingO2:0:-180|swingO2:1:-180|swingO2:2:500"
 			self:Show(h, self.CaFx, g, 0, false)
 			self:Show(h, self.CaBack, g, 0, true)
 			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S4141503Use) end)
-			self:AscHits(mgr, h, id, 250 * solo, 10, 0.07, g + 0.3, self.CaHit2, "")
-			self:AscHits(mgr, h, id, 270 * solo, 12, 0.07, g + 1.1, self.CaHit2, "")
-			total = g + 1.1 + 12 * 0.07
+			self:AscHits(mgr, h, id, 250 * solo, 10, 0.05, g + 1.8, self.CaHit2, "")
+			self:AscHits(mgr, h, id, 270 * solo, 12, 0.05, g + 2.35, self.CaHit2, "")
+			total = g + 2.35 + 12 * 0.05
 			-- 남은 맹독은 한꺼번에 터진다
 			_BreakLogic:After(mgr, total, function()
 				for _, q in ipairs(_BreakLogic:Targets(mgr, 99)) do
@@ -546,30 +776,31 @@ script HyperSkillLogic extends Logic
 			frames = "shoot1:0:-150|shoot1:1:-150|shoot1:2:500"
 			self:Show(h, self.PzFx, g, 0, false)
 			self:Show(h, self.PzFx2, g + 0.55, 0, false)
-			self:Show(h, self.PzBurst, g + 1.0, 0, false)
-			self:Show(h, self.PzAll, g + 1.1, 2.5, false)
+			self:Show(h, self.PzBurst, g + 2.15, 0, false)
+			self:Show(h, self.PzAll, g + 2.25, 2.5, false)
 			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S3141503Use) end)
-			self:AscHits(mgr, h, id, 45 * k, 16, 0.055, g + 0.25, _BreakNewLogic.ZeroHit, "")
-			self:AscHits(mgr, h, id, 50 * k, 16, 0.055, g + 1.2, self.PzHit2, "")
-			total = g + 1.2 + 16 * 0.055
+			_BreakLogic:After(mgr, g + 1.3, function() _BreakLogic:Snd(mgr, self.S3141504Use) end)
+			self:AscHits(mgr, h, id, 45 * k, 16, 0.055, g + 1.0, _BreakNewLogic.ZeroHit, "")
+			self:AscHits(mgr, h, id, 50 * k, 16, 0.05, g + 2.35, self.PzHit2, "")
+			total = g + 2.35 + 16 * 0.05
 		elseif job == "Viper" then
 			id = "V50"
 			res = h:On("V27") and 1 or 0
 			local k = (1 + 0.25 * res) * solo
 			self:Show(h, self.HyFx, g, 0, false)
 			_BreakLogic:After(mgr, g, function() _BreakLogic:Snd(mgr, self.S5141507Use) end)
-			self:AscHits(mgr, h, id, 80 * k, 10, 0.07, g + 0.25, self.HyHit, "")
-			self:AscHits(mgr, h, id, 70 * k, 19, 0.06, g + 1.05, self.HyHit2, "")
-			total = g + 1.05 + 19 * 0.06
+			self:AscHits(mgr, h, id, 80 * k, 10, 0.06, g + 0.5, self.HyHit, "")
+			self:AscHits(mgr, h, id, 70 * k, 19, 0.05, g + 1.55, self.HyHit2, "")
+			total = g + 1.55 + 19 * 0.05
 		end
 		_BreakLogic:After(mgr, g - 0.1, function()
 			local tp = isvalid(e) and e:GetComponent("script.TowerPlayer") or nil
 			if tp ~= nil and (tp:Uid() or "") ~= "" then tp:PlayAutoMotion(id, frames, sec, tp:Uid()) end
 		end)
-		mgr:SetBusy(e, g + sec)
-		total = total + 0.25
+		mgr:SetBusy(e, math.max(g + sec, total))
+		total = math.max(total, g + cut.len) + 0.1
 		_BreakLogic:After(mgr, total, function() if m.step == step then self:Lift(mgr) end end)
-		self:Say(mgr, id, "ascent seen=" .. string.format("%.2f", m.seen) .. " res=" .. tostring(res) .. " solo=" .. tostring(solo) .. " wave=" .. tostring(mgr._T.waveSize) .. " n=" .. tostring(#_BreakLogic:Targets(mgr, 99)) .. " sec=" .. string.format("%.2f", total))
+		self:Say(mgr, id, "ascent lv=" .. tostring(lv) .. " seen=" .. string.format("%.2f", m.seen) .. " res=" .. tostring(res) .. " solo=" .. tostring(solo) .. " wave=" .. tostring(mgr._T.waveSize) .. " n=" .. tostring(#_BreakLogic:Targets(mgr, 99)) .. " sec=" .. string.format("%.2f", total))
 		return total
 	end
 

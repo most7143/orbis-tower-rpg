@@ -1,9 +1,10 @@
 @Logic
 script HyperRunLogic extends Logic
 	-- 판 안 하이퍼 변신 (2027-01-02 사용자 확정, Docs/Plans/20270101-Hyper.md 9절).
-	-- 21레벨 이상 캐릭터는 층 판을 4차 모습으로 시작한다. 정예(HyperGateStage)를 잡고 그 캐릭터의 별 3개 스킬이 HyperNeedSkills 개가 되면
-	-- 상점에 하이퍼 카드가 나오고, 사면 그 판이 끝날 때까지 변신한다(한 판에 한 명). 층 판이 아닌 판(보스전·심연)은 처음부터 하이퍼 상태 그대로다.
-	-- 판 값: runData[직업].hyperMax = 계정의 하이퍼 단계, .hyper = 지금 켜진 단계(변신 전 0). mgr._T.hyr = { gate, job }.
+	-- 21레벨 이상 캐릭터는 층 판을 4차 모습으로 시작한다. 이번 판에 그 직업의 스킬을 모두 해금하면 상점을 새로 깔 때마다 확률로 하이퍼 카드가 나온다.
+	-- 확률 = BasePct + 그 직업이 고른 스킬 돌파 수 × BreakPct (최대 MaxPct). 사면 그 판이 끝날 때까지 변신한다(한 판에 한 명).
+	-- 층 판이 아닌 판(보스전·심연)은 처음부터 하이퍼 상태 그대로다.
+	-- 판 값: runData[직업].hyperMax = 계정의 하이퍼 단계, .hyper = 지금 켜진 단계(변신 전 0). mgr._T.hyr = { job }.
 
 	-- 그림·소리 (출처 output/ui/hyper_run/manifest.json). 단계 1 주황, 2~4 보라, 5 붉은색
 	property string AuraRUIDs = "9a3d6460da0d40ef8cb07a1f41174fd8|c2fcf1f1d83a49a8af084465d78b73ab|347de97c1dc2421882223a7dbd1aff0e"
@@ -19,8 +20,9 @@ script HyperRunLogic extends Logic
 
 	-- RunConfig Hyper* 로 덮어쓴다
 	property integer RunOn = 1
-	property integer GateStage = 10
-	property integer NeedSkills = 2
+	property number BasePct = 10
+	property number BreakPct = 10
+	property number MaxPct = 80
 	property integer CardCost = 15
 	property number AtkPct = 20
 	property number HpPct = 20
@@ -35,8 +37,9 @@ script HyperRunLogic extends Logic
 			local v = tonumber(t:GetCell(r, "Value") or "")
 			if v ~= nil then
 				if k == "HyperRunOn" then self.RunOn = math.floor(v)
-				elseif k == "HyperGateStage" then self.GateStage = math.floor(v)
-				elseif k == "HyperNeedSkills" then self.NeedSkills = math.floor(v)
+				elseif k == "HyperBasePct" then self.BasePct = v
+				elseif k == "HyperBreakPct" then self.BreakPct = v
+				elseif k == "HyperMaxPct" then self.MaxPct = v
 				elseif k == "HyperCardCost" then self.CardCost = math.max(0, math.floor(v))
 				elseif k == "HyperAtkPct" then self.AtkPct = v
 				elseif k == "HyperHpPct" then self.HpPct = v end
@@ -49,7 +52,7 @@ script HyperRunLogic extends Logic
 		-- 판 시작(편성을 정한 직후): 층 판이면 하이퍼 단계를 맡아 두고 0(변신 전)에서 시작한다.
 		self:AuraStop(mgr)
 		self:Load()
-		mgr._T.hyr = { gate = false, job = "", fx = {} }
+		mgr._T.hyr = { job = "", fx = {} }
 		mgr._T.spRows = nil
 		if self.RunOn <= 0 or mgr.RunMode ~= "normal" or mgr._T.sim ~= nil or not mgr.ShopEnabled then return end
 		local names = {}
@@ -66,7 +69,7 @@ script HyperRunLogic extends Logic
 	@ExecSpace("ServerOnly")
 	method table Mem(Component mgr)
 		-- 이번 판 변신 상태 표.
-		if mgr._T.hyr == nil then mgr._T.hyr = { gate = false, job = "", fx = {} } end
+		if mgr._T.hyr == nil then mgr._T.hyr = { job = "", fx = {} } end
 		return mgr._T.hyr
 	end
 
@@ -96,37 +99,53 @@ script HyperRunLogic extends Logic
 	end
 
 	@ExecSpace("ServerOnly")
-	method integer StarSkills(Component mgr, string job)
-		-- 그 직업의 별 3개(카드 ShopBreakEvery 장) 스킬 수. 전용 패시브는 세지 않는다.
+	method boolean AllLearned(Component mgr, string job)
+		-- 그 직업의 스킬 칸(전용 패시브 제외)을 이번 판에 모두 해금했는지.
+		for _, h in ipairs(mgr:Heroes()) do
+			if h.JobId == job then
+				local n = 0
+				for _, id in ipairs(h._T.equip or {}) do
+					local slot = (h._T.slotOf or {})[id] or ""
+					if slot ~= "" and slot ~= "Passive" then
+						n = n + 1
+						if not h:Learned(id) then return false end
+					end
+				end
+				return n > 0
+			end
+		end
+		return false
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer BreakCount(Component mgr, string job)
+		-- 그 직업이 이번 판에 고른 돌파 수 (전용 패시브 돌파 포함).
 		local n = 0
-		for _, id in ipairs(mgr._T.shopOwnedOrder or {}) do
-			local sk = (mgr._T.skillById or {})[id]
-			if sk ~= nil and sk.job == job and string.sub(id, 1, 3) ~= "PS_" and (mgr.ShopOwned[id] or 0) >= mgr.ShopBreakEvery then n = n + 1 end
+		for id, list in pairs(mgr.SkillBreaks) do
+			if mgr:BreakJob(id) == job then
+				for _ in string.gmatch(list or "", "[^,]+") do n = n + 1 end
+			end
 		end
 		return n
 	end
 
 	@ExecSpace("ServerOnly")
-	method boolean Usable(Component mgr, string job)
-		-- 그 직업이 지금 변신할 수 있는지 (조건을 채웠고 이 판에 아직 아무도 변신하지 않음).
-		local m = self:Mem(mgr)
-		local d = mgr:RunDataFor(job)
-		return m.gate and m.job == "" and d ~= nil and (d.hyperMax or 0) > 0 and self:StarSkills(mgr, job) >= self.NeedSkills
+	method number Chance(Component mgr, string job)
+		-- 진열 1번에 하이퍼 카드가 나올 확률(%). 조건을 못 채웠으면 0.
+		if not self:Usable(mgr, job) then return 0 end
+		return math.min(self.MaxPct, self.BasePct + self.BreakPct * self:BreakCount(mgr, job))
 	end
 
 	@ExecSpace("ServerOnly")
-	method void StageClear(Component mgr)
-		-- 스테이지 클리어: 정예 관문을 넘었는지 적는다.
-		local m = self:Mem(mgr)
-		if not m.gate and mgr.Stage >= self.GateStage then
-			m.gate = true
-			log("[HYR] gate open stage=" .. tostring(mgr.Stage))
-		end
+	method boolean Usable(Component mgr, string job)
+		-- 그 직업이 지금 변신할 수 있는지 (스킬을 모두 해금했고 이 판에 아직 아무도 변신하지 않음).
+		local d = mgr:RunDataFor(job)
+		return self:Mem(mgr).job == "" and d ~= nil and (d.hyperMax or 0) > 0 and self:AllLearned(mgr, job)
 	end
 
 	@ExecSpace("ServerOnly")
 	method void Place(Component mgr)
-		-- 새 진열이 깔린 뒤: 조건을 채운 직업의 카드를 놓는다. 이미 놓인 카드는 진열이 바뀌어도 남는다(ShopSlotKeep).
+		-- 새 진열이 깔린 뒤: 조건을 채운 직업마다 확률을 굴려 카드를 놓는다. 이미 놓인 카드는 진열이 바뀌어도 남는다(ShopSlotKeep).
 		-- 잠긴 칸·장비 칸·특수 카드 자리(5번)는 피하고, 놓을 칸이 없으면 다음 진열에서 다시 본다.
 		if mgr.RunMode ~= "normal" then return end
 		for no = 1, 3 do
@@ -140,7 +159,10 @@ script HyperRunLogic extends Logic
 					if not self:IsCard(cur) and not mgr:ShopSlotLocked(k) and string.sub(cur, 1, 5) ~= "gear|" then at = k end
 				end
 				local row = mgr:SurpriseRows().by["Hyper" .. job]
-				if not has and at > 0 and row ~= nil then
+				local pct = self:Chance(mgr, job)
+				local hit = not has and _UtilLogic:RandomDouble() * 100 < pct
+				if not has then log("[HYR] roll job=" .. job .. " pct=" .. tostring(pct) .. " hit=" .. tostring(hit)) end
+				if hit and at > 0 and row ~= nil then
 					mgr:ShopSetGoldBit(at, false)
 					mgr:ShopSlotSet(at, mgr:SurpriseCardText(row))
 					mgr:SpSfx("reveal_legend")
@@ -255,7 +277,8 @@ script HyperRunLogic extends Logic
 
 	@ExecSpace("ServerOnly")
 	method void Tick(Component mgr)
-		-- 매 프레임: 하이퍼 상태인 캐릭터에게 오라를 켜 두고, 쓰러지거나 판이 끝나면 끈다.
+		-- 매 프레임: 어센트 버튼 상태를 맞추고, 하이퍼 상태인 캐릭터에게 오라를 켜 두고, 쓰러지거나 판이 끝나면 끈다.
+		_HyperSkillLogic:AscSync(mgr)
 		local m = mgr._T.hyr
 		if m == nil then return end
 		local st = mgr.RunState
@@ -320,18 +343,15 @@ script HyperRunLogic extends Logic
 
 	@ExecSpace("ServerOnly")
 	method void DebugReady(Component mgr, string job)
-		-- 테스트: 그 직업의 조건을 채우고(관문 + 별 3개 스킬) 진열을 새로 굴린다.
-		self:Mem(mgr).gate = true
+		-- 테스트: 그 직업의 스킬을 모두 1장씩 산 것으로 만든다.
 		for _, h in ipairs(mgr:Heroes()) do
 			if h.JobId == job then
 				for _, id in ipairs(h._T.equip or {}) do
 					local slot = (h._T.slotOf or {})[id] or ""
-					if slot ~= "" and slot ~= "Passive" and self:StarSkills(mgr, job) < self.NeedSkills then
-						while (mgr.ShopOwned[id] or 0) < mgr.ShopBreakEvery do mgr:ShopBuySkill(id) end
-					end
+					if slot ~= "" and slot ~= "Passive" and not h:Learned(id) then mgr:ShopBuySkill(id) end
 				end
 			end
 		end
-		log("[HYR] debug ready job=" .. job .. " stars=" .. tostring(self:StarSkills(mgr, job)))
+		log("[HYR] debug ready job=" .. job .. " all=" .. tostring(self:AllLearned(mgr, job)) .. " breaks=" .. tostring(self:BreakCount(mgr, job)) .. " pct=" .. tostring(self:Chance(mgr, job)))
 	end
 end

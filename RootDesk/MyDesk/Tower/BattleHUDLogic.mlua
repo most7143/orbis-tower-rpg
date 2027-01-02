@@ -690,6 +690,19 @@ script BattleHUDLogic extends Logic
 				table.insert(self._T.bossHandlers, { entity = face, evt = UITouchDownEvent, fn = hf })
 				_TooltipLogic:Register(face, showFace)
 			end
+			-- 어센트 버튼: 누르면 한 판에 1번 발동
+			local asc = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Asc")
+			if isvalid(asc) then
+				local ha = asc:ConnectEvent(ButtonClickEvent, function()
+					local p = _UserService.LocalPlayer
+					local mg = (isvalid(p) and isvalid(p.CurrentMap)) and p.CurrentMap:GetComponent("script.TowerRunManager") or nil
+					if mg == nil or string.sub(mg.AscState or "", ck, ck) ~= "1" then return end
+					_UISoundLogic:PlayClick()
+					mg:RequestAscent(ck)
+					log("[VRF] ascent button " .. tostring(ck))
+				end)
+				table.insert(self._T.bossHandlers, { entity = asc, evt = ButtonClickEvent, fn = ha })
+			end
 			-- 전용 패시브 아이콘: 이름·설명 툴팁
 			local pas = _EntityService:GetEntityByPath("/ui/BattleHUD/Members/P" .. tostring(k) .. "/Passive")
 			if isvalid(pas) then
@@ -1124,7 +1137,8 @@ script BattleHUDLogic extends Logic
 	method void LoadSkillTipData()
 		-- 스킬 툴팁용 표: 이름·아이콘·설명(자리표시자 치환)·쿨타임, 칸 종류, 돌파 이름·설명.
 		if self._T.tipSkills ~= nil then return end
-		self._T.tipSkills = {}
+		-- 다 읽은 뒤에 넣는다: 도중에 끊기면 다음에 처음부터 다시 읽는다
+		local skills = {}
 		self._T.tipSlotKind = {}
 		self._T.tipBreaks = {}
 		local js = _DataService:GetTable("JobSkillTable")
@@ -1137,8 +1151,8 @@ script BattleHUDLogic extends Logic
 				-- 표의 "마나 N 소비," 고정 문구는 실제 비용(직업 배율·돌파 반영)과 달라 떼어 낸다. 비용은 종류 줄에 따로 표시 (2026-12-06 밤샘)
 				text = (string.gsub(text, "^마나 %d+ 소비,%s*", ""))
 				local id = js:GetCell(i, "SkillId")
-				if id ~= nil and self._T.tipSkills[id] == nil then
-					self._T.tipSkills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text, cd = num("Cooldown") }
+				if id ~= nil and skills[id] == nil then
+					skills[id] = { name = js:GetCell(i, "Name") or id, icon = js:GetCell(i, "IconRUID") or "", desc = text, cd = num("Cooldown") }
 				end
 			end
 		end
@@ -1146,8 +1160,8 @@ script BattleHUDLogic extends Logic
 		if hs ~= nil then
 			for i = 1, hs:GetRowCount() do
 				local id = hs:GetCell(i, "SkillId")
-				if id ~= nil and self._T.tipSkills[id] == nil then
-					self._T.tipSkills[id] = { name = hs:GetCell(i, "Name") or id, icon = hs:GetCell(i, "IconRUID") or "", desc = hs:GetCell(i, "Desc") or "", cd = tonumber(hs:GetCell(i, "Cooldown")) or 0 }
+				if id ~= nil and skills[id] == nil then
+					skills[id] = { name = hs:GetCell(i, "Name") or id, icon = hs:GetCell(i, "IconRUID") or "", desc = hs:GetCell(i, "Desc") or "", cd = tonumber(hs:GetCell(i, "Cooldown")) or 0 }
 				end
 			end
 		end
@@ -1176,6 +1190,7 @@ script BattleHUDLogic extends Logic
 				if oid ~= nil then self._T.tipBreaks[oid] = { name = bt:GetCell(i, "Name") or oid, desc = bt:GetCell(i, "Desc") or "" } end
 			end
 		end
+		self._T.tipSkills = skills
 	end
 
 	@ExecSpace("ClientOnly")
@@ -1203,6 +1218,12 @@ script BattleHUDLogic extends Logic
 		else
 			local sk = self._T.tipSkills[show] or { name = show, icon = "", desc = "", cd = 0 }
 			data = { icon = (self._T.mateIcons or {})[show] or sk.icon, name = sk.name, kind = self._T.tipSlotKind[_HyperSkillLogic:BaseOf(show)] or "", cooldown = sk.cd, cooldownText = _CastRuleLogic:ProcText(_HyperSkillLogic:BaseOf(show)), desc = sk.desc, breaks = {} }
+		end
+		-- 어센트: 레벨(22·25)마다 더해지는 효과
+		if string.match(id, "^%u50$") ~= nil and isvalid(player) then
+			local roster = player:GetComponent("script.PlayerRoster")
+			local jobs = { H = "Hero", B = "Bishop", N = "NightLord", A = "Bowmaster", V = "Viper" }
+			data.desc = (data.desc or "") .. _HyperSkillLogic:AscDesc(id, roster ~= nil and roster:HyperStage(jobs[string.sub(id, 1, 1)]) or 0)
 		end
 		-- 이번 판에 붙은 돌파 (서버가 동기화한 스킬별 돌파 Id 목록)
 		if mgr ~= nil and mgr.SkillBreaks ~= nil then
@@ -2561,6 +2582,7 @@ script BattleHUDLogic extends Logic
 			local pc = pasOn and Color(1, 1, 1, 1) or Color(0.35, 0.35, 0.35, 0.6)
 			if ps ~= nil and ps.Color ~= pc then ps.Color = pc end
 		end
+		_HyperSkillLogic:AscHud(mgr, k, cc.JobId, self._T.mateIcons[({ Hero = "H50", Bishop = "B50", NightLord = "N50", Bowmaster = "A50", Viper = "V50" })[cc.JobId] or ""] or "")
 		setBar("HpFill", hp / math.max(1, maxHp), self.MemberBarWidth)
 		setText("HpText", tostring(math.floor(hp)) .. " / " .. tostring(math.floor(maxHp)))
 		-- 2026-12-31: 쿨타임 방식 직업(전사·해적)도 서브 스킬에 마나를 쓰므로 MP 줄을 늘 보여 준다

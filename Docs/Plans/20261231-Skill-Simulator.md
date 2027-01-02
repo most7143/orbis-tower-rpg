@@ -158,3 +158,8 @@
 - 코드: `TowerRunManager:TalentFx(키, 대상, 간격)`·`TalentShieldShow`, 화면 쪽은 `TarotLogic:PlayCoreFx`(칸 `/ui/TarotUI/FxTalentCore`). 특성으로 찍었을 때만 나오고, 같은 효과를 주는 스킬·장비에는 나오지 않는다.
 - 확인: 전투 8개는 [바로 발동]의 발동 기록과 화면, 은메소·축복 4개는 1층 판에서 기록과 화면. 그림 `output/verification/talent_core_fx_0102/`.
 - [바로 발동] 고침: 되감기는 마나·쿨타임 스킬에만 걸리는데 확률 발동 스킬을 시전해 아무 일도 없었다 → 맞는 스킬로 바꿔 시전한다(`SimLogic:PickRefundSkill`).
+
+### 어센트 바로 발동 (2027-01-02)
+- 어센트는 정예·보스가 나오고 5초 뒤에만 나가서 테스트맵에서는 하이퍼 + 보스를 켜고 기다려야 했다 → 하이퍼 줄 오른쪽에 초록 [어센트] 버튼(`Hyper/Asc`)을 넣었다. 하이퍼가 꺼져 있으면 21레벨로 켠 뒤, 몬스터 종류·대기 시간과 무관하게 메인 캐릭터가 바로 쓴다. 쓰는 중에 다시 누르면 무시.
+- 코드: `SimLogic` 명령 `ascent`·`SimAscent()`, `HyperSkillLogic:AscNow`. 화면 `.builder-work/skill_sim/asc_btn.cjs`.
+- 확인: 다섯 직업 발동. 실제 1층 판에서 변신 전 정예에게는 안 나가고, 변신 뒤 10스테이지 정예와 30스테이지 보스에게 5초 뒤 나감(히어로). 그림 `output/verification/hyper_run_0102/ascent_boss.png`.

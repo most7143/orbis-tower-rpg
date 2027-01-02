@@ -47,8 +47,11 @@ script ResultPopupLogic extends Logic
 	-- 보상 칸 간격(가운데 정렬 계산)
 	property number LootStep = 84
 	-- 보상 칸 아래 글자 폭: 숫자 / 특수 카드 이름
-	property number LootCountW = 78
-	property number LootCardW = 112
+	-- 보상 판 폭 (해금 판이 있으면 왼쪽 SplitW 만 쓰고, 보상 칸은 가운데 SplitLootX · 폭 SplitLootW 안에)
+	property number LootPanelW = 1000
+	property number SplitW = 660
+	property number SplitLootX = -70
+	property number SplitLootW = 444
 	property string StarFilled = "e4fed6e05cf046f799aad5f418d47d63"
 	property string StarEmpty = "383c5bbb787e493693ff31369a0b3f7d"
 	property string StarNew = "4364148e82e44e30898d728af57a7bb6"
@@ -104,6 +107,7 @@ script ResultPopupLogic extends Logic
 			self:OnTip("LootView/Loot" .. tostring(k), function() self:ShowLootTip(idx) end)
 		end
 		self:OnTip("AccLv", function() self:ShowAccountTip() end)
+		self:OnTip("Unlock", function() self:ShowUnlockTip() end)
 		-- 캐릭터 줄: 올린 스킬·찍은 능력치·게이지 3개 툴팁
 		for c = 1, 3 do
 			local row = c
@@ -212,6 +216,7 @@ script ResultPopupLogic extends Logic
 		self._T.fxTimers = {}
 		local list = { "FxBurst" } -- FxBurst 노드는 더 이상 재생하지 않지만, 남아 있으면 끈다
 		for k = 0, 7 do table.insert(list, "LootView/Loot" .. tostring(k) .. "/FxGet") end
+		table.insert(list, "Unlock/Slot/FxGet")
 		for _, sub in ipairs(list) do
 			local e = self:E(sub)
 			if isvalid(e) and e.Enable then e:SetEnable(false) end
@@ -376,17 +381,8 @@ script ResultPopupLogic extends Logic
 		-- 2026-12-01: 항목 만들기는 전투 HUD 보상 상자 창과 같이 쓰도록 RunRewardItems 로 뺐다(내용·순서 그대로)
 		local items = self:RunRewardItems(mgr, bossRun)
 		if abyssRun then items = self:AbyssItems(mgr) end
-		-- 이 층을 처음 ★3 으로 깨서 새로 열린 특수 카드: 보상 줄 맨 끝(칸이 모자라면 마지막 칸)에 그림 + 등급 색 이름, 효과는 툴팁
-		if mgr.RunMode == "normal" and (mgr.ResultNewCards or "") ~= "" then
-			local add = {}
-			for id in string.gmatch(mgr.ResultNewCards, "[^|]+") do
-				local row = _SpecialCardLogic:Rows().by[id]
-				if row ~= nil then table.insert(add, { icon = row.icon, name = _SpecialCardLogic:TipTitle(row), n = 1, tag = row.name, tip = _SpecialCardLogic:TipBody(row), card = row.grade }) end
-			end
-			while #items > 0 and #items + #add > self.LootSlots do table.remove(items) end
-			for _, it in ipairs(add) do table.insert(items, it) end
-			log("[VRF] result new special cards " .. mgr.ResultNewCards)
-		end
+		-- 이 층을 처음 ★3 으로 깨서 새로 열린 특수 카드: 보상과 섞지 않고 오른쪽 '상점 카드 해금' 판에 따로 보인다
+		local split = self:FillUnlock(mgr)
 		self._T.items = items
 		-- 보상 칸은 최대 7개(Loot0~6). Loot7은 쓰지 않는다. 받은 칸 수에 맞춰 보상 판 가운데로 모은다(CenterLoot).
 		for k = 0, 7 do
@@ -412,27 +408,11 @@ script ResultPopupLogic extends Logic
 				if it.tag ~= nil then label = it.tag end
 				local color = Color(0.141, 0.169, 0.212, 1)
 				if it.tag == "NEW" or it.plus then color = Color(0.204, 0.498, 0.141, 1) end
-				-- 특수 카드: 칸과 글자를 등급 색으로. 이름은 숫자보다 길어 글자 칸을 넓힌다
-				local tile = Color(1, 1, 1, 1)
-				if it.card ~= nil then
-					local gc = Color.FromHexCode(_SpecialCardLogic:Pick(_SpecialCardLogic.GradeHex, it.card))
-					tile = Color(0.35 + gc.r * 0.65, 0.35 + gc.g * 0.65, 0.35 + gc.b * 0.65, 1)
-					color = Color(gc.r * 0.68, gc.g * 0.68, gc.b * 0.68, 1)
-				end
-				local slotE = self:E(p)
-				if isvalid(slotE) and isvalid(slotE.SpriteGUIRendererComponent) then slotE.SpriteGUIRendererComponent.Color = tile end
-				local cntE = self:E(p .. "/Loot" .. tostring(k) .. "Count")
-				if isvalid(cntE) then
-					local w = it.card ~= nil and self.LootCardW or self.LootCountW
-					local cr = cntE.UITransformComponent
-					if cr.RectSize.x ~= w then cr.RectSize = Vector2(w, cr.RectSize.y) end
-					cntE.TextGUIRendererComponent.FontSize = it.card ~= nil and 20 or 22
-				end
 				self:SetText(p .. "/Loot" .. tostring(k) .. "Count", label, color)
 			end
 		end
 		self._T.lootCount = #items
-		self:CenterLoot(math.min(#items, self.LootSlots))
+		self:CenterLoot(math.min(#items, self.LootSlots), split)
 		self._T.revealT = 0
 		self._T.riseStarted = false
 		-- 늦게 도착한 Sync 값 반영용: 마지막으로 채운 키
@@ -447,16 +427,69 @@ script ResultPopupLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void CenterLoot(integer n)
-		-- 보상 칸 n개를 보상 판 가운데로 모은다(칸 간격 LootStep). 올라오는 연출 기록이 남아 있으면 지우고 옮긴다.
+	method void CenterLoot(integer n, boolean split)
+		-- 보상 칸 n개를 보상 판 가운데로 모은다(칸 간격 LootStep). 해금 판이 있으면 왼쪽 판(레벨 글자 오른쪽) 안으로 모으고, 많으면 칸을 줄인다.
+		-- 올라오는 연출 기록이 남아 있으면 지우고 옮긴다.
+		local step = self.LootStep
+		local cx = 0
+		if split then
+			step = math.min(step, self.SplitLootW / math.max(1, n))
+			cx = self.SplitLootX
+		end
+		local size = math.min(78, step - 6)
 		for k = 0, n - 1 do
-			local e = self:E("LootView/Loot" .. tostring(k))
+			local p = "LootView/Loot" .. tostring(k)
+			local e = self:E(p)
 			if isvalid(e) then
 				local base = e.UITransformComponent.anchoredPosition
 				if _MainPanelLogic:UiRiseActive(e) then base = _MainPanelLogic:UiTakeBase(e) end
-				e.UITransformComponent.anchoredPosition = Vector2((k - (n - 1) / 2) * self.LootStep, base.y)
+				e.UITransformComponent.anchoredPosition = Vector2(cx + (k - (n - 1) / 2) * step, base.y)
+				e.UITransformComponent.RectSize = Vector2(size, size)
+				local ic = self:E(p .. "/Loot" .. tostring(k) .. "Icon")
+				if isvalid(ic) then ic.UITransformComponent.RectSize = Vector2(size - 14, size - 14) end
 			end
 		end
+	end
+
+	@ExecSpace("ClientOnly")
+	method boolean FillUnlock(Component mgr)
+		-- 해금 판: 새로 열린 카드가 있으면 보상 판을 왼쪽으로 줄이고 오른쪽에 카드 그림·등급 색 이름·한 줄 효과를 채운다. 있으면 true.
+		local row = nil
+		local more = 0
+		if mgr.RunMode == "normal" then
+			for id in string.gmatch(mgr.ResultNewCards or "", "[^|]+") do
+				local q = _SpecialCardLogic:Rows().by[id]
+				if q ~= nil then
+					if row == nil then row = q else more = more + 1 end
+				end
+			end
+		end
+		self._T.unlock = row
+		self:Show("Unlock", row ~= nil)
+		local bg = self:E("battleRewardsPanel")
+		if isvalid(bg) then
+			local y = bg.UITransformComponent.anchoredPosition.y
+			bg.UITransformComponent.RectSize = Vector2(row ~= nil and self.SplitW or self.LootPanelW, bg.UITransformComponent.RectSize.y)
+			bg.UITransformComponent.anchoredPosition = Vector2(row ~= nil and (self.SplitW - self.LootPanelW) / 2 or 0, y)
+		end
+		if row == nil then return false end
+		local gc = Color.FromHexCode(_SpecialCardLogic:Pick(_SpecialCardLogic.GradeHex, row.grade))
+		_IconLogic:Set(self:E("Unlock/Slot/Icon"), row.icon)
+		local slot = self:E("Unlock/Slot")
+		if isvalid(slot) then slot.SpriteGUIRendererComponent.Color = Color(0.35 + gc.r * 0.65, 0.35 + gc.g * 0.65, 0.35 + gc.b * 0.65, 1) end
+		self:SetText("Unlock/Name", row.name .. (more > 0 and " 외 " .. tostring(more) or ""), Color(gc.r * 0.68, gc.g * 0.68, gc.b * 0.68, 1))
+		self:SetText("Unlock/Tag", row.tag or "", nil)
+		log("[VRF] result unlock card " .. mgr.ResultNewCards)
+		return true
+	end
+
+	@ExecSpace("ClientOnly")
+	method void ShowUnlockTip()
+		-- 해금 판 툴팁: 카드 효과.
+		local row = self._T.unlock
+		local e = self:E("Unlock")
+		if row == nil or not isvalid(e) then return end
+		_TooltipLogic:ShowText(e, _SpecialCardLogic:TipTitle(row), _SpecialCardLogic:TipBody(row))
 	end
 
 	@ExecSpace("ClientOnly")
@@ -878,7 +911,7 @@ script ResultPopupLogic extends Logic
 			largeStar0 = 1, largeStar1 = 1, largeStar2 = 1, StarLabel0 = 1, StarLabel1 = 1, StarLabel2 = 1, StarHit0 = 1, StarHit1 = 1, StarHit2 = 1, BossArt = 1, Line1 = 1,
 			Legend = 2, PRow1 = 2, PRow2 = 2, PRow3 = 2,
 			LineCards = 3, GearRow = 3,
-			Line2 = 4, battleRewardsPanel = 4, LootView = 4, AccLv = 4,
+			Line2 = 4, battleRewardsPanel = 4, Unlock = 4, LootView = 4, AccLv = 4,
 			resultBack = 5, retry = 5,
 		}
 		if self._T.basePos == nil then
@@ -1181,6 +1214,13 @@ script ResultPopupLogic extends Logic
 						_MainPanelLogic:UiRiseIn(le, math.max(0, self.LootFxDelay + k * self.LootFxStep - 0.1), 24, 0.25)
 					end
 				end
+				-- 해금 판은 보상이 다 나온 뒤 마지막에 올라온다
+				local ue = self:E("Unlock")
+				if isvalid(ue) and ue.Enable then
+					self:PrepRise(ue)
+					_MainPanelLogic:UiRiseIn(ue, self.LootFxDelay + shown * self.LootFxStep + 0.1, 24, 0.3)
+					self._T.unlockFx = self.LootFxDelay + shown * self.LootFxStep + 0.4
+				end
 				log("[VRF] result rise-in stars=" .. tostring(stars) .. " rows=" .. tostring(rowsUp) .. " loot=" .. tostring(shown) .. " scale=1 no-pop")
 			end
 			self._T.revealT = self._T.revealT + delta
@@ -1192,7 +1232,11 @@ script ResultPopupLogic extends Logic
 				self._T.lootFxNext = nextK + 1
 				if nextK + 1 == shown then log("[VRF] result loot fx_get n=" .. tostring(shown)) end
 			end
-			if t > 1.2 and (self._T.lootFxNext or 0) >= shown and t > self.LootFxDelay + shown * self.LootFxStep + 0.3 then
+			if self._T.unlockFx ~= nil and t >= self._T.unlockFx then
+				self._T.unlockFx = nil
+				self:PlayFx(self:E("Unlock/Slot/FxGet"), self:Frames(self.FxGetFrames), self.FxGetMs, false)
+			end
+			if t > 1.2 and self._T.unlockFx == nil and (self._T.lootFxNext or 0) >= shown and t > self.LootFxDelay + shown * self.LootFxStep + 0.3 then
 				self._T.revealT = nil
 			end
 		end
