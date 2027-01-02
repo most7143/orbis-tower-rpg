@@ -136,6 +136,11 @@ script TowerRunManager extends Component
 	-- 스킬 시뮬레이션에서 고른 펫: "레벨|P21,P30"
 	@Sync
 	property string SimPets = ""
+	-- 시뮬레이션 특성: 고른 레벨 "칸:레벨,..." · 발동 횟수 "효과 키:횟수,..."
+	@Sync
+	property string SimTal = ""
+	@Sync
+	property string SimTalN = ""
 	-- 심연 판 (Docs/Plans/20261212-Abyss-Accessory-Set.md 6절, RunMode "abyss"): 깊이(0 = 심연 아님)·구역 이름·적 체력 배율(툴팁)·판 끝 드롭 "Id:새로:코인,..."·클리어 코인
 	@Sync
 	property integer AbyssDepth = 0
@@ -736,6 +741,22 @@ script TowerRunManager extends Component
 	-- 특성 3차(2026-12-15): '한 장 바꾸기'(RerollOne) 보유 = 축복 카드마다 '이 카드만 다시 뽑기' 버튼 / 마지막으로 바뀐 칸 "seq|slot|id"(클라이언트 연출용)
 	@Sync
 	property boolean RerollOneOn = false
+	-- '축복의 손' 두 장째를 고르는 중 (클라이언트 연출용)
+	@Sync
+	property boolean BlessSecondOn = false
+	-- 핵심 특성 이펙트 (2027-01-02 사용자 확정, 원본 크기. 미리보기 output/preview/talent_core_fx/candidates.png)
+	property string TalentFxPlague = "adf0ab0adb43498a95eadf645c66387e"
+	property string TalentFxMark = "3bb6882ef757424dbeec2f6ff29b05ac"
+	property string TalentFxRewind = "91782c6d94b349d09a7b72c7a83022f1"
+	property string TalentFxCrit = "7ec618a092d244bb8119a79538b340aa"
+	property string TalentFxThorns = "f1e65622f511433baa8192d2a51d9dae"
+	property string TalentFxWing = "779abd00ce4b4ea3b870d2590603421a"
+	property string TalentFxWingHit = "211dda78e4cb4c84a3004bd127573944"
+	property string TalentFxDrain = "6fbc0ab5977443d3ab51286858044d7a"
+	property string TalentFxShield = "cc89658b5e734441b2b209a70cb96767"
+	property string TalentFxCompound = "601a6f3c7ec24619a4e250de8d1b7eed"
+	property string TalentFxEdge = "68247ed56e24488d8dd1aea7e3b3b57e"
+	property number TalentFxGap = 2
 	@Sync
 	property string RerollOneSig = ""
 	-- 카드 자리 수(ChoiceIds "1"~"4") / '넓은 축복'(BlessFour) 당첨 때 축복 카드 수
@@ -1101,7 +1122,7 @@ script TowerRunManager extends Component
 	property number CompanionGap = 0.6
 	-- 펫 P-C: 장착 펫(최대 3)이 파티 맨 뒤에 줄지어 따라 걷는다 (시각 전용, 포탈 모델 재사용). 첫 펫 간격 / 펫끼리 간격 / 걷기 속도 / 크기
 	property number PetFirstGap = 0.3
-	property number PetGap = 0.17
+	property number PetGap = 0.38
 	property number PetWalkSpeed = 2.2
 	property number PetScale = 1
 	property number ReviveHpPct = 30
@@ -4026,6 +4047,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void TalentRunReset()
 		-- 판 시작: 특성 빌드 판 상태 비우기 (축복 두 장·금빛 축복·아슬아슬·덤·개업 할인).
+		self.BlessSecondOn = false
 		self._T.blessSecond = nil
 		self._T.blessExtraRolled = nil
 		self._T.edgeClear = nil
@@ -4361,6 +4383,7 @@ script TowerRunManager extends Component
 		end
 		if self._T.blessSecond then
 			self._T.blessSecond = nil
+			self.BlessSecondOn = false
 			log("[VRF] talent bless double second")
 			return false
 		end
@@ -4372,6 +4395,7 @@ script TowerRunManager extends Component
 		end
 		if left == 0 then return false end
 		self._T.blessSecond = true
+		self.BlessSecondOn = true
 		self.ChoiceSeq = self.ChoiceSeq + 1
 		self:RecalcStats()
 		self:SetEnhanceMsg(name .. "!")
@@ -4400,6 +4424,89 @@ script TowerRunManager extends Component
 		log("[VRF] talent bless reroll left=" .. tostring(self.Rerolls))
 	end
 
+	-- ───────── 핵심 특성(4단) 발동 이펙트 (2027-01-02) ─────────
+
+	@ExecSpace("ServerOnly")
+	method boolean TalentCoreOn(string key)
+		-- 특성으로 찍은 핵심 효과인지 (스킬·장신구가 주는 같은 효과에는 이펙트를 내지 않는다).
+		return ((self._T.talent or {})[key] or 0) > 0
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalentFx(string key, Entity e, number gap)
+		-- 핵심 특성 발동 이펙트 한 번. 자주 발동하는 것은 gap 초에 한 번만 보인다(효과는 매번 적용). 적이면 몸 가운데, 아군이면 발 기준으로 붙인다.
+		if not isvalid(e) or not self:TalentCoreOn(key) then return end
+		local ruid = self:TalentFxRUID(key)
+		if ruid == "" then return end
+		if gap > 0 then
+			local at = self._T.talentFxAt or {}
+			self._T.talentFxAt = at
+			local k = key .. e.Id
+			local now = _UtilLogic.ElapsedSeconds
+			if now < (at[k] or 0) then return end
+			at[k] = now + gap
+		end
+		local mob = e:GetComponent("script.TowerMonster") ~= nil
+		local pos = Vector3(0, 0, 0)
+		if mob then pos = self:MonHitPos(e, 0) end
+		self:TalentFxShow(ruid, e, pos, not mob)
+		self._T.talentFxN = (self._T.talentFxN or 0) + 1
+		if self._T.talentFxN <= 40 then log("[VRF] talent fx " .. key .. " at=" .. e.Name) end
+	end
+
+	method string TalentFxRUID(string key)
+		-- 핵심 특성 키 → 이펙트 클립.
+		if key == "DotSpread" then return self.TalentFxPlague end
+		if key == "HexBurst" then return self.TalentFxMark end
+		if key == "CastRefund" then return self.TalentFxRewind end
+		if key == "CritOverflow" then return self.TalentFxCrit end
+		if key == "Thorns" then return self.TalentFxThorns end
+		if key == "EvadeCounter" then return self.TalentFxWing end
+		if key == "CritHeal" then return self.TalentFxDrain end
+		if key == "Compound" then return self.TalentFxCompound end
+		if key == "EdgeMeso" then return self.TalentFxEdge end
+		return ""
+	end
+
+	@ExecSpace("Multicast")
+	method void TalentFxShow(string ruid, Entity e, Vector3 pos, boolean follow)
+		-- 클라이언트 재생. follow = 캐릭터에 붙여 따라다닌다, 아니면 월드 자리에 한 번.
+		if not isvalid(e) then return end
+		if follow then
+			_EffectService:PlayEffectAttached(ruid, e, pos, 0, Vector3(1, 1, 1), false)
+		else
+			_EffectService:PlayEffect(ruid, self.Entity, pos, 0, Vector3(1, 1, 1), false)
+		end
+	end
+
+	@ExecSpace("Multicast")
+	method void TalentShieldShow(Entity e, boolean on)
+		-- '축복의 방벽' 보호막 그림: 켜면 보호막이 남아 있는 동안 반복, 끄면 지운다.
+		if not isvalid(e) then return end
+		local t = self._T.talentShieldFx or {}
+		self._T.talentShieldFx = t
+		if t[e.Id] ~= nil then _EffectService:RemoveEffect(t[e.Id]) end
+		t[e.Id] = nil
+		if on then t[e.Id] = _EffectService:PlayEffectAttached(self.TalentFxShield, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), true) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalentShieldTick(boolean clear)
+		-- 보호막이 다 닳았거나 쓰러졌거나 판이 끝났으면(clear) 그림을 끈다.
+		local list = self._T.talentShieldOn
+		if list == nil then return end
+		local live = self.RunState ~= "RESULT" and self.RunState ~= "DEFEAT" and self.RunState ~= "READY"
+		for e, _ in pairs(list) do
+			if not isvalid(e) then
+				list[e] = nil
+			elseif clear or not live or self:ShieldOf(e) <= 0 or self:IsDown(e) then
+				list[e] = nil
+				self:TalentShieldShow(e, false)
+				log("[VRF] talent shield fx off " .. e.Name)
+			end
+		end
+	end
+
 	@ExecSpace("ServerOnly")
 	method void TalentHitShield(Entity actor)
 		-- 각인 핵심 '수호막': 맞고 살아 있으면 캐릭터마다 TalentShieldCooldown초에 1회 최대 체력 v% 보호막.
@@ -4412,6 +4519,14 @@ script TowerRunManager extends Component
 		ready[actor] = now + self.TalentShieldCooldown
 		local amount = math.floor(self:ActorMaxHp(actor) * pct / 100 + 0.5)
 		self:AddShield(actor, amount)
+		_SimLogic:TalNote(self, "HitShield")
+		local on = self._T.talentShieldOn or {}
+		self._T.talentShieldOn = on
+		if on[actor] == nil then
+			on[actor] = true
+			self:TalentShieldShow(actor, true)
+			log("[VRF] talent shield fx on " .. actor.Name)
+		end
 		log("[VRF] talent hit shield +" .. tostring(amount))
 	end
 
@@ -4503,7 +4618,8 @@ script TowerRunManager extends Component
 
 	@ExecSpace("ServerOnly")
 	method void ClearPets()
-		-- 따라오는 펫 엔티티 제거 (판 시작 다시 만들기·로비·맵 떠남·종료).
+		-- 따라오는 펫 엔티티 제거 (판 시작 다시 만들기·로비·맵 떠남·종료). 보호막 그림도 같은 때 지운다.
+		self:TalentShieldTick(true)
 		for _, p in ipairs(self._T.petEnts or {}) do
 			if isvalid(p.ent) then p.ent:Destroy() end
 		end
@@ -4615,11 +4731,12 @@ script TowerRunManager extends Component
 	method void PetSkillLoad(table d)
 		-- 판 시작: 장착 펫 액티브 목록·설정을 이번 판 값으로 고정 (남은 시간 = 첫 발동 대기).
 		local list = {}
-		local cfg = { firstCd = 3, bossCd = 1, gap = 1.2, execPct = 20, balloonTime = 1.2 }
+		local cfg = { firstCd = 3, bossCd = 1, gap = 1.2, execPct = 20, balloonTime = 1.2, shoutPct = 30 }
 		if d ~= nil and d.cfg ~= nil then cfg = d.cfg end
 		if d ~= nil then
 			for _, s in ipairs(d.skills or {}) do
 				s.left = cfg.firstCd
+				s.span = cfg.firstCd
 				table.insert(list, s)
 			end
 		end
@@ -4652,11 +4769,13 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void TickPetSkills(number delta)
 		-- 매 프레임: 말풍선·나무·시간 정지 진행, 전투 중이면 쿨타임 감소·발동 (준비된 것 중 장착 칸 순서 첫 하나, 간격 PetSkillGap).
+		self:TalentShieldTick(false)
 		self:PetBalloonTick(delta)
 		self:PetTreeTick(delta)
 		self:PetStopTick()
 		local ps = self._T.petSkill
 		if ps == nil or #ps.list == 0 then return end
+		self:PetChargeSync(delta)
 		if self.RunState ~= "FIGHT" or self.PlayerDown then return end
 		if not ps.started then
 			ps.started = true
@@ -4676,8 +4795,27 @@ script TowerRunManager extends Component
 		for _, s in ipairs(ps.list) do
 			if s.trigger == "Cd" and s.left <= 0 and self:CastPetSkill(s) then
 				s.left = s.cd
+				s.span = s.cd
 				ps.gapLeft = ps.cfg.gap
+				ps.syncT = 0
 				return
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PetChargeSync(number delta)
+		-- 펫 아래 주황 게이지 값(0~1)을 0.2초마다 펫 엔티티에 적는다 (사용자 요청 2027-01-02: 꽉 차면 시전).
+		local ps = self._T.petSkill
+		ps.syncT = (ps.syncT or 0) - delta
+		if ps.syncT > 0 then return end
+		ps.syncT = 0.2
+		for _, s in ipairs(ps.list) do
+			if s.trigger == "Cd" then
+				local e = self:PetSkillPetEnt(s.id)
+				local pc = isvalid(e) and e:GetComponent("script.TowerPortal") or nil
+				local v = math.floor((1 - s.left / math.max(0.1, s.span or s.cd)) * 1000 + 0.5) / 1000
+				if pc ~= nil and pc.PetCharge ~= v then pc.PetCharge = v end
 			end
 		end
 	end
@@ -4822,8 +4960,12 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method void PetShout(table s)
 		-- 펫 머리 위에 그 펫의 원본 말풍선과 외침: 살짝 올라오며 나타남 → 유지 → 위로 가며 사라짐(크기 변화 없음). 펫마다 하나를 다시 쓴다.
+		-- 시전 동작은 매번, 외침 말풍선은 가끔(PetConfig PetShoutChance %). 판 시작에 한 번뿐인 외침은 늘 나온다
 		local pet = self:PetSkillPetEnt(s.id)
-		if not isvalid(pet) or (s.balloon or "") == "" then return end
+		if not isvalid(pet) then return end
+		self:PetCastPose(s)
+		if (s.balloon or "") == "" then return end
+		if s.trigger ~= "Start" and _UtilLogic:RandomDouble() * 100 >= (self._T.petSkill.cfg.shoutPct or 30) then return end
 		if self._T.petBalloons == nil then self._T.petBalloons = {} end
 		-- 다른 펫의 말풍선이 아직 떠 있으면 바로 사라지는 단계로 넘겨 겹치지 않게 한다
 		local holdEnd = self.PetBalloonIn + self._T.petSkill.cfg.balloonTime
@@ -4853,7 +4995,6 @@ script TowerRunManager extends Component
 		bal.on = true
 		self:PetBalloonDraw(bal)
 		if not bal.ent.Enable then bal.ent:SetEnable(true) end
-		self:PetCastPose(s)
 		log("[VRF] pet shout " .. s.id .. " " .. tostring(s.shout))
 	end
 
@@ -5289,6 +5430,8 @@ script TowerRunManager extends Component
 				else
 					if not self:CastPetSkill(s) then return false end
 					s.left = s.cd
+					s.span = s.cd
+					ps.syncT = 0
 					ps.gapLeft = ps.cfg.gap
 				end
 				if petId == "P30" then self:PetClearAtk() end
@@ -5542,10 +5685,19 @@ script TowerRunManager extends Component
 		self:GoldHandCrit()
 		local src = self._T.hitSrc
 		if src ~= nil and isvalid(src.actor) then self:AccOnCrit(src.actor) end
+		if self:TalentCoreOn("CritOverflow") then
+			local who = self._T.player
+			if src ~= nil and isvalid(src.actor) then who = src.actor end
+			if isvalid(who) and self:ActorCritRaw(who) > 100 then self:TalentFx("CritOverflow", who, self.TalentFxGap) end
+		end
 		local speed = self:Bonus("CritSpeed")
 		if speed > 0 then self:AddBuff("critSpeed", "Speed", speed, 3, 0) end
 		local heal = self:Bonus("CritHeal")
-		if heal > 0 then self:HealPlayer(self.PlayerMaxHp * heal / 100) end
+		if heal > 0 then
+			self:HealPlayer(self.PlayerMaxHp * heal / 100)
+			_SimLogic:TalNote(self, "CritHeal")
+			self:TalentFx("CritHeal", self._T.player, self.TalentFxGap)
+		end
 		local cd = self:Bonus("CritCd")
 		if cd > 0 then
 			self:ReduceCooldowns(cd)
@@ -5973,7 +6125,7 @@ script TowerRunManager extends Component
 		local player = self._T.player
 		local roster = isvalid(player) and player:GetComponent("script.PlayerRoster") or nil
 		if roster ~= nil and roster.RosterLoaded then
-			roster:ApplyOutfitForJob(player, self._T.mainJob or "Hero")
+			_HyperRunLogic:Outfit(self, player, self._T.mainJob or "Hero")
 			self:CopyCostumeToCompanion()
 			return
 		end
@@ -6033,7 +6185,7 @@ script TowerRunManager extends Component
 			local comp = self:Mate(i)
 			if isvalid(comp) then
 				local mateJob = (self._T.mateJobs or {})[i] or ""
-				if roster ~= nil and roster.RosterLoaded and mateJob ~= "" then roster:ApplyOutfitForJob(comp, mateJob)
+				if roster ~= nil and roster.RosterLoaded and mateJob ~= "" then _HyperRunLogic:Outfit(self, comp, mateJob)
 				else self:CopyCostumeTo(comp) end
 			end
 		end
@@ -6230,6 +6382,9 @@ script TowerRunManager extends Component
 				def = d.def * (1 + (account.AccountDef or 0) / 100) + self:EquipStatFor("Coat", no) * armorMul,
 				slotNo = no,
 			}
+			-- 하이퍼로 변신한 캐릭터: 기준 공격력·체력 배수
+			ab.atk = ab.atk * _HyperRunLogic:StatMul(self, job, false)
+			ab.hp = ab.hp * _HyperRunLogic:StatMul(self, job, true)
 			self._T.actorBase[actor] = ab
 			if actor == player then mainBase = ab end
 		end
@@ -6239,7 +6394,7 @@ script TowerRunManager extends Component
 		local hp = mainBase.hp
 		self._T.goddessHpBase = hp
 		-- 잠재능력 고정 최대 HP(HpFlat)는 % 보너스 전에 기준값에 더한다
-		self.PlayerMaxHp = math.max(1, math.floor((hp + self:PotBonus(self._T.player, "HpFlat")) * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(self._T.player, "HpPct")) / 100) + 0.5))
+		self.PlayerMaxHp = math.max(1, math.floor((hp + self:PotBonus(self._T.player, "HpFlat") * _HyperRunLogic:StatMul(self, self._T.mainJob or "", true)) * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(self._T.player, "HpPct")) / 100) + 0.5))
 		-- 메인 값: 여신 효과 등 기존 코드 호환 (판 패널 표시도 메인 값)
 		self._T.goddessAtkBase = mainBase.atk
 		self.PlayerAtk = self:ActorAtk(self._T.player)
@@ -6267,7 +6422,7 @@ script TowerRunManager extends Component
 			local mb = isvalid(comp) and self._T.actorBase[comp] or nil
 			if mb ~= nil then mhp = mb.hp end
 			local flat = 0
-			if isvalid(comp) then flat = self:PotBonus(comp, "HpFlat") end
+			if isvalid(comp) then flat = self:PotBonus(comp, "HpFlat") * _HyperRunLogic:StatMul(self, (self._T.mateJobs or {})[i] or "", true) end
 			local maxHp = math.max(1, math.floor((mhp + flat) * math.max(0.01, 1 + (self:Bonus("HpPct") + self:GoddessBonus(comp, "HpPct")) / 100) + 0.5))
 			self._T.mateMaxCalc[i] = maxHp
 			self:SetMateMax(i, maxHp)
@@ -6290,6 +6445,8 @@ script TowerRunManager extends Component
 		self:SetupRunMode()
 		-- 4단계: 편성은 판 시작 때 로스터에서 한 번 정한다 (보정 → 편성 → 전투 컴포넌트 정리 순서)
 		self:LoadRunParty()
+		-- 판 안 하이퍼 변신: 층 판은 변신 전(4차)으로 시작한다
+		_HyperRunLogic:Begin(self)
 		self:LoadFormation()
         self._T.accountBonus = accountPlayer:AccountBonuses()
         self._T.accountRunCounter = (self._T.accountRunCounter or 0) + 1
@@ -8671,6 +8828,9 @@ script TowerRunManager extends Component
 		-- 2인 편성: 쓰러지지 않은 캐릭터 중 위협이 높은 쪽을 노린다
 		local range = self:MonRange(mc)
 		local player = self:PickTarget(range)
+		-- 시뮬레이션 특성 [바로 발동]: "evade" = 꼭 피함, "hit" = 꼭 맞음 (메인 캐릭터가 받는다)
+		local force = self._T.sim ~= nil and self._T.sim.force or nil
+		if force ~= nil then player = self._T.player end
 		if not isvalid(player) then return end
 		self._T.matkLogN = (self._T.matkLogN or 0) + 1
 		if self._T.matkLogN <= 40 then
@@ -8693,6 +8853,12 @@ script TowerRunManager extends Component
 		blind = math.min(cmc.missTotalCap, blind)
 		local evadeChance = math.min(cmc.evadeCap, self:Bonus("Evade") + self:AccOnlyBonus(player, "Evade") + self:SlotMileDelta(player, "Evade"))
 		if blind > 0 and blind < 100 then evadeChance = math.min(evadeChance, math.max(0, (cmc.missTotalCap - blind) / (1 - blind / 100))) end
+		local nullPct = self:Bonus("HitNullify")
+		if force ~= nil then
+			blind = 0
+			nullPct = 0
+			evadeChance = force == "evade" and 101 or 0
+		end
 		if blind > 0 and _UtilLogic:RandomDouble() * 100 < blind then
 			mc:ShowAttack(player, 0)
 			local pc = self:GetPlayerAttack()
@@ -8702,20 +8868,25 @@ script TowerRunManager extends Component
 		elseif _UtilLogic:RandomDouble() * 100 < evadeChance then
 			local pc = self:GetPlayerAttack()
 			if pc ~= nil then pc:ShowMiss(player, missUid) end
+			_SimLogic:TalNote(self, "Evade")
 			-- 특성 회피 3-2 '한숨 돌리기': 회피할 때 그 캐릭터 최대 체력 v% 회복
 			local evHeal = self:Bonus("EvadeHeal")
 			if evHeal > 0 then
 				self:HealActor(player, self:ActorMaxHp(player) * evHeal / 100)
+				_SimLogic:TalNote(self, "EvadeHeal")
 				self._T.evadeHealN = (self._T.evadeHealN or 0) + 1
 				if self._T.evadeHealN <= 10 then log("[VRF] talent evade heal pct=" .. tostring(evHeal) .. " to=" .. player.Name) end
 			end
 			-- 돌파 '반격 자세': 공격한 몬스터에게 반격
 			local counter = self:Bonus("EvadeCounter")
 			if counter > 0 then
+				_SimLogic:TalNote(self, "EvadeCounter")
+				self:TalentFx("EvadeCounter", player, 0)
+				if self:TalentCoreOn("EvadeCounter") and isvalid(m) then self:TalentFxShow(self.TalentFxWingHit, m, self:MonHitPos(m, 0), false) end
 				local dmg = math.floor(self.PlayerAtk * counter / 100 + 0.5)
 				if front then self:ApplyMonsterDamage(dmg) else self:ApplySplashDamage(m, dmg, false, 0) end
 			end
-		elseif _UtilLogic:RandomDouble() * 100 < self:Bonus("HitNullify") then
+		elseif _UtilLogic:RandomDouble() * 100 < nullPct then
 			-- 돌파 '피격 무효'
 			local pc = self:GetPlayerAttack()
 			if pc ~= nil then pc:ShowMiss(player, missUid) end
@@ -9669,6 +9840,7 @@ script TowerRunManager extends Component
 			-- 스킬 시뮬레이션 [처치]: 보상·기록 없이 잠시 뒤 새로 세운다
 			self._T.waveSpawned = math.max(0, (self._T.waveSpawned or 1) - 1)
 			self.StateTimer = _SimLogic.RespawnSec
+			_SimLogic:OnKill(self, bossKilled)
 			return
 		end
 		self._T.waveLeft = math.max(0, (self._T.waveLeft or 1) - 1)
@@ -9758,10 +9930,17 @@ script TowerRunManager extends Component
 			if accSh > 0 then self._T.shield = (self._T.shield or 0) + accSh end
 			-- 돌파 '피격 회복'
 			local hitHeal = self:Bonus("HitHeal")
-			if hitHeal > 0 and _UtilLogic:RandomDouble() < 0.1 then self:HealPlayer(self.PlayerMaxHp * hitHeal / 100) end
+			if hitHeal > 0 and _SimLogic:Roll() < 0.1 then
+				self:HealPlayer(self.PlayerMaxHp * hitHeal / 100)
+				_SimLogic:TalNote(self, "HitHeal")
+			end
 			-- 각인 '가시': 받은 피해의 일부를 몬스터에게 반사
 			local reflect = math.floor(damage * (self:Bonus("Thorns") + self:AccOnlyBonus(self._T.player, "Thorns")) / 100 + 0.5)
-			if reflect > 0 then self:ApplyMonsterDamage(reflect) end
+			if reflect > 0 then
+				_SimLogic:TalNote(self, "Thorns")
+				self:TalentFx("Thorns", self._T.monster, self.TalentFxGap)
+				self:ApplyMonsterDamage(reflect)
+			end
 			-- 각인 핵심 '수호막'
 			if damage > 0 then self:TalentHitShield(self._T.player) end
 			return
@@ -12753,6 +12932,7 @@ script TowerRunManager extends Component
 			_SimLogic:Finish(self)
 			self:DestroyMonster()
 			self:GiantRestore()
+			_HyperRunLogic:AuraStop(self)
 			self:SpRunClear()
 			_BreakLogic:StopAll(self)
 			self:DestroyCompanion()
@@ -13259,7 +13439,7 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method number ActorCritRaw(Entity actor)
 		-- 100에서 자르지 않은 치명타 확률. 특성 '넘치는 급소'(CritOverflow)가 100 넘는 몫을 치명타 피해로 바꿀 때 쓴다.
-		return self:EquipStatFor("Glove", self:ActorSlotNo(actor)) + self:Bonus("Crit") + self:SlotMileDelta(actor, "Crit") + self:GoddessBonus(actor, "Crit")
+		return self:EquipStatFor("Glove", self:ActorSlotNo(actor)) + self:Bonus("Crit") + self:SlotMileDelta(actor, "Crit") + self:GoddessBonus(actor, "Crit") + _SimLogic:CritUp(self)
 	end
 
 	@ExecSpace("ServerOnly")
@@ -13267,7 +13447,9 @@ script TowerRunManager extends Component
 		-- 특성 '되감기'(CastRefund): 스킬을 쓸 때 {v}% 확률로 재사용 대기·마나 비용의 절반을 돌려받는다.
 		local p = self:Bonus("CastRefund")
 		if p <= 0 then return false end
-		return _UtilLogic:RandomDouble() * 100 < p
+		local ok = _SimLogic:Roll() * 100 < p
+		if ok then _SimLogic:TalNote(self, "CastRefund") end
+		return ok
 	end
 
 	@ExecSpace("ServerOnly")
@@ -14784,7 +14966,7 @@ script TowerRunManager extends Component
 		for _, k in ipairs(slotOrder) do
 			if left <= 0 then break end
 			local key = tostring(k)
-			if not self:ShopSlotLocked(k) and not self:ShopGoldBit(k) then
+			if not self:ShopSlotKeep(k) and not self:ShopGoldBit(k) then
 				local c = self:FloorGearCard(self:ShopRollTier(), self.FloorGearEliteMinTier, "")
 				-- 후보가 하나도 없으면(세 칸 모두 풀강 등) 카드를 바꾸지 않는다
 				if c == "" then break end
@@ -16425,6 +16607,7 @@ script TowerRunManager extends Component
 			end
 		end
 		self.ShopGoldMask = table.concat(mask)
+		_HyperRunLogic:Place(self)
 		self:ShopRollMark(table.concat(rolled))
 		self:ShopUpdateInterestCap()
 		self.RunShopSeq = self.RunShopSeq + 1
@@ -17266,7 +17449,11 @@ script TowerRunManager extends Component
 		local edge = 0
 		if self._T.edgeClear == true then edge = math.max(0, math.floor(self:Bonus("EdgeMeso"))) end
 		self._T.edgeClear = nil
-		if edge > 0 then log("[VRF] talent edge meso +" .. tostring(edge)) end
+		if edge > 0 then
+			log("[VRF] talent edge meso +" .. tostring(edge))
+			self:TalentFx("EdgeMeso", self._T.player, 0)
+		end
+		if interest > 0 then self:TalentFx("Compound", self._T.player, 0) end
 		local income = base + interest + edge
 		self.Meso = self.Meso + income
 		self.RunMeso = self.RunMeso + income
@@ -17278,6 +17465,7 @@ script TowerRunManager extends Component
 		-- 2026-12-23 사용자 요청: 진열 새로 굴리기는 다음 스테이지 화면이 다 밝아진 뒤 (ShopStageRefresh). 여기서는 예약만
 		self:ShopStageRefresh("next clear")
 		self._T.shopRefresh = { boss = isBoss, kind = self.StageKind }
+		_HyperRunLogic:StageClear(self)
 	end
 
 	@ExecSpace("Server")
@@ -17366,6 +17554,10 @@ script TowerRunManager extends Component
 		-- 마법의 서 돌파 상점 띠는 AutoBook 이 맡는다(은메소 오토 구매는 건드리지 않음)
 		if self.ShopBreakSkill == "@book" then return end
 		if self.ShopBreakSkill ~= "" then self:ShopBuy(1) end
+		if _HyperRunLogic:AutoSave(self) then
+			log("[HYR] auto saving meso=" .. tostring(self.Meso))
+			return
+		end
 		local rerolls = 0
 		local burst = not skipBurst and self._T.goldThisStage ~= true and self.GoldEnabled > 0 and self.ShopBreakSkill == "" and self.Meso >= self.GoldAutoBurstAt
 		if not skipBurst and not burst and self._T.goldThisStage == true then log("[VRF] shop auto burst skip reason=goldThisStage") end
@@ -17452,6 +17644,10 @@ script TowerRunManager extends Component
 				out.by[id] = row
 			end
 		end
+		for _, job in ipairs({ "Hero", "Bishop", "NightLord", "Bowmaster", "Viper" }) do
+			local row = _HyperRunLogic:Row(self, job)
+			out.by[row.id] = row
+		end
 		self._T.spRows = out
 		return out
 	end
@@ -17533,7 +17729,9 @@ script TowerRunManager extends Component
 	@ExecSpace("ServerOnly")
 	method boolean ShopSlotKeep(integer k)
 		-- 진열을 새로 굴려도 그대로 두는 칸: 잠긴 칸 (빈 칸이면 false). 특수 카드는 잠글 수 없어 다음 진열에서 사라진다.
-		return (self.ShopCards[tostring(k)] or "") ~= "" and self:ShopSlotLocked(k)
+		-- 하이퍼 카드는 살 때까지 남는다
+		local c = self.ShopCards[tostring(k)] or ""
+		return c ~= "" and (self:ShopSlotLocked(k) or _HyperRunLogic:IsCard(c))
 	end
 
 	@ExecSpace("ServerOnly")
@@ -17541,6 +17739,8 @@ script TowerRunManager extends Component
 		-- 이 특수 카드가 지금 쓸모가 있는지 (쓸모없는 카드는 뽑지 않고, 사지도 못한다). 해금 여부는 SurpriseOpen 이 따로 본다.
 		local row = self:SurpriseRows().by[id]
 		if row == nil or self.RunMode ~= "normal" then return false end
+		local hj = _HyperRunLogic:JobOfCard(id)
+		if hj ~= "" then return _HyperRunLogic:Usable(self, hj) end
 		if id == "Slot" then return not self._T.slotPending and self:SurpriseClearAhead() end
 		if id == "BombFlip" then return not self._T.bombPending and self:SurpriseClearAhead() end
 		if id == "Intrude" then
@@ -17750,7 +17950,7 @@ script TowerRunManager extends Component
 		if cur ~= "" and string.sub(cur, 1, 9) ~= "surprise|" and (self:ShopSlotLocked(5) or curGear) then
 			local to = 0
 			for k = 4, 1, -1 do
-				if to == 0 and not self:ShopSlotLocked(k) and string.sub(self:ShopSlotGet(k), 1, 5) ~= "gear|" then to = k end
+				if to == 0 and not self:ShopSlotKeep(k) and string.sub(self:ShopSlotGet(k), 1, 5) ~= "gear|" then to = k end
 			end
 			if to == 0 then
 				log("[VRF] surprise skip (no slot to move) stage=" .. tostring(self.Stage))
@@ -17824,6 +18024,11 @@ script TowerRunManager extends Component
 		-- 산 특수 카드의 효과를 적용한다 (은메소는 ShopBuy 가 이미 뺐다).
 		local row = self:SurpriseRows().by[id]
 		if row == nil then return end
+		local hj = _HyperRunLogic:JobOfCard(id)
+		if hj ~= "" then
+			_HyperRunLogic:Use(self, hj)
+			return
+		end
 		if id == "Slot" then
 			self._T.slotPending = true
 			if self.RunState == "SHOPREST" then
@@ -17974,6 +18179,7 @@ script TowerRunManager extends Component
 			if self._T.feverLeft <= 0 then log("[VRF] fever end stage=" .. tostring(self.Stage)) end
 		end
 		self:GiantTick(delta)
+		_HyperRunLogic:Tick(self)
 		if self.RunState == "FIGHT" and (self._T.crackStage or 0) == self.Stage then self:CrackerTick() end
 		self:SpRunTick(delta)
 	end
@@ -18751,6 +18957,7 @@ script TowerRunManager extends Component
 		local seen = {}
 		local names = {}
 		for k = 1, 5 do
+			if _HyperRunLogic:IsCard(self:ShopSlotGet(k)) then continue end
 			local card = ""
 			for _ = 1, 12 do
 				local s = self:SurpriseTierCard(5)

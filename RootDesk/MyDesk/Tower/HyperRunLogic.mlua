@@ -1,0 +1,337 @@
+@Logic
+script HyperRunLogic extends Logic
+	-- 판 안 하이퍼 변신 (2027-01-02 사용자 확정, Docs/Plans/20270101-Hyper.md 9절).
+	-- 21레벨 이상 캐릭터는 층 판을 4차 모습으로 시작한다. 정예(HyperGateStage)를 잡고 그 캐릭터의 별 3개 스킬이 HyperNeedSkills 개가 되면
+	-- 상점에 하이퍼 카드가 나오고, 사면 그 판이 끝날 때까지 변신한다(한 판에 한 명). 층 판이 아닌 판(보스전·심연)은 처음부터 하이퍼 상태 그대로다.
+	-- 판 값: runData[직업].hyperMax = 계정의 하이퍼 단계, .hyper = 지금 켜진 단계(변신 전 0). mgr._T.hyr = { gate, job }.
+
+	-- 그림·소리 (출처 output/ui/hyper_run/manifest.json). 단계 1 주황, 2~4 보라, 5 붉은색
+	property string AuraRUIDs = "9a3d6460da0d40ef8cb07a1f41174fd8|c2fcf1f1d83a49a8af084465d78b73ab|347de97c1dc2421882223a7dbd1aff0e"
+	property string MomentRUID = "ffb0ecf07a3944c488bf9fb9c6a40dcb"
+	-- 직업별 카드 아이콘 = 그 직업의 어센트 아이콘
+	property string CardIcons = "Hero=8d851cd07f8b442e82042ecb2144cfe2,Bishop=39bbc84b949548b38aa5daed94c938a1,NightLord=a4625aec625b47c89e563e275d5deced,Bowmaster=e14f634bade5437e95bcd405dfa27223,Viper=9c03719e9b5c4f46b6df6b9c52f38afe"
+	-- 지속 이펙트: 원본 크기, 캐릭터 앞 (2027-01-02 사용자 확정). AuraX = 몸 가운데에 맞추는 가로 보정
+	property number AuraScale = 1
+	property number AuraX = 0.055
+	property integer AuraLayer = 2
+	-- 카드를 산 뒤 외형이 바뀌고 오라가 켜지기까지(초): 날개가 몸을 덮는 때
+	property number ChangeDelay = 1.2
+
+	-- RunConfig Hyper* 로 덮어쓴다
+	property integer RunOn = 1
+	property integer GateStage = 10
+	property integer NeedSkills = 2
+	property integer CardCost = 15
+	property number AtkPct = 20
+	property number HpPct = 20
+
+	@ExecSpace("ServerOnly")
+	method void Load()
+		-- RunConfig 의 Hyper* 줄을 읽는다.
+		local t = _DataService:GetTable("RunConfig")
+		if t == nil then return end
+		for r = 1, t:GetRowCount() do
+			local k = t:GetCell(r, "Key") or ""
+			local v = tonumber(t:GetCell(r, "Value") or "")
+			if v ~= nil then
+				if k == "HyperRunOn" then self.RunOn = math.floor(v)
+				elseif k == "HyperGateStage" then self.GateStage = math.floor(v)
+				elseif k == "HyperNeedSkills" then self.NeedSkills = math.floor(v)
+				elseif k == "HyperCardCost" then self.CardCost = math.max(0, math.floor(v))
+				elseif k == "HyperAtkPct" then self.AtkPct = v
+				elseif k == "HyperHpPct" then self.HpPct = v end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Begin(Component mgr)
+		-- 판 시작(편성을 정한 직후): 층 판이면 하이퍼 단계를 맡아 두고 0(변신 전)에서 시작한다.
+		self:AuraStop(mgr)
+		self:Load()
+		mgr._T.hyr = { gate = false, job = "", fx = {} }
+		mgr._T.spRows = nil
+		if self.RunOn <= 0 or mgr.RunMode ~= "normal" or mgr._T.sim ~= nil or not mgr.ShopEnabled then return end
+		local names = {}
+		for job, d in pairs(mgr._T.runData or {}) do
+			if (d.hyper or 0) > 0 then
+				d.hyperMax = math.floor(d.hyper)
+				d.hyper = 0
+				table.insert(names, job .. "=" .. tostring(d.hyperMax))
+			end
+		end
+		log("[HYR] begin floor run, waiting: " .. table.concat(names, ","))
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Mem(Component mgr)
+		-- 이번 판 변신 상태 표.
+		if mgr._T.hyr == nil then mgr._T.hyr = { gate = false, job = "", fx = {} } end
+		return mgr._T.hyr
+	end
+
+	-- ========== 카드 ==========
+
+	method string JobOfCard(string id)
+		-- 카드 Id("HyperHero") → 직업. 하이퍼 카드가 아니면 "".
+		return string.match(id or "", "^Hyper(%a+)$") or ""
+	end
+
+	method boolean IsCard(string text)
+		-- 진열 칸 글자가 하이퍼 카드인지.
+		return string.sub(text or "", 1, 14) == "surprise|Hyper"
+	end
+
+	@ExecSpace("ServerOnly")
+	method any Row(Component mgr, string job)
+		-- 특수 카드 표 줄과 같은 모양의 하이퍼 카드 (SurpriseRows().by 에만 넣는다: 무작위로는 나오지 않음).
+		local roster = isvalid(mgr._T.player) and mgr._T.player:GetComponent("script.PlayerRoster") or nil
+		local name = roster ~= nil and roster:TierName(job, 5) or ""
+		if name == "" then name = "하이퍼 변신" end
+		return {
+			id = "Hyper" .. job, name = name, grade = 4, icon = mgr:ListValue(string.gsub(self.CardIcons, "=", ":"), job), cost = self.CardCost,
+			w = 0, auto = true, v1 = 0, v2 = 0, v3 = 0, unlock = 0, on = true, tag = "이번 판 끝까지 변신",
+			desc = "체력을 모두 회복하고 공격력과 최대 체력이 " .. tostring(math.floor(self.AtkPct)) .. "% 오른다. 어센트와 강화된 스킬을 쓴다. 한 판에 한 명만 변신한다.",
+		}
+	end
+
+	@ExecSpace("ServerOnly")
+	method integer StarSkills(Component mgr, string job)
+		-- 그 직업의 별 3개(카드 ShopBreakEvery 장) 스킬 수. 전용 패시브는 세지 않는다.
+		local n = 0
+		for _, id in ipairs(mgr._T.shopOwnedOrder or {}) do
+			local sk = (mgr._T.skillById or {})[id]
+			if sk ~= nil and sk.job == job and string.sub(id, 1, 3) ~= "PS_" and (mgr.ShopOwned[id] or 0) >= mgr.ShopBreakEvery then n = n + 1 end
+		end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean Usable(Component mgr, string job)
+		-- 그 직업이 지금 변신할 수 있는지 (조건을 채웠고 이 판에 아직 아무도 변신하지 않음).
+		local m = self:Mem(mgr)
+		local d = mgr:RunDataFor(job)
+		return m.gate and m.job == "" and d ~= nil and (d.hyperMax or 0) > 0 and self:StarSkills(mgr, job) >= self.NeedSkills
+	end
+
+	@ExecSpace("ServerOnly")
+	method void StageClear(Component mgr)
+		-- 스테이지 클리어: 정예 관문을 넘었는지 적는다.
+		local m = self:Mem(mgr)
+		if not m.gate and mgr.Stage >= self.GateStage then
+			m.gate = true
+			log("[HYR] gate open stage=" .. tostring(mgr.Stage))
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Place(Component mgr)
+		-- 새 진열이 깔린 뒤: 조건을 채운 직업의 카드를 놓는다. 이미 놓인 카드는 진열이 바뀌어도 남는다(ShopSlotKeep).
+		-- 잠긴 칸·장비 칸·특수 카드 자리(5번)는 피하고, 놓을 칸이 없으면 다음 진열에서 다시 본다.
+		if mgr.RunMode ~= "normal" then return end
+		for no = 1, 3 do
+			local job = mgr:MemberJob(no)
+			if job ~= "" and self:Usable(mgr, job) then
+				local at = 0
+				local has = false
+				for k = 4, 1, -1 do
+					local cur = mgr:ShopSlotGet(k)
+					if string.find(cur, "surprise|Hyper" .. job .. "|", 1, true) == 1 then has = true end
+					if not self:IsCard(cur) and not mgr:ShopSlotLocked(k) and string.sub(cur, 1, 5) ~= "gear|" then at = k end
+				end
+				local row = mgr:SurpriseRows().by["Hyper" .. job]
+				if not has and at > 0 and row ~= nil then
+					mgr:ShopSetGoldBit(at, false)
+					mgr:ShopSlotSet(at, mgr:SurpriseCardText(row))
+					mgr:SpSfx("reveal_legend")
+					self:Preload(mgr, mgr:RunDataFor(job).hyperMax)
+					log("[HYR] card job=" .. job .. " slot=" .. tostring(at) .. " stage=" .. tostring(mgr.Stage) .. " cost=" .. tostring(row.cost))
+				end
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method boolean AutoSave(Component mgr)
+		-- 오토: 하이퍼 카드가 놓였는데 은메소가 모자라면 true (다른 것을 사지 않고 모은다).
+		for k = 1, 5 do
+			if self:IsCard(mgr:ShopSlotGet(k)) and mgr.Meso < self.CardCost then return true end
+		end
+		return false
+	end
+
+	-- ========== 변신 ==========
+
+	@ExecSpace("ServerOnly")
+	method any ActorOf(Component mgr, string job)
+		-- 그 직업의 전투 캐릭터 엔티티.
+		for _, e in ipairs(mgr:Actors()) do
+			if mgr:MemberJob(mgr:ActorSlotNo(e)) == job then return e end
+		end
+		return nil
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Use(Component mgr, string job)
+		-- 카드를 샀다: 단계를 켜고 스킬·능력치를 바로 올린 뒤, 날개 연출이 몸을 덮을 때 외형과 오라를 바꾼다.
+		local d = mgr:RunDataFor(job)
+		local e = self:ActorOf(mgr, job)
+		if d == nil or not isvalid(e) then return end
+		local m = self:Mem(mgr)
+		m.job = job
+		m.auraAt = _UtilLogic.ElapsedSeconds + self.ChangeDelay
+		d.hyper = d.hyperMax
+		-- 남은 하이퍼 카드는 치운다 (한 판에 한 명)
+		for k = 1, 5 do
+			if self:IsCard(mgr:ShopSlotGet(k)) then mgr:ShopSlotSet(k, "") end
+		end
+		local atk0 = mgr:ActorAtk(e)
+		local hp0 = mgr:ActorMaxHp(e)
+		local h = mgr:HeroOf(e)
+		if h ~= nil then
+			_HyperSkillLogic:Overlay(h, mgr)
+			mgr:RegisterSkillAlias(job, h._T.dataOf or {})
+			local list = table.concat(_HyperSkillLogic:FxList(h), "|")
+			local uid = mgr._T.player.PlayerComponent.UserId
+			self:PreloadList(list, uid)
+		end
+		mgr:RecalcStats()
+		local i = mgr:MateIndex(e)
+		if not mgr:IsDown(e) then
+			if i > 0 then mgr:SetMateHp(i, mgr:MateMax(i)) else mgr.PlayerHp = mgr.PlayerMaxHp end
+		end
+		_EffectService:PlayEffectAttached(self.MomentRUID, e, Vector3(0, 0, 0), 0, Vector3(1, 1, 1), false, self:Opt(e, 3))
+		mgr:SpSfx("hyper")
+		_TimerService:SetTimerOnce(function()
+			if not isvalid(mgr) or not isvalid(e) or self:Mem(mgr) ~= m then return end
+			self:Outfit(mgr, e, job)
+		end, self.ChangeDelay)
+		log("[HYR] transform job=" .. job .. " stage=" .. tostring(d.hyper) .. " atk=" .. tostring(atk0) .. "->" .. tostring(mgr:ActorAtk(e)) .. " hp=" .. tostring(hp0) .. "->" .. tostring(mgr:ActorMaxHp(e)))
+	end
+
+	@ExecSpace("ServerOnly")
+	method number StatMul(Component mgr, string job, boolean hp)
+		-- 변신한 캐릭터의 기준 공격력·체력 배수 (RecalcStats).
+		if job == "" or self:Mem(mgr).job ~= job then return 1 end
+		return 1 + (hp and self.HpPct or self.AtkPct) / 100
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Outfit(Component mgr, Entity e, string job)
+		-- 판 안 외형: 변신 전이면 그 차수(4차), 변신했으면 하이퍼 세트. 하이퍼가 아닌 캐릭터는 예전처럼 저장된 차수.
+		local roster = isvalid(mgr._T.player) and mgr._T.player:GetComponent("script.PlayerRoster") or nil
+		if roster == nil or not isvalid(e) then return end
+		local d = mgr:RunDataFor(job)
+		if d ~= nil and (d.hyper or 0) > 0 then roster:ApplyOutfit(e, job, 5)
+		elseif d ~= nil and (d.hyperMax or 0) > 0 then roster:ApplyOutfit(e, job, math.floor(d.tier or 4))
+		else roster:ApplyOutfitForJob(e, job) end
+	end
+
+	-- ========== 오라 ==========
+
+	method integer ColorNo(integer stage)
+		-- 하이퍼 단계 → 색 번호 (1 주황 · 2 보라 · 3 붉은색).
+		if stage >= 5 then return 3 end
+		return stage >= 2 and 2 or 1
+	end
+
+	method string Pick(string list, integer n)
+		-- "a|b|c" 의 n번째.
+		local i = 0
+		for v in string.gmatch(list, "[^|]+") do
+			i = i + 1
+			if i == n then return v end
+		end
+		return ""
+	end
+
+	@ExecSpace("ServerOnly")
+	method table Opt(Entity e, integer add)
+		-- 캐릭터 기준 앞(+)·뒤(-) 층.
+		local ar = e.AvatarRendererComponent
+		if not isvalid(ar) then return {} end
+		return { SortingLayer = ar.SortingLayer, OrderInLayer = ar.OrderInLayer + add }
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Tick(Component mgr)
+		-- 매 프레임: 하이퍼 상태인 캐릭터에게 오라를 켜 두고, 쓰러지거나 판이 끝나면 끈다.
+		local m = mgr._T.hyr
+		if m == nil then return end
+		local st = mgr.RunState
+		local run = st ~= "WAIT" and st ~= "READY"
+		local seen = {}
+		if run and _UtilLogic.ElapsedSeconds >= (m.auraAt or 0) then
+			for _, e in ipairs(mgr:Actors()) do
+				local d = isvalid(e) and mgr:RunDataFor(mgr:MemberJob(mgr:ActorSlotNo(e))) or nil
+				local s = d ~= nil and math.floor(d.hyper or 0) or 0
+				if s > 0 and not mgr:IsDown(e) then
+					local no = self:ColorNo(s)
+					seen[e] = no
+					local f = m.fx[e]
+					if f == nil or f.no ~= no then
+						if f ~= nil then self:Drop(f) end
+						m.fx[e] = { no = no, id = _EffectService:PlayEffectAttached(self:Pick(self.AuraRUIDs, no), e, Vector3(self.AuraX, 0, 0), 0, Vector3(self.AuraScale, self.AuraScale, 1), true, self:Opt(e, self.AuraLayer)) }
+						log("[HYR] aura on " .. mgr:MemberJob(mgr:ActorSlotNo(e)) .. " color=" .. tostring(no))
+					end
+				end
+			end
+		end
+		for e, f in pairs(m.fx) do
+			if seen[e] == nil then
+				self:Drop(f)
+				m.fx[e] = nil
+				log("[HYR] aura off")
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Drop(table f)
+		-- 오라를 지운다.
+		_EffectService:RemoveEffect(f.id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void AuraStop(Component mgr)
+		-- 맵을 떠날 때·새 판: 오라를 모두 끈다.
+		local m = mgr._T.hyr
+		if m == nil then return end
+		for _, f in pairs(m.fx) do self:Drop(f) end
+		m.fx = {}
+	end
+
+	@ExecSpace("ServerOnly")
+	method void Preload(Component mgr, integer stage)
+		-- 카드가 놓일 때 변신 그림을 미리 불러 둔다.
+		local no = self:ColorNo(stage)
+		self:PreloadList(self.MomentRUID .. "|" .. self:Pick(self.AuraRUIDs, no), mgr._T.player.PlayerComponent.UserId)
+	end
+
+	@ExecSpace("Client")
+	method void PreloadList(string ruids)
+		-- 클라이언트: 그림 미리 불러오기.
+		local list = {}
+		for r in string.gmatch(ruids, "[^|]+") do table.insert(list, r) end
+		if #list > 0 then _ResourceService:PreloadAsync(list, function(result) end) end
+	end
+
+	-- ========== 테스트 ==========
+
+	@ExecSpace("ServerOnly")
+	method void DebugReady(Component mgr, string job)
+		-- 테스트: 그 직업의 조건을 채우고(관문 + 별 3개 스킬) 진열을 새로 굴린다.
+		self:Mem(mgr).gate = true
+		for _, h in ipairs(mgr:Heroes()) do
+			if h.JobId == job then
+				for _, id in ipairs(h._T.equip or {}) do
+					local slot = (h._T.slotOf or {})[id] or ""
+					if slot ~= "" and slot ~= "Passive" and self:StarSkills(mgr, job) < self.NeedSkills then
+						while (mgr.ShopOwned[id] or 0) < mgr.ShopBreakEvery do mgr:ShopBuySkill(id) end
+					end
+				end
+			end
+		end
+		log("[HYR] debug ready job=" .. job .. " stars=" .. tostring(self:StarSkills(mgr, job)))
+	end
+end

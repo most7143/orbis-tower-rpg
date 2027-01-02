@@ -36,6 +36,10 @@ script TarotLogic extends Logic
 	-- 축복 선택 화면(2026-12-25 사용자 확정 시안 C-1): 원본 잠재능력 선택 상자(Enchant.img/fullScreen_potential/choiceBox) 카드. 누르면 바로 선택.
 	-- 화면 묶음 Choice/BlessPick(제목 Head + 카드 BCard1~4) + 어두운 판 Choice/BlessDim. 빌드 .builder-work/bless_pick/build.cjs, 그림 output/ui/bless_pick/manifest.json
 	property string BlessPickPath = "/ui/TarotUI/Choice/BlessPick"
+	-- 핵심 특성 연출(축복의 손·넓은 축복): 원본 여신·시그너스의 축복을 같은 크기 캔버스로 맞춘 클립
+	property string CoreFxPath = "/ui/TarotUI/FxTalentCore"
+	property string CoreFxHand = "0183914fc5c3405bba512e53362a59f4"
+	property string CoreFxWide = "b46fbbe8a7a1485f9db2c0582f90ed99"
 	property string BlessDimPath = "/ui/TarotUI/Choice/BlessDim"
 	-- 이름 띠 그림: 종류(BlessTable Kind) → 색. Atk 공격 = 빨강 / Guard 방어 = 파랑 / Eco 특수 = 금. 표에 없는 종류는 BlessBandSpare(보라), 초록 띠는 예비(39a6193634514bd3872eb6caa192f441)
 	property string BlessBands = "Atk=4876b39be48c4977b9d5d1d05b0538ff,Guard=8d6459f5c2b7411aa705aa4cc9caf4c3,Eco=f60531e7a5dc4e83899e0b651ae18dd9"
@@ -978,6 +982,7 @@ script TarotLogic extends Logic
 			if mode == "JOB" then a = self.JobDimAlpha end
 			self.dimEntity.SpriteGUIRendererComponent.Color = Color(0, 0, 0, a)
 		end
+		if mode == "" then self._T.coreWideDone = nil end
 		if isvalid(self.draftRoot) then self.draftRoot:SetEnable(false) end
 		if isvalid(self.choiceRoot) then self.choiceRoot:SetEnable(mode == "CHOICE") end
 		if isvalid(self.jobRoot) then self.jobRoot:SetEnable(mode == "JOB") end
@@ -2444,6 +2449,13 @@ script TarotLogic extends Logic
 		-- 고른 카드에 원본 등급 상승 연출 한 번(기다리던 별 3개 연출은 취소)
 		self._T.blessFxWait = {}
 		self:PlayBlessFx(slot, "select")
+		-- 핵심 특성 '축복의 손': 두 장째를 고르는 순간 여신의 축복을 화면 가운데에(카드 자리에 두면 창이 닫힌 뒤 화면 옆에 떠 보인다)
+		local player = _UserService.LocalPlayer
+		local mgr = isvalid(player) and player.CurrentMap:GetComponent("script.TowerRunManager") or nil
+		local card = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(slot))
+		if mgr ~= nil and mgr.RunState == "BLESS" and mgr.BlessSecondOn and isvalid(card) then
+			self:PlayCoreFx("hand", Vector2(0, 85))
+		end
 	end
 
 	@ExecSpace("ClientOnly")
@@ -2484,11 +2496,47 @@ script TarotLogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void PlayCoreFx(string kind, Vector2 pos)
+		-- 핵심 특성 연출을 화면 위에 한 번: "hand" 축복의 손, "wide" 넓은 축복. 그림은 처음부터 재생하고 끝나면 끈다.
+		local e = _EntityService:GetEntityByPath(self.CoreFxPath)
+		if not isvalid(e) then return end
+		local ruid, size, sec = self.CoreFxHand, Vector2(603, 618), 2.16
+		if kind == "wide" then ruid, size, sec = self.CoreFxWide, Vector2(517, 512), 1.98 end
+		local spr = e.SpriteGUIRendererComponent
+		_IconLogic:Center(e)
+		e.UITransformComponent.RectSize = size
+		e.UITransformComponent.anchoredPosition = pos
+		spr.AnimClipPlayType = SpriteAnimClipPlayType.Onetime
+		spr.ImageRUID = DataRef("")
+		spr.ImageRUID = DataRef(ruid)
+		if not e.Enable then e:SetEnable(true) end
+		self._T.coreFxSeq = (self._T.coreFxSeq or 0) + 1
+		local seq = self._T.coreFxSeq
+		_TimerService:SetTimerOnce(function()
+			if self._T.coreFxSeq == seq and isvalid(e) then e:SetEnable(false) end
+		end, sec)
+		log("[VRF] core fx " .. kind)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void ResetBlessFx(table shown)
 		-- 축복 카드 화면을 새로 그릴 때: 돌던 연출·기다리던 연출을 지우고, 보이는 카드 색의 프레임 그림을 미리 불러 둔다(첫 재생에서 빈 프레임이 나오지 않게).
 		self:StopBlessFx()
 		if self._T.blessFxLoaded == nil then self._T.blessFxLoaded = {} end
 		local list = {}
+		if not self._T.coreFxLoaded then
+			self._T.coreFxLoaded = true
+			table.insert(list, self.CoreFxHand)
+			table.insert(list, self.CoreFxWide)
+		end
+		-- 핵심 특성 '넓은 축복': 축복 카드가 4장 펼쳐지면 한 번 (다시 뽑기에는 나오지 않음)
+		local four = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard4")
+		local player = _UserService.LocalPlayer
+		local mgr = isvalid(player) and player.CurrentMap:GetComponent("script.TowerRunManager") or nil
+		if isvalid(four) and four.Enable and mgr ~= nil and mgr.RunState == "BLESS" and not self._T.coreWideDone then
+			self._T.coreWideDone = true
+			self:PlayCoreFx("wide", Vector2(0, 130))
+		end
 		for i = 1, self.MaxCards do
 			local e = _EntityService:GetEntityByPath(self.BlessPickPath .. "/BCard" .. tostring(i))
 			if isvalid(e) and e.Enable then

@@ -69,8 +69,10 @@ script SimLogic extends Logic
 			end
 			if not ok then job = "Hero" end
 		end
-		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, ranged = false, party = true, hyper = 0, speed = 1, pets = {}, petLv = 30, petTurn = 0, timers = {}, fx = {}, tkey = 0, statT = 0 }
+		mgr._T.sim = { job = job, sel = "", on = {}, br = {}, auto = true, basic = true, count = 3, boss = false, ranged = false, party = true, hyper = 0, speed = 1, pets = {}, petLv = 30, tal = {}, tproc = {}, sure = false, petTurn = 0, timers = {}, fx = {}, tkey = 0, statT = 0 }
 		self._T.live = true
+		self._T.sure = false
+		self._T.sureUntil = 0
 		self:PickFirst(mgr)
 		self:ResetStat(mgr)
 		mgr:DestroyCompanion()
@@ -82,6 +84,8 @@ script SimLogic extends Logic
 		-- 시뮬레이션 끝: 남은 예약·그림을 지우고 보통 판 상태로 되돌린다.
 		if mgr._T.sim == nil then return end
 		self:ClearWork(mgr)
+		self._T.sure = false
+		self._T.sureUntil = 0
 		if mgr._T.sim.bench ~= nil then
 			-- 직업 비교 측정에서 넣은 카드 장수·공격 속도를 되돌린다
 			for id, _ in pairs(mgr._T.sim.on) do mgr.ShopOwned[id] = 0 end
@@ -101,6 +105,8 @@ script SimLogic extends Logic
 		mgr.SimProc = ""
 		mgr.SimParty = ""
 		mgr.SimPets = ""
+		mgr.SimTal = ""
+		mgr.SimTalN = ""
 		log("[SIM] finish")
 	end
 
@@ -215,6 +221,8 @@ script SimLogic extends Logic
 		-- 지금까지의 예약(타이머)·지속 그림·발사체·소환물·버프·상태이상을 모두 지운다.
 		local sim = mgr._T.sim
 		mgr:PetSkillClearFx()
+		sim.wait = nil
+		sim.critUntil = 0
 		local nt, nf = 0, 0
 		for _, id in pairs(sim.timers) do
 			_TimerService:ClearTimer(id)
@@ -424,22 +432,14 @@ script SimLogic extends Logic
 		mgr._T.slotKeyOf = {}
 		mgr._T.starCount = {}
 		mgr._T.runSkillsJob = nil
-		-- 특성 '합동 훈련·삼위일체'가 돌파 수로 더한 값도 되돌린다
-		local t = mgr._T.talent
-		local dyn = mgr._T.talentDyn
-		if t ~= nil and dyn ~= nil then
-			for k, v in pairs(dyn) do
-				if k ~= "trinity" then t[k] = (t[k] or 0) - v end
-			end
-		end
-		mgr._T.talentDyn = nil
-		mgr._T.talentJobBreaks = {}
 		for id, _ in pairs(mgr._T.skillById or {}) do
 			if (mgr.SkillLv[id] or 0) ~= 0 then mgr.SkillLv[id] = 0 end
 			if (mgr.SkillBreaks[id] or "") ~= "" then mgr.SkillBreaks[id] = "" end
 			if (mgr.SkillInfo[id] or "") ~= "" then mgr.SkillInfo[id] = "" end
 		end
 		self:LoadParty(mgr)
+		-- 특성은 계정 것이 아니라 화면에서 고른 레벨만 (돌파 수로 더해지는 값도 여기서 처음부터)
+		self:ApplyTalent(mgr)
 		local extra = mgr:ExtraStatusHero()
 		if extra ~= nil then
 			extra:ClearState()
@@ -498,7 +498,11 @@ script SimLogic extends Logic
 		mgr.SimOn = table.concat(on, ",")
 		mgr.SimBreaks = table.concat(br, ",")
 		mgr.SimPets = tostring(sim.petLv) .. "|" .. table.concat(sim.pets, ",")
-		mgr.SimOpt = (sim.auto and "1" or "0") .. "|" .. (sim.basic and "1" or "0") .. "|" .. tostring(sim.count) .. "|" .. (sim.boss and "1" or "0") .. "|" .. tostring(sim.speed) .. "|" .. (sim.party and "1" or "0") .. "|" .. tostring(sim.hyper or 0) .. "|" .. (sim.ranged and "1" or "0")
+		mgr.SimOpt = (sim.auto and "1" or "0") .. "|" .. (sim.basic and "1" or "0") .. "|" .. tostring(sim.count) .. "|" .. (sim.boss and "1" or "0") .. "|" .. tostring(sim.speed) .. "|" .. (sim.party and "1" or "0") .. "|" .. tostring(sim.hyper or 0) .. "|" .. (sim.ranged and "1" or "0") .. "|" .. (sim.sure and "1" or "0")
+		local tl = {}
+		for id, lv in pairs(sim.tal) do if lv > 0 then table.insert(tl, id .. ":" .. tostring(lv)) end end
+		table.sort(tl)
+		mgr.SimTal = table.concat(tl, ",")
 	end
 
 	-- ───────── 전투 규칙 ─────────
@@ -581,6 +585,15 @@ script SimLogic extends Logic
 			end
 		end
 		if mgr.RunState ~= "FIGHT" and mgr.RunState ~= "CLEAR" then return end
+		-- 상황을 새로 만든 뒤(몬스터 수·보스 전환) 몬스터가 앞에 서면 이어서 할 일
+		local w = sim.wait
+		if w ~= nil then
+			w.t = w.t - delta
+			if w.t <= 0 and mgr.RunState == "FIGHT" and isvalid(mgr._T.monster) and mgr:InHitZone(mgr._T.monster) then
+				sim.wait = nil
+				w.fn()
+			end
+		end
 		sim.time = sim.time + delta
 		sim.statT = sim.statT - delta / sim.speed
 		if sim.statT <= 0 then
@@ -603,10 +616,12 @@ script SimLogic extends Logic
 		sim.crits = 0
 		sim.src = {}
 		sim.proc = {}
+		sim.tproc = {}
 		sim.marks = {}
 		sim.statT = 0
 		mgr.SimStat = ""
 		mgr.SimProc = ""
+		mgr.SimTalN = ""
 	end
 
 	@ExecSpace("ServerOnly")
@@ -741,6 +756,11 @@ script SimLogic extends Logic
 		table.sort(pr)
 		local ps = table.concat(pr, ",")
 		if mgr.SimProc ~= ps then mgr.SimProc = ps end
+		local tn = {}
+		for k, n in pairs(sim.tproc) do table.insert(tn, k .. ":" .. tostring(n)) end
+		table.sort(tn)
+		local ts = table.concat(tn, ",")
+		if mgr.SimTalN ~= ts then mgr.SimTalN = ts end
 	end
 
 	-- ───────── 명령 ─────────
@@ -845,7 +865,9 @@ script SimLogic extends Logic
 				if at == 0 then return end
 				table.remove(sim.pets, at)
 			else
-				if at > 0 or #sim.pets >= pp:MaxSlots() then return end
+				if at > 0 then return end
+				-- 세 마리가 찼으면 먼저 켠 펫이 빠진다
+				if #sim.pets >= pp:MaxSlots() then table.remove(sim.pets, 1) end
 				table.insert(sim.pets, arg)
 			end
 			self:ApplyPets(mgr)
@@ -856,7 +878,36 @@ script SimLogic extends Logic
 			sim.petLv = v
 			self:ApplyPets(mgr)
 		elseif cmd == "petcast" then
+			if arg ~= "" then
+				-- 꺼진 펫이면 먼저 켠다
+				local has = false
+				for _, id in ipairs(sim.pets) do if id == arg then has = true end end
+				if not has then self:Run(mgr, "peton", arg) end
+			end
 			self:PetCast(mgr, arg)
+		elseif cmd == "sure" then
+			-- 확률 100%: 스킬·돌파·상태이상·특성의 확률 판정이 모두 성공 (치명타·회피는 그대로)
+			sim.sure = arg == "1"
+			self._T.sure = sim.sure
+			self:Sync(mgr)
+		elseif cmd == "tal" then
+			-- "칸:레벨" (0 = 끔)
+			local id, lv = string.match(arg, "^([%w_]+):(%d+)$")
+			local n = id ~= nil and self:TalNode(mgr, id) or nil
+			if n == nil then return end
+			sim.tal[id] = math.max(0, math.min(n.max, math.floor(tonumber(lv) or 0)))
+			self:TalChanged(mgr)
+		elseif cmd == "talroute" then
+			-- "길:1" = 그 길 모두 최대, "길:0" = 모두 끔, "all:0" = 전부 끔
+			local ro, v = string.match(arg, "^(%w+):(%d)$")
+			local pt = mgr:GetTalent()
+			if ro == nil or pt == nil then return end
+			for _, n in ipairs(pt:NodeList()) do
+				if n.tab ~= "Util" and (ro == "all" or n.route == ro) then sim.tal[n.id] = v == "1" and n.max or 0 end
+			end
+			self:TalChanged(mgr)
+		elseif cmd == "talcast" then
+			self:TalCast(mgr, arg)
 		elseif cmd == "reset" then
 			self:ResetStat(mgr)
 		elseif cmd == "leave" then
@@ -916,7 +967,23 @@ script SimLogic extends Logic
 		if h._T.cd == nil then h._T.cd = {} end
 		h._T.cd[id] = 0
 		-- 발동형 패시브: 발동 조건만 만들어 준다
-		if id == "B31" then
+		if id == "H32" or id == "H33" then
+			-- 추가타 패시브: 콤보를 채우고 메인 스킬을 한 번 (꺼져 있으면 켠다). 그동안 확률은 꼭 성공
+			if not sim.on.H08 then
+				sim.on.H08 = true
+				self:Apply(mgr, false)
+			end
+			local main = (h._T.skills or {}).H08
+			if main == nil then return end
+			h.Combo = h:ComboCap()
+			self._T.sureUntil = _UtilLogic.ElapsedSeconds + 1.5 / sim.speed
+			local one = { h:MakeCast(main) }
+			h:FinishCasts(one)
+			p:GetComponent("script.TowerPlayer"):DoCast(mon, one)
+			mgr:SetBusy(p, math.max(mgr.SkillCastGap, h:LastActionTime() + 0.05))
+			log("[SIM] cast " .. id .. " by H08 combo=" .. tostring(h.Combo))
+			return
+		elseif id == "B31" then
 			mgr.PlayerHp = math.max(1, math.floor(mgr.PlayerMaxHp * 0.3))
 			h.HolyWater = h:HolyMax()
 			h._T.holyCd = 0
@@ -986,6 +1053,12 @@ script SimLogic extends Logic
 		else
 			table.insert(list, h:MakeCast(sk))
 			h._T.cd[id] = h:Cooldown(sk)
+			-- 특성 '되감기': 실제 전투처럼 마나·쿨타임 스킬이면 돌려받기를 굴린다
+			if sk.trigger == "Skill" or sk.trigger == "Cooldown" then
+				local cost = sk.trigger == "Skill" and (sim.job == "Hero" and h:CastCost(sk) or h:ManaCost(sk)) or 0
+				h.Mana = h.Mana - cost
+				h:TryCastRefund(mgr, sk, cost)
+			end
 		end
 		h:FinishCasts(list)
 		local pc = p:GetComponent("script.TowerPlayer")
@@ -993,6 +1066,247 @@ script SimLogic extends Logic
 		pc:DoCast(mon, list)
 		mgr:SetBusy(p, math.max(mgr.SkillCastGap, h:LastActionTime() + 0.05))
 		log("[SIM] cast " .. id .. " n=" .. tostring(#list))
+	end
+
+	-- ───────── 특성 (2027-01-02) ─────────
+
+	method number Roll()
+		-- 전투 확률 판정용 난수. 시뮬레이션 [확률 100%]·[바로 발동] 동안은 0(늘 성공), 그 밖에는 보통 난수.
+		if self._T.sure == true or (self._T.sureUntil or 0) > 0 and _UtilLogic.ElapsedSeconds < self._T.sureUntil then return 0 end
+		return _UtilLogic:RandomDouble()
+	end
+
+	method number CritUp(Component mgr)
+		-- 시뮬레이션 치명타 특성 [바로 발동]: 잠깐 치명타 확률 +100%p. 보통 판은 0.
+		local sim = mgr._T.sim
+		if sim == nil or _UtilLogic.ElapsedSeconds >= (sim.critUntil or 0) then return 0 end
+		return 100
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalNote(Component mgr, string key)
+		-- 특성 효과 발동 1회 (보통 판은 아무것도 하지 않음).
+		local sim = mgr ~= nil and mgr._T.sim or nil
+		if sim == nil or ((mgr._T.talent or {})[key] or 0) <= 0 then return end
+		sim.tproc[key] = (sim.tproc[key] or 0) + 1
+		if sim.tproc[key] <= 5 then log("[SIM] talent proc " .. key .. " n=" .. tostring(sim.tproc[key])) end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void OnKill(Component mgr, boolean elite)
+		-- 시뮬레이션 처치: 보통 판의 처치 보상 대신 회복 특성만 그대로 적용.
+		local kh = mgr:Bonus("KillHeal")
+		if kh > 0 then
+			mgr:HealPlayer(mgr.PlayerMaxHp * kh / 100)
+			self:TalNote(mgr, "KillHeal")
+		end
+		local bh = mgr:Bonus("BossHeal")
+		if bh > 0 and (elite or mgr._T.sim.asBoss == true) then
+			mgr:HealPlayer(mgr.PlayerMaxHp * bh / 100)
+			self:TalNote(mgr, "BossHeal")
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method any TalNode(Component mgr, string id)
+		-- 시험할 수 있는 특성 칸 (재물·운명은 상점·축복에만 쓰여 제외). 아니면 nil.
+		local pt = mgr:GetTalent()
+		local n = pt ~= nil and pt:NodeInfo(id) or nil
+		if n == nil or n.tab == "Util" then return nil end
+		return n
+	end
+
+	@ExecSpace("ServerOnly")
+	method void ApplyTalent(Component mgr)
+		-- 고른 특성 레벨(길 보너스 포함)을 이번 판 특성 값으로. 계정 저장은 그대로.
+		local pt = mgr:GetTalent()
+		if pt == nil then return end
+		local td = pt:ComputeValues(mgr._T.sim.tal)
+		mgr._T.talent = td.values
+		mgr._T.talentCores = td.cores
+		mgr._T.talentCoreIds = td.coreIds
+		mgr._T.talentOutAtk = tonumber(td.values.AtkPct) or 0
+		mgr._T.talentShieldReady = {}
+		mgr:TalentPartyApply()
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalChanged(Component mgr)
+		-- 특성 레벨이 바뀌면 전투를 새로 만든다 (통계도 0부터).
+		self:Apply(mgr, false)
+		log("[SIM] talent " .. mgr.SimTal)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PartyHp(Component mgr, number pct)
+		-- 회복이 보이게 모두의 체력을 pct%로.
+		mgr.PlayerHp = math.max(1, math.floor(mgr.PlayerMaxHp * pct / 100))
+		for i = 1, 2 do
+			if isvalid(mgr:Mate(i)) and not mgr:MateDown(i) then mgr:SetMateHp(i, math.max(1, math.floor(mgr:MateMax(i) * pct / 100))) end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void PickRefundSkill(Component mgr)
+		-- '되감기'는 마나·쿨타임 스킬에만 걸린다: 고른 스킬이 아니면 그 직업의 첫 마나·쿨타임 스킬로 바꾼다.
+		local sim = mgr._T.sim
+		local function ok(id)
+			local js = _DataService:GetTable("JobSkillTable")
+			local r = js ~= nil and js:FindRow("SkillId", id) or nil
+			local t = r ~= nil and r:GetItem("Trigger") or ""
+			return (t == "Skill" or t == "Cooldown") and _CastRuleLogic:ProcBase(id) <= 0
+		end
+		if sim.sel ~= nil and sim.sel ~= "" and ok(sim.sel) then return end
+		for _, e in ipairs(self:PoolOf(mgr, sim.job)) do
+			if ok(e.id) then
+				sim.sel = e.id
+				sim.on[e.id] = true
+				self:Apply(mgr, false)
+				self:Sync(mgr)
+				return
+			end
+		end
+	end
+
+	@ExecSpace("ServerOnly")
+	method void CastAny(Component mgr)
+		-- 고른 스킬이 시전할 수 있는 것이면 그것을, 아니면 그 직업 메인 스킬을 켜서 한 번.
+		local sim = mgr._T.sim
+		local h = mgr:MainHero()
+		local sk = h ~= nil and (h._T.skills or {})[sim.sel] or nil
+		if sk == nil or not sim.on[sim.sel] or sk.trigger == "Passive" or sk.trigger == "Auto" then
+			local first = self:PoolOf(mgr, sim.job)[1]
+			if first == nil then return end
+			sim.sel = first.id
+			if not sim.on[first.id] then
+				sim.on[first.id] = true
+				self:Apply(mgr, false)
+			end
+			self:Sync(mgr)
+		end
+		self:Cast(mgr)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void After(Component mgr, integer count, integer boss, any fn)
+		-- 몬스터 수(0 = 그대로, 적어도)·보스(1/0, -1 = 그대로)를 맞추고 몬스터가 앞에 서면 fn. 이미 맞으면 바로.
+		local sim = mgr._T.sim
+		local change = false
+		if count == 1 and sim.count ~= 1 or count > 1 and sim.count < count then
+			sim.count = count
+			change = true
+		end
+		if boss >= 0 and sim.boss ~= (boss == 1) then
+			sim.boss = boss == 1
+			change = true
+		end
+		if not change and mgr.RunState == "FIGHT" and isvalid(mgr._T.monster) and mgr:InHitZone(mgr._T.monster) then
+			fn()
+			return
+		end
+		if change then
+			self:Sync(mgr)
+			self:Respawn(mgr)
+		end
+		sim.wait = { t = change and 1.2 or 0, fn = fn }
+	end
+
+	@ExecSpace("ServerOnly")
+	method void TalCast(Component mgr, string id)
+		-- 특성 [바로 발동]: 그 특성이 발동하는 상황(피격·회피·처치·상태이상·치명타…)을 지금 한 번 만든다. 꺼져 있으면 최대 레벨로 켠다.
+		local sim = mgr._T.sim
+		local n = self:TalNode(mgr, id)
+		if n == nil then return end
+		if (sim.tal[id] or 0) <= 0 then
+			sim.tal[id] = n.max
+			self:TalChanged(mgr)
+		end
+		local k = n.key
+		local me = mgr._T.player
+		local function status(ids)
+			local e = mgr._T.monster
+			for _, s in ipairs(ids) do _StatusLogic:Apply(me, s, 2, e, {}) end
+		end
+		local dots = { "DotBurn", "DotPoison", "DotBleed" }
+		local function attack(how, hp)
+			if hp > 0 then self:PartyHp(mgr, hp) end
+			mgr._T.talentShieldReady = {}
+			self._T.sureUntil = _UtilLogic.ElapsedSeconds + 1.5 / sim.speed
+			sim.force = how
+			mgr:DoMonsterAttack(mgr._T.monster, true)
+			sim.force = nil
+		end
+		log("[SIM] talent cast " .. id .. " key=" .. k)
+		if k == "Evade" or k == "EvadeHeal" or k == "EvadeCounter" then
+			self:After(mgr, 0, -1, function() attack("evade", 50) end)
+		elseif k == "HitHeal" or k == "Bulwark" then
+			self:After(mgr, 0, -1, function() attack("hit", 40) end)
+		elseif k == "Thorns" or k == "HitShield" or k == "DefPct" or k == "DmgReduce" or k == "HpPct" then
+			self:After(mgr, 0, -1, function() attack("hit", 0) end)
+		elseif k == "KillHeal" then
+			self:After(mgr, 0, -1, function()
+				self:PartyHp(mgr, 50)
+				self:Kill(mgr)
+			end)
+		elseif k == "BossHeal" then
+			self:After(mgr, 0, -1, function()
+				self:PartyHp(mgr, 50)
+				sim.asBoss = true
+				self:Kill(mgr)
+				sim.asBoss = nil
+			end)
+		elseif k == "DotSpread" then
+			self:After(mgr, 3, -1, function()
+				status(dots)
+				self:Once(mgr, function() self:Kill(mgr) end, 1)
+			end)
+		elseif k == "HexBurst" then
+			self:After(mgr, 0, -1, function()
+				local mc = mgr._T.monster:GetComponent("script.TowerMonster")
+				mc._T.hexBurst = nil
+				status({ "DebSlow", "DebWeak", "DebVuln" })
+			end)
+		elseif k == "DotDmg" or k == "DotLv" or k == "DotTimePct" then
+			self:After(mgr, 0, -1, function() status(dots) end)
+		elseif k == "HexDmg" or k == "HexLv" or k == "HexTimePct" then
+			self:After(mgr, 0, -1, function()
+				status({ "DebSlow", "DebWeak", "DebVuln" })
+				if k == "HexDmg" then self:CastAny(mgr) end
+			end)
+		elseif k == "CritHeal" or k == "CritOverflow" then
+			self:After(mgr, 0, -1, function()
+				self:PartyHp(mgr, 50)
+				sim.critUntil = _UtilLogic.ElapsedSeconds + 3 / sim.speed
+				self:CastAny(mgr)
+			end)
+		elseif k == "LifestealPct" then
+			self:After(mgr, 0, -1, function()
+				self:PartyHp(mgr, 30)
+				self:CastAny(mgr)
+			end)
+		elseif k == "ClearHeal" then
+			self:PartyHp(mgr, 40)
+			for _, a in ipairs(mgr:Actors()) do
+				if not mgr:IsDown(a) then mgr:HealActor(a, mgr:ActorMaxHp(a) * mgr:Bonus("ClearHeal") / 100) end
+			end
+			self:TalNote(mgr, "ClearHeal")
+		elseif k == "CastRefund" then
+			self:After(mgr, 0, -1, function()
+				self._T.sureUntil = _UtilLogic.ElapsedSeconds + 0.5
+				self:PickRefundSkill(mgr)
+				self:CastAny(mgr)
+			end)
+		elseif k == "ExtraTargets" or k == "HalfTargets" then
+			self:After(mgr, 5, -1, function() self:CastAny(mgr) end)
+		elseif k == "FewTargetDmg" then
+			self:After(mgr, 1, -1, function() self:CastAny(mgr) end)
+		elseif k == "BasicAoe" then
+			sim.basic = true
+			self:Sync(mgr)
+			self:After(mgr, 5, -1, function() end)
+		elseif k == "NormalDmg" or k == "EliteDmg" then
+			self:After(mgr, 0, k == "EliteDmg" and 1 or 0, function() self:CastAny(mgr) end)
+		end
 	end
 
 	-- ───────── 시험 함수 (Maker 스크립트에서 서버로 부른다) ─────────
@@ -1124,6 +1438,18 @@ script SimLogic extends Logic
 	method void SimPetCast(string id)
 		-- 시험: 펫 스킬 바로 쓰기 (빈 값 = 켜 둔 펫이 차례로).
 		self:Run(_BreakLogic:TestMgr(), "petcast", id)
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimTalent(string id, integer lv)
+		-- 시험: 특성 칸 레벨 ("Guard_4_1", 1).
+		self:Run(_BreakLogic:TestMgr(), "tal", id .. ":" .. tostring(lv))
+	end
+
+	@ExecSpace("ServerOnly")
+	method void SimTalentCast(string id)
+		-- 시험: 특성 바로 발동.
+		self:Run(_BreakLogic:TestMgr(), "talcast", id)
 	end
 
 	@ExecSpace("ServerOnly")

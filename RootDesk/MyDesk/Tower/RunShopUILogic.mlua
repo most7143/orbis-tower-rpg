@@ -64,6 +64,13 @@ script RunShopUILogic extends Logic
 	property string SurpriseGrades = "레어=#3A9CDD=b6ebf82b64544c79a5fb850548dd14f5;에픽=#9A5CD0=791fa78697be44f8ba1d81e88b0a051d;유니크=#E0AA1E=95af24f4d18144c3bcd94b5b6797cb44;레전더리=#6CC04A=395b2f685605445a83801cd7bf66c739"
 	property string CardFrameRUID = "5534f32989ce45179f5ccc181acc531a"
 	-- 특수 카드 큰 그림 자리(그림 칸 기준) · 효과 글 자리와 크기 · 누르고 있을 때 밝기
+	-- 하이퍼 변신 카드(2027-01-02 사용자 요청): 전용 바탕 + 움직이는 날개 그림. 처음 보일 때 등장 클립(HyperInSec 초) → 반복 클립. 출처 output/ui/hyper_run/card
+	property string HyperFrameRUID = "6a2451a091fd49eeb3785a3b1145f9e3"
+	property string HyperInRUID = "f4745fed5901437eba7e441befab70cc"
+	property string HyperLoopRUID = "5c7ffa15d7324cf1a201cf18b78f3a81"
+	property number HyperInSec = 0.6
+	property Vector2 HyperTagPos = Vector2(0, -37)
+	property string HyperColor = "#FF8A3A"
 	property Vector2 SurpriseArtPos = Vector2(0, 10)
 	property Vector2 SurpriseTagPos = Vector2(0, -32)
 	property Vector2 SurpriseTagSize = Vector2(296, 28)
@@ -1124,9 +1131,42 @@ script RunShopUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
+	method void HyperFx(integer i, string ref, number dim)
+		-- 하이퍼 카드의 움직이는 그림: 그 칸에 처음 놓일 때만 등장 클립부터, 다시 그릴 때는 이어서. ref "" = 숨김.
+		if self._T.hyFx == nil then self._T.hyFx = {} end
+		local card = self:Card(i)
+		local art = isvalid(card) and card:GetChildByName("Art") or nil
+		local e = isvalid(art) and art:GetChildByName("HyFx") or nil
+		if not isvalid(e) then return end
+		self:Show(e, ref ~= "")
+		if ref == "" then
+			self._T.hyFx[i] = nil
+			return
+		end
+		local k = math.max(0.6, dim)
+		e.SpriteGUIRendererComponent.Color = Color(k, k, k, 1)
+		local h = self._T.hyFx[i]
+		if h ~= nil and h.ref == ref then return end
+		self._T.hyFx[i] = { ref = ref, at = _UtilLogic.ElapsedSeconds, loop = false, e = e }
+		e.SpriteGUIRendererComponent.AnimClipPlayType = SpriteAnimClipPlayType.Onetime
+		e.SpriteGUIRendererComponent.ImageRUID = DataRef(self.HyperInRUID)
+		log("[HYR] card fx slot=" .. tostring(i) .. " " .. ref)
+	end
+
+	@ExecSpace("ClientOnly")
 	method void AnimNewGlow()
 		-- 아직 없는 스킬 카드: 흰 빛 점이 테두리를 따라 계속 돌고, 흰 테두리가 은은하게 맥동한다.
 		local t = _UtilLogic.ElapsedSeconds
+		-- 하이퍼 카드: 등장 클립이 끝나면 반복 클립으로
+		for i, h in pairs(self._T.hyFx or {}) do
+			if not h.loop and t - h.at >= self.HyperInSec then
+				h.loop = true
+				if isvalid(h.e) then
+					h.e.SpriteGUIRendererComponent.AnimClipPlayType = SpriteAnimClipPlayType.Loop
+					h.e.SpriteGUIRendererComponent.ImageRUID = DataRef(self.HyperLoopRUID)
+				end
+			end
+		end
 		local hw, hh = 158, 84
 		local per = 2 * (hw + hh) * 2
 		local function at(u)
@@ -1550,7 +1590,8 @@ script RunShopUILogic extends Logic
 		self._T.cardData[i] = c
 		local has = c ~= nil
 		local sp = has and c.kind == "surprise"
-		self:SurpriseLook(i, sp and math.max(1, math.min(4, c.tier)) or 0)
+		local hy = sp and _HyperRunLogic:JobOfCard(c.ref) ~= ""
+		self:SurpriseLook(i, hy and 5 or (sp and math.max(1, math.min(4, c.tier)) or 0))
 		local function child(n) return card:GetChildByName(n) end
 		for _, n in ipairs({ "Art", "Badge", "Tags", "Name", "CIc", "Cost" }) do self:Show(child(n), has) end
 		-- 특수 카드는 바탕 그림 한 장에 띠·선까지 있어 일반 카드의 바탕·띠를 끈다
@@ -1576,6 +1617,7 @@ script RunShopUILogic extends Logic
 		self:Show(child("Taste"), has and c.kind == "break" and c.taste)
 		if not has then
 			self:Show(child("Rim"), false)
+			self:HyperFx(i, "", 1)
 			card.SpriteGUIRendererComponent.Color = Color(1, 1, 1, 0)
 			card.ButtonComponent.Enable = false
 			return
@@ -1631,7 +1673,7 @@ script RunShopUILogic extends Logic
 		if sp then
 			-- 특수 카드: 바탕 그림 색 그대로(흰색), 기억하는 색은 등급 색
 			fc = Color(1, 1, 1, 1)
-			self._T.cardCol[i] = Color.FromHexCode(self:SurpriseGrade(c.tier).hex)
+			self._T.cardCol[i] = Color.FromHexCode(hy and self.HyperColor or self:SurpriseGrade(c.tier).hex)
 		end
 		card.SpriteGUIRendererComponent.Color = mul(fc, can and 1 or 0.6)
 		self:Tint(child("Grad"), mul(gc, dim))
@@ -1648,7 +1690,8 @@ script RunShopUILogic extends Logic
 		local atlas = art:GetChildByName("Atlas")
 		local big = art:GetChildByName("Big")
 		self:Show(atlas, idx ~= nil)
-		self:Show(big, idx == nil)
+		self:Show(big, idx == nil and not hy)
+		self:HyperFx(i, hy and c.ref or "", dim)
 		if idx ~= nil then
 			local per = self.AtlasCols * self.AtlasSheetRows
 			local sheet = self._T.sheets[idx // per + 1] or ""
@@ -1762,6 +1805,9 @@ script RunShopUILogic extends Logic
 				log("[VRF] shop gear legend card slot=" .. tostring(i) .. " " .. c.ref)
 			end
 		end
+		-- 하이퍼 카드: 살 수 있으면 금색 빛 점이 테두리를 돈다
+		if hy and can then gold = true end
+		self._T.goldCard[i] = gold
 		-- 금테 카드: 테두리 빛 점 순회를 금색으로 (신규 맥동은 끄고 빛 점만)
 		if gold then
 			self._T.newCard[i] = false
@@ -1829,6 +1875,7 @@ script RunShopUILogic extends Logic
 			name = "장비"
 		elseif c.kind == "surprise" then
 			local g = self:SurpriseGrade(c.tier)
+			if _HyperRunLogic:JobOfCard(c.ref) ~= "" then return "<color=" .. self.KindLineColor .. ">하이퍼 카드</color>\n" end
 			return "<color=" .. self.KindLineColor .. ">특수 카드</color> <color=" .. g.hex .. ">" .. g.name .. "</color>\n"
 		end
 		if name == "" then return "" end
@@ -1925,6 +1972,8 @@ script RunShopUILogic extends Logic
 		elseif self._T.goldCard[i] == true then
 			sfxKey = "gold_buy"
 		end
+		-- 하이퍼 카드는 변신 소리(서버 SpSfx "hyper")만 낸다
+		if _HyperRunLogic:JobOfCard(cd.ref) ~= "" then sfxKey = "none" end
 		if sfxKey ~= "none" then _UISoundLogic:Play(sfxKey) end
 		self._T.buyAt = _UtilLogic.ElapsedSeconds
 		log("[VRF] shop buy sound card=" .. tostring(i) .. " key=" .. sfxKey .. " kind=" .. cd.kind)
@@ -1932,6 +1981,12 @@ script RunShopUILogic extends Logic
 		-- 2026-12-12: 산 카드에서 효과 받을 캐릭터에게 하얀 빛 구슬 (직업 없는 아이템 = 파티 전원)
 		local bought = self._T.cardData[i]
 		-- 장비 카드는 같은 빛 구슬이 이미 장비 칸으로 날아갔다(위 FlyFromCard). 칸이 없어 못 날렸을 때만 다른 카드처럼 캐릭터에게 날린다
+		local hyJob = _HyperRunLogic:JobOfCard(cd.ref)
+		if hyJob ~= "" then
+			-- 하이퍼 카드: 카드 색 빛 구슬이 변신할 캐릭터에게 날아간다
+			_CardFlyLogic:SetNextTint((self._T.cardCol or {})[i])
+			_CardFlyLogic:FlyFromCard(card, hyJob, true)
+		end
 		if bought ~= nil and not gearFly and bought.kind ~= "surprise" then
 			local flyJob = bought.job or ""
 			-- 돌파 카드는 직업 칸이 비어 있어 돌파 → 스킬 → 직업으로 찾는다 (그 캐릭터에게만. 2026-12-12 사용자 요청)
@@ -2270,10 +2325,11 @@ script RunShopUILogic extends Logic
 		if (self._T.spLook[i] or 0) == grade then return end
 		self._T.spLook[i] = grade
 		if grade > 0 then
-			card.SpriteGUIRendererComponent.ImageRUID = DataRef(self:SurpriseGrade(grade).ruid)
+			-- 5 = 하이퍼 변신 카드
+			card.SpriteGUIRendererComponent.ImageRUID = DataRef(grade == 5 and self.HyperFrameRUID or self:SurpriseGrade(grade).ruid)
 			br.anchoredPosition = self.SurpriseArtPos
 			tr.RectSize = self.SurpriseTagSize
-			tr.anchoredPosition = self.SurpriseTagPos
+			tr.anchoredPosition = grade == 5 and self.HyperTagPos or self.SurpriseTagPos
 			tx.HorizontalAlignment = TextHorizontalAlignmentOption.Center
 			tx.VerticalAlignment = TextVerticalAlignmentOption.Middle
 		else

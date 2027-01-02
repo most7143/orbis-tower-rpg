@@ -15,9 +15,17 @@ script SimUILogic extends Logic
 	property Color InkOff = Color(0.68, 0.71, 0.76, 1)
 	property Color ProcOn = Color(0.12, 0.44, 0.7, 1)
 	property Color IconOff = Color(0.55, 0.55, 0.55, 1)
-	-- 돌파 칸 설명에 보이는 최대 글자 수 (전체는 왼쪽 설명 칸에)
-	property integer DescChars = 24
+	-- 돌파 칸 설명에 보이는 최대 글자 수 (전체는 설명 카드에)
+	property integer DescChars = 30
 	property number GaugeW = 288
+	-- 아래 판이 커진 만큼 전투 화면을 위로 올린다 (카메라를 이만큼 내림, 월드 단위). 나가면 되돌린다
+	property number CamDrop = 0.72
+	-- 왼쪽 파티 판에 펫이 가리지 않게 화면을 오른쪽으로 (카메라를 이만큼 왼쪽으로)
+	property number CamLeft = 0.1
+	-- 발동 조건을 만들어 줄 수 있는 패시브 (나머지 패시브는 늘 적용이라 바로 발동이 없다)
+	property string CastPassives = "H32,H33,B05,B33,V22,N31,A21,V21"
+	-- 늘 적용이라 바로 발동이 없는 특성
+	property string TalAlways = "MonSlow"
 
 	@ExecSpace("ClientOnly")
 	method void OnBeginPlay()
@@ -34,20 +42,24 @@ script SimUILogic extends Logic
 			local job = self.Jobs[i]
 			self:Bind("Left/Job" .. tostring(i), function() self:Cmd("job", job) end)
 		end
+		for i = 1, 3 do
+			local k = i
+			self:Bind("Dock/Tab" .. tostring(i), function() self:SetTab(k) end)
+		end
 		for i = 1, 9 do
 			local k = i
-			self:Bind("Left/Skill" .. tostring(i), function() self:OnSkill(k) end)
-			self:Hover("Left/Skill" .. tostring(i), function() self:HoverSkill(k) end)
+			self:Bind("Dock/Skill/I" .. tostring(i), function() self:OnSkill(k) end)
 		end
 		for i = 1, 16 do
 			local k = i
-			self:Bind("Strip/B" .. tostring(i), function() self:OnBreak(k) end)
-			self:Hover("Strip/B" .. tostring(i), function() self:HoverBreak(k) end)
+			self:Bind("Dock/Skill/B" .. tostring(i), function() self:OnBreak(k) end)
+			self:Hover("Dock/Skill/B" .. tostring(i), function() self:HoverBreak(k) end)
 		end
-		self:Bind("Left/Multi", function() self:OnMulti() end)
-		self:Bind("Strip/AllOn", function() self:Cmd("all", "1") end)
-		self:Bind("Strip/AllOff", function() self:Cmd("all", "0") end)
-		self:Bind("Top/Cast", function() self:Cmd("cast", "") end)
+		self:Bind("Dock/Skill/Multi", function() self:OnMulti() end)
+		self:Bind("Dock/Skill/AllOn", function() self:Cmd("all", "1") end)
+		self:Bind("Dock/Skill/AllOff", function() self:Cmd("all", "0") end)
+		self:Bind("Dock/Skill/Card/Go", function() self:Cmd("cast", "") end)
+		self:Bind("Top/Sure", function() self:Cmd("sure", self:Opt(9) == "1" and "0" or "1") end)
 		self:Bind("Top/Kill", function() self:Cmd("kill", "") end)
 		self:Bind("Top/Auto", function() self:Cmd("auto", self:Opt(1) == "1" and "0" or "1") end)
 		self:Bind("Top/Basic", function() self:Cmd("basic", self:Opt(2) == "1" and "0" or "1") end)
@@ -65,18 +77,31 @@ script SimUILogic extends Logic
 			self:Bind("Hyper/H" .. tostring(i), function() self:Cmd("hyper", tostring(n)) end)
 		end
 		self:Bind("Party/Down", function() self:Cmd("down", "") end)
-		-- 펫 (2026-12-31): 고르는 판 여닫기 · 칸 켬/끔 · 레벨 · 바로 쓰기
-		self:Bind("Top/Pet", function() self:TogglePets() end)
-		self:Bind("Top/PetCast", function() self:Cmd("petcast", "") end)
+		-- 펫: 칸 켬/끔 · 레벨 · 바로 발동
 		for _, n in ipairs({ "1", "10", "20", "30" }) do
 			local lv = n
-			self:Bind("Pets/L" .. n, function() self:Cmd("petlv", lv) end)
+			self:Bind("Dock/Pet/L" .. n, function() self:Cmd("petlv", lv) end)
 		end
 		for i = 1, 31 do
 			local k = i
-			self:Bind("Pets/P" .. tostring(i), function() self:OnPet(k) end)
-			self:Hover("Pets/P" .. tostring(i), function() self:HoverPet(k) end)
+			self:Bind("Dock/Pet/P" .. tostring(i), function() self:OnPet(k) end)
 		end
+		self:Bind("Dock/Pet/Card/Go", function() self:Cmd("petcast", self._T.petSel or "") end)
+		-- 특성 (2027-01-02): 길 모두 켬/끔 · 칸 · 레벨 · 바로 발동
+		for i = 1, 4 do
+			local k = i
+			self:Bind("Dock/Tal/R" .. tostring(i), function() self:OnRoute(k) end)
+		end
+		for i = 1, 32 do
+			local k = i
+			self:Bind("Dock/Tal/N" .. tostring(i), function() self:OnNode(k) end)
+		end
+		for i = 0, 3 do
+			local lv = i
+			self:Bind("Dock/Tal/Card/V" .. tostring(i), function() self:Cmd("tal", (self._T.talSel or "") .. ":" .. tostring(lv)) end)
+		end
+		self:Bind("Dock/Tal/Card/Go", function() self:Cmd("talcast", self._T.talSel or "") end)
+		self:Bind("Dock/Tal/Clear", function() self:Cmd("talroute", "all:0") end)
 		self:Bind("Top/Reset", function() self:Cmd("reset", "") end)
 		log("[SIM] ui begin buttons=" .. tostring(#self._T.handlers))
 	end
@@ -89,6 +114,7 @@ script SimUILogic extends Logic
 		end
 		self._T.handlers = {}
 		self:TimeScale(1)
+		self:Camera(false)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -119,7 +145,7 @@ script SimUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method void Hover(string sub, any fn)
-		-- 올려 두면 왼쪽 설명 칸을 바꾼다.
+		-- 올려 두면 설명 카드를 바꾼다.
 		local e = self:E(sub)
 		if not isvalid(e) then return end
 		local h = e:ConnectEvent(UITouchEnterEvent, function() fn() end)
@@ -135,12 +161,14 @@ script SimUILogic extends Logic
 		self._T.bname = {}
 		local js = _DataService:GetTable("JobSkillTable")
 		for i = 1, js:GetRowCount() do
-			self._T.info[js:GetCell(i, "SkillId")] = { name = js:GetCell(i, "Name"), icon = js:GetCell(i, "IconRUID"), passive = js:GetCell(i, "Trigger") == "Passive" }
+			self._T.info[js:GetCell(i, "SkillId")] = { id = js:GetCell(i, "SkillId"), chance = tonumber(js:GetCell(i, "Chance") or "") or 0, name = js:GetCell(i, "Name"), icon = js:GetCell(i, "IconRUID"), passive = js:GetCell(i, "Trigger") == "Passive" }
 		end
 		for _, job in ipairs(self.Jobs) do self._T.list[job] = {} end
+		self._T.pool = {}
 		local pt = _DataService:GetTable("CharSkillPoolTable")
 		for i = 1, pt:GetRowCount() do
 			local l = self._T.list[pt:GetCell(i, "JobId")]
+			self._T.pool[pt:GetCell(i, "SkillId")] = { slot = pt:GetCell(i, "Slot") or "", cd = tonumber(pt:GetCell(i, "CdSec") or "") or 0 }
 			if l ~= nil then table.insert(l, pt:GetCell(i, "SkillId")) end
 		end
 		for _, job in ipairs(self.Jobs) do
@@ -178,7 +206,7 @@ script SimUILogic extends Logic
 
 	@ExecSpace("ClientOnly")
 	method string Opt(integer n)
-		-- SimOpt n번째 칸 (자동|기본 공격|몬스터 수|보스|속도).
+		-- SimOpt n번째 칸 (자동|기본 공격|몬스터 수|보스|속도|파티원|하이퍼|원거리|확률 100%).
 		local m = self:Mgr()
 		if m == nil then return "" end
 		local i = 0
@@ -210,7 +238,8 @@ script SimUILogic extends Logic
 		if m == nil then return end
 		local id = (self._T.list[m.SimJob] or {})[k]
 		if id == nil then return end
-		self._T.hoverId = nil
+		self._T.brkSel = nil
+		self._T.keys.card = nil
 		local on = self:Has(m.SimOn, id)
 		if on and m.SimSel == id then
 			if self._T.multi then self:Cmd("skilloff", id) end
@@ -225,7 +254,7 @@ script SimUILogic extends Logic
 	method void OnMulti()
 		-- [여러 개] 켬/끔. 끄면 지금 고른 스킬만 남긴다.
 		self._T.multi = not self._T.multi
-		self:Selected("Left/Multi", self._T.multi)
+		self:Selected("Dock/Skill/Multi", self._T.multi)
 		local m = self:Mgr()
 		if m ~= nil and not self._T.multi and string.find(m.SimOn, ",", 1, true) ~= nil and m.SimSel ~= "" then self:Cmd("skill", m.SimSel) end
 	end
@@ -238,26 +267,253 @@ script SimUILogic extends Logic
 		local b = (self._T.breaks[m.SimSel] or {})[k]
 		if b == nil then return end
 		local on = self:Has(m.SimBreaks, b.id) and self:Has(m.SimOn, m.SimSel)
+		self._T.brkSel = b
+		self._T.keys.card = nil
 		self:Cmd(on and "breakoff" or "breakon", b.id)
 	end
 
 	@ExecSpace("ClientOnly")
-	method void HoverSkill(integer k)
-		-- 올려 둔 스킬 이름.
-		local m = self:Mgr()
-		local id = m ~= nil and (self._T.list[m.SimJob] or {})[k] or nil
-		if id == nil then return end
-		local info = self:InfoOf(m, id)
-		self:Text("Strip/Desc", (info.name or id) .. ((info.desc or "") ~= "" and ("\n" .. info.desc) or ""))
-	end
-
-	@ExecSpace("ClientOnly")
 	method void HoverBreak(integer k)
-		-- 올려 둔 돌파 이름과 설명 전체.
+		-- 올려 둔 돌파 설명 전체를 카드에.
 		local m = self:Mgr()
 		local b = m ~= nil and (self._T.breaks[m.SimSel] or {})[k] or nil
 		if b == nil then return end
-		self:Text("Strip/Desc", b.name .. "\n" .. b.desc)
+		self._T.brkSel = b
+		self._T.keys.card = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method string SkillWhen(Component m, string id)
+		-- 언제 나가는지 한 줄.
+		if string.sub(id, 1, 3) == "PS_" then return "전용 패시브 · 늘 적용" end
+		local pool = self._T.pool[id] or { slot = "", cd = 0 }
+		local info = self._T.info[id] or {}
+		local proc = _CastRuleLogic:ProcBase(id)
+		if id == _CastRuleLogic.ChannelId then return "채널링 · 마나와 쿨타임 " .. tostring(pool.cd) .. "초가 되면" end
+		if proc > 0 then return "확률 발동 · 기본 공격이 맞을 때 " .. tostring(math.floor(proc)) .. "%" end
+		if pool.slot == "Ult" then return "궁극기 · 게이지가 가득 차면" end
+		if pool.slot == "Sub" then return "마나 · " .. tostring(_CastRuleLogic:SubMana(id)) .. " 모이면" end
+		if info.passive then
+			if (info.chance or 0) > 0 and self:Has(self.CastPassives, id) then return "패시브 · 조건이 맞으면 " .. tostring(math.floor(info.chance)) .. "%" end
+			return self:Has(self.CastPassives, id) and "패시브 · 조건이 맞으면 저절로" or "패시브 · 늘 적용"
+		end
+		if pool.cd > 0 then return "쿨타임 · " .. tostring(pool.cd) .. "초마다" end
+		return "버프 · 쿨타임마다 저절로"
+	end
+
+	@ExecSpace("ClientOnly")
+	method string SkillBody(Component m, string id)
+		-- 소개 글 + 실제 수치 글 (캐릭터 화면 스킬 설명과 같은 글).
+		local info = self:InfoOf(m, id)
+		if string.sub(id, 1, 3) == "PS_" then return info.desc or "" end
+		local ui = _CharacterUILogic
+		if ui._T.skills == nil then ui:LoadSkillData() end
+		local deck = ui:Deck()
+		if deck == nil then return "" end
+		ui._T.skillJob = m.SimJob
+		local d = { key = (self._T.pool[id] or {}).slot or "" }
+		ui:FillDeckSkill(deck, m.SimJob, id, d)
+		d.showId = info.id or id
+		local sk = ui._T.skills[d.showId]
+		local intro = sk ~= nil and sk.intro or ""
+		local body = ui:SkillEffectText(d, 2, math.max(1, math.floor(tonumber(d.skillLv) or 1)), true)
+		if intro ~= "" and body ~= "" then return intro .. "\n" .. body end
+		return intro .. body
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawCard(Component m)
+		-- 스킬 탭 설명 카드: 고른 스킬, 또는 방금 누른(올려 둔) 돌파.
+		local c = "Dock/Skill/Card/"
+		local id = m.SimSel
+		local info = self:InfoOf(m, id)
+		if (info.icon or "") ~= "" then _IconLogic:Set(self:E(c .. "Icon"), info.icon) end
+		local b = self._T.brkSel
+		if b ~= nil then
+			local kinds = { common = "공통 돌파", passive = "패시브 돌파" }
+			local on = self:Has(m.SimBreaks, b.id) and self:Has(m.SimOn, id)
+			self:Text(c .. "Name", b.name)
+			self:Text(c .. "Sub", (kinds[b.kind] or "고유 돌파") .. " · " .. (info.name or ""))
+			self:Text(c .. "Body", b.desc)
+			local n = string.match("," .. m.SimProc, "," .. b.id .. ":(%d+)") or "0"
+			self:Text(c .. "Cnt", on and ("발동 " .. n .. "회") or "꺼짐")
+		else
+			self:Text(c .. "Name", info.name or "")
+			self:Text(c .. "Sub", self:SkillWhen(m, id))
+			self:Text(c .. "Body", self:SkillBody(m, id))
+			self:Text(c .. "Cnt", self:Has(m.SimOn, id) and "켜짐" or "꺼짐")
+		end
+		local canCast = self:Has(m.SimOn, id) and (not info.passive or self:Has(self.CastPassives, id))
+		_UIButtonLogic:SetDisabled(self:E(c .. "Go"), not canCast)
+	end
+
+	-- ───────── 탭 ─────────
+
+	@ExecSpace("ClientOnly")
+	method void SetTab(integer k)
+		-- 아래 판 탭 바꾸기 (1 스킬 · 2 펫 · 3 특성).
+		self._T.tab = k
+		for i, n in ipairs({ "Skill", "Pet", "Tal" }) do
+			self:Selected("Dock/Tab" .. tostring(i), i == k)
+			self:Show("Dock/" .. n, i == k)
+		end
+		self._T.keys.pets = nil
+		self._T.keys.tal = nil
+		self._T.keys.card = nil
+		log("[SIM] ui tab " .. tostring(k))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void Camera(boolean on)
+		-- 시뮬레이션 동안 전투 카메라를 내려 아래 판 위로 싸움이 보이게.
+		if (self._T.camOn == true) == on then return end
+		self._T.camOn = on
+		local hud = _BattleHUDLogic
+		local p = hud.BattleCamPos
+		hud.BattleCamPos = Vector3(p.x + (on and -self.CamLeft or self.CamLeft), p.y + (on and -self.CamDrop or self.CamDrop), p.z)
+		local me = _UserService.LocalPlayer
+		local map = isvalid(me) and me.CurrentMap or nil
+		local cam = isvalid(map) and map:GetChildByName(hud.BattleCameraName) or nil
+		if isvalid(cam) then cam.TransformComponent.Position = hud.BattleCamPos end
+	end
+
+	-- ───────── 특성 ─────────
+
+	@ExecSpace("ClientOnly")
+	method Component Tal()
+		-- 내 특성 데이터 (표를 읽는 용도. 찍은 특성은 쓰지 않는다).
+		local p = _UserService.LocalPlayer
+		if not isvalid(p) then return nil end
+		return p:GetComponent("script.PlayerTalent")
+	end
+
+	@ExecSpace("ClientOnly")
+	method table TalNodes()
+		-- 전투에 쓰이는 네 길의 칸 32개 (길마다 단·칸 순) 와 길 4개.
+		if self._T.talNodes ~= nil then return self._T.talNodes end
+		local pt = self:Tal()
+		if pt == nil then return {} end
+		local list, routes = {}, {}
+		for _, tab in ipairs({ "Atk", "Def" }) do
+			for _, ro in ipairs(pt:RouteList(tab)) do
+				table.insert(routes, ro)
+				for _, n in ipairs(pt:RouteNodes(ro.id)) do table.insert(list, n) end
+			end
+		end
+		self._T.talNodes = list
+		self._T.talRoutes = routes
+		return list
+	end
+
+	@ExecSpace("ClientOnly")
+	method integer TalLv(Component m, string id)
+		-- 시뮬레이션에서 고른 레벨.
+		return math.floor(tonumber(string.match("," .. m.SimTal, "," .. id .. ":(%d+)") or "0") or 0)
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnNode(integer k)
+		-- 특성 칸: 꺼진 것 = 최대 레벨로 켜고 고르기, 고른 것 = 끄기, 켜져 있으나 고르지 않은 것 = 고르기.
+		local m = self:Mgr()
+		local n = self:TalNodes()[k]
+		if m == nil or n == nil then return end
+		local lv = self:TalLv(m, n.id)
+		if lv <= 0 then self:Cmd("tal", n.id .. ":" .. tostring(n.max))
+		elseif self._T.talSel == n.id then self:Cmd("tal", n.id .. ":0") end
+		self._T.talSel = n.id
+		self._T.keys.tal = nil
+	end
+
+	@ExecSpace("ClientOnly")
+	method void OnRoute(integer k)
+		-- 길 이름: 모두 최대면 모두 끄고, 아니면 모두 최대로.
+		local m = self:Mgr()
+		self:TalNodes()
+		local ro = (self._T.talRoutes or {})[k]
+		if m == nil or ro == nil then return end
+		local full = true
+		for _, n in ipairs(self:TalNodes()) do
+			if n.route == ro.id and self:TalLv(m, n.id) < n.max then full = false end
+		end
+		self:Cmd("talroute", ro.id .. (full and ":0" or ":1"))
+	end
+
+	@ExecSpace("ClientOnly")
+	method string TalWhen(string key)
+		-- 특성이 언제 발동하는지.
+		if self._T.talWhen == nil then
+			self._T.talWhen = {
+				DotDmg = "화상·독·출혈이 걸린 적에게 피해가 들어갈 때", DotLv = "화상·독·출혈을 걸 때", DotTimePct = "화상·독·출혈을 걸 때",
+				HexDmg = "둔화·약화·취약·기절이 걸린 적을 때릴 때", HexLv = "둔화·약화·취약·기절을 걸 때", HexTimePct = "둔화·약화·취약을 걸 때",
+				DotSpread = "화상·독·출혈이 걸린 적이 쓰러질 때 (적 2마리 이상)", HexBurst = "한 적에게 디버프가 3종 이상 걸릴 때 (몬스터마다 1번)",
+				NormalDmg = "일반 몬스터를 때릴 때", EliteDmg = "정예·보스를 때릴 때", ExtraTargets = "범위 공격을 할 때", FewTargetDmg = "맞는 적이 1~2마리일 때",
+				BasicAoe = "기본 공격이 맞을 때", HalfTargets = "범위 공격을 할 때", CastRefund = "스킬을 쓸 때", CritOverflow = "치명타 확률이 100%를 넘을 때",
+				HpPct = "늘 적용", Evade = "몬스터가 공격할 때", DefPct = "맞을 때", MonSlow = "늘 적용", DmgReduce = "맞을 때", EvadeHeal = "공격을 피할 때",
+				Thorns = "메인 캐릭터가 맞을 때", EvadeCounter = "공격을 피할 때", LifestealPct = "피해를 줄 때", ClearHeal = "스테이지를 깰 때", KillHeal = "몬스터를 처치할 때",
+				HitHeal = "메인 캐릭터가 맞을 때 (10%)", BossHeal = "정예·보스를 처치할 때", Bulwark = "체력 50% 이하에서 맞을 때", CritHeal = "치명타가 터질 때", HitShield = "맞을 때 (캐릭터마다 5초에 1번)",
+			}
+		end
+		return self._T.talWhen[key] or ""
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawTal(Component m)
+		-- 특성 탭: 길 점수, 칸 레벨, 설명 카드.
+		local pt = self:Tal()
+		local nodes = self:TalNodes()
+		if pt == nil or #nodes == 0 then return end
+		if self._T.talSel == nil then self._T.talSel = nodes[1].id end
+		local pts = {}
+		for i, n in ipairs(nodes) do
+			local p = "Dock/Tal/N" .. tostring(i)
+			local lv = self:TalLv(m, n.id)
+			pts[n.route] = (pts[n.route] or 0) + lv
+			_IconLogic:Set(self:E(p .. "/Icon"), n.icon)
+			self:E(p .. "/Icon").SpriteGUIRendererComponent.Color = Color(1, 1, 1, 1)
+			self:Text(p .. "/Name", n.name)
+			self:Text(p .. "/Lv", tostring(lv) .. " / " .. tostring(n.max))
+			self:Show(p .. "/Off", lv <= 0)
+			self:E(p .. "/Name").TextGUIRendererComponent.FontColor = lv > 0 and self.InkOn or Color(0.95, 0.96, 0.98, 1)
+			self:E(p .. "/Lv").TextGUIRendererComponent.FontColor = lv > 0 and self.ProcOn or Color(0.8, 0.83, 0.87, 1)
+			self:Show(p .. "/Ring", n.id == self._T.talSel)
+		end
+		for i, ro in ipairs(self._T.talRoutes) do
+			self:E("Dock/Tal/R" .. tostring(i)).TextGUIRendererComponent.Text = ro.name .. "  " .. tostring(pts[ro.id] or 0) .. "점"
+			self:Selected("Dock/Tal/R" .. tostring(i), (pts[ro.id] or 0) > 0)
+		end
+		local n = pt:NodeInfo(self._T.talSel)
+		local ro = pt:RouteInfo(n.route)
+		local lv = self:TalLv(m, n.id)
+		local c = "Dock/Tal/Card/"
+		_IconLogic:Set(self:E(c .. "Icon"), n.icon)
+		self:Text(c .. "Name", n.name)
+		self:Text(c .. "Sub", "발동 · " .. self:TalWhen(n.key))
+		for i = 0, 3 do
+			self:Show(c .. "V" .. tostring(i), i <= n.max)
+			self:Selected(c .. "V" .. tostring(i), i == lv)
+		end
+		local lines = { pt:NodeDesc(n.id, lv) }
+		for _, b in ipairs(ro.bonus) do
+			local hit = (pts[ro.id] or 0) >= b.at
+			table.insert(lines, "<color=" .. (hit and "#8CEB59" or "#8D96A3") .. ">" .. ro.name .. " " .. tostring(b.at) .. "점 · " .. pt:BonusText(b) .. "</color>")
+		end
+		self:Text(c .. "Body", table.concat(lines, "\n"))
+		_UIButtonLogic:SetDisabled(self:E(c .. "Go"), self:Has(self.TalAlways, n.key))
+	end
+
+	@ExecSpace("ClientOnly")
+	method void DrawTalCount(Component m)
+		-- 고른 특성의 발동 횟수 (횟수로 셀 수 있는 것만).
+		local pt = self:Tal()
+		local n = pt ~= nil and pt:NodeInfo(self._T.talSel or "") or nil
+		if n == nil then return end
+		local cnt = string.match("," .. m.SimTalN, "," .. n.key .. ":(%d+)")
+		local s = ""
+		if self:TalLv(m, n.id) <= 0 then s = "꺼짐"
+		elseif cnt ~= nil then s = "발동 " .. cnt .. "회"
+		elseif self:Has("Evade,EvadeHeal,EvadeCounter,Thorns,HitHeal,HitShield,KillHeal,BossHeal,CritHeal,ClearHeal,CastRefund,DotSpread,HexBurst", n.key) then s = "발동 0회"
+		else s = "적용 중" end
+		self:Text("Dock/Tal/Card/Cnt", s)
 	end
 
 	-- ───────── 펫 ─────────
@@ -295,65 +551,65 @@ script SimUILogic extends Logic
 	end
 
 	@ExecSpace("ClientOnly")
-	method void TogglePets()
-		-- 펫 고르는 판 여닫기 (올라오며 나타나고, 올라가며 사라진다).
-		self._T.petsOpen = not self._T.petsOpen
-		self:Selected("Top/Pet", self._T.petsOpen)
-		local e = self:E("Pets")
-		if self._T.petsOpen then
-			self._T.keys.pets = nil
-			e:SetEnable(true)
-			_UILogic:SetSiblingIndex(e.UITransformComponent, 9999)
-			_MainPanelLogic:UiRiseIn(e, 0, 24, 0.2)
-		else
-			_MainPanelLogic:UiRiseOut(e, 0, 16, 0.16, true, nil)
-		end
-	end
-
-	@ExecSpace("ClientOnly")
 	method void OnPet(integer k)
-		-- 펫 칸: 켬/끔 (최대 3마리).
+		-- 펫 칸: 꺼진 것 = 켜고 고르기(최대 3마리, 넘으면 먼저 켠 펫이 빠짐), 고른 것 = 끄기, 켜져 있으나 고르지 않은 것 = 고르기.
 		local p = self:Pets()[k]
 		if p == nil then return end
-		self:Cmd(self:Has(self:PetOn(), p.id) and "petoff" or "peton", p.id)
-	end
-
-	@ExecSpace("ClientOnly")
-	method void HoverPet(integer k)
-		-- 올려 둔 펫 이름과 효과 (고른 레벨 값).
-		local p = self:Pets()[k]
-		local pc = self:PetComp()
-		local m = self:Mgr()
-		if p == nil or pc == nil or m == nil then return end
-		local lv = math.floor(tonumber(string.match(m.SimPets, "^(%d+)|") or "30") or 30)
-		local s = p.name .. "\n" .. pc:PetDesc(p.id, lv)
-		local sk = pc:PetSkillsOf(p.id)
-		if sk ~= nil and sk.passive ~= nil then s = s .. "\n" .. pc:PetSkillText(sk.passive, lv) end
-		if sk ~= nil and sk.active ~= nil then s = s .. "\n" .. pc:PetSkillText(sk.active, lv) end
-		self:Text("Strip/Desc", s)
+		local on = self:Has(self:PetOn(), p.id)
+		if not on then self:Cmd("peton", p.id) elseif self._T.petSel == p.id then self:Cmd("petoff", p.id) end
+		self._T.petSel = p.id
+		self._T.keys.pets = nil
 	end
 
 	@ExecSpace("ClientOnly")
 	method void DrawPets(Component m)
-		-- 펫 칸: 켜짐 = 밝게 + 파란 테두리, 레벨 알약.
+		-- 펫 탭: 칸(켜짐 = 밝게 + 파란 테두리), 레벨 알약, 설명 카드.
 		local on = self:PetOn()
-		local lv = string.match(m.SimPets, "^(%d+)|") or "30"
-		for _, n in ipairs({ "1", "10", "20", "30" }) do self:Selected("Pets/L" .. n, n == lv) end
+		local lvs = string.match(m.SimPets, "^(%d+)|") or "30"
+		for _, n in ipairs({ "1", "10", "20", "30" }) do self:Selected("Dock/Pet/L" .. n, n == lvs) end
 		local rings = {}
 		for id in string.gmatch(_PetUILogic.GradeRingRUIDs, "[^,]+") do table.insert(rings, id) end
+		local list = self:Pets()
+		if self._T.petSel == nil and #list > 0 then self._T.petSel = list[#list].id end
+		local pick = nil
 		for i = 1, 31 do
-			local p = self:Pets()[i]
-			local base = "Pets/P" .. tostring(i)
+			local p = list[i]
+			local base = "Dock/Pet/P" .. tostring(i)
 			self:Show(base, p ~= nil)
 			if p ~= nil then
 				local sel = self:Has(on, p.id)
-				_PetUILogic:SetIcon(self:E(base .. "/Icon"), p, sel and Color(1, 1, 1, 1) or Color(0.8, 0.8, 0.8, 1), 50)
+				_PetUILogic:SetIcon(self:E(base .. "/Icon"), p, sel and Color(1, 1, 1, 1) or Color(0.8, 0.8, 0.8, 1), 62)
 				self:Show(base .. "/Grade", p.grade >= 2)
 				if p.grade >= 2 then _IconLogic:Set(self:E(base .. "/Grade"), rings[p.grade - 1]) end
-				self:Show(base .. "/Ring", false)
-				self:Show(base .. "/Now", sel)
+				self:Show(base .. "/Ring", sel)
+				self:Show(base .. "/Now", p.id == self._T.petSel)
+				if p.id == self._T.petSel then pick = p end
 			end
 		end
+		local pc = self:PetComp()
+		if pick == nil or pc == nil then return end
+		local lv = math.floor(tonumber(lvs) or 30)
+		local c = "Dock/Pet/Card/"
+		_PetUILogic:SetIcon(self:E(c .. "Icon"), pick, Color(1, 1, 1, 1), 84)
+		self:Text(c .. "Name", pick.name)
+		local sk = pc:PetSkillsOf(pick.id)
+		local a = sk ~= nil and sk.active or nil
+		local when = "늘 적용"
+		local can = self:Has("EliteMeso,StageSpeed,FirstGuard,KillHeal", pick.effKey)
+		if can then when = ({ EliteMeso = "정예를 처치할 때", StageSpeed = "스테이지가 시작될 때", FirstGuard = "스테이지마다 처음 맞을 때", KillHeal = "몬스터를 처치할 때" })[pick.effKey] end
+		if a ~= nil then
+			can = true
+			if a.trigger == "Cd" then when = "쿨타임 " .. pc:NumStr(a.cd) .. "초 · 펫 아래 주황 게이지가 차면"
+			elseif a.trigger == "Start" then when = "판이 시작될 때"
+			else when = "스테이지를 깰 때" end
+		end
+		self:Text(c .. "Sub", pick.gradeName .. " · Lv." .. tostring(lv) .. " · 발동 · " .. when)
+		local lines = { "<color=#AEB6C0>장착</color>  " .. pc:PetDesc(pick.id, lv) }
+		if sk ~= nil and sk.passive ~= nil then table.insert(lines, "<color=#AEB6C0>고유</color>  <color=#FFD36B>" .. sk.passive.name .. "</color>  " .. pc:PetSkillText(sk.passive, lv)) end
+		if a ~= nil then table.insert(lines, "<color=#AEB6C0>스킬</color>  <color=#FFD36B>" .. a.name .. "</color>  " .. pc:PetSkillText(a, lv)) end
+		self:Text(c .. "Body", table.concat(lines, "\n"))
+		self:Text(c .. "Cnt", self:Has(on, pick.id) and "장착 중" or "꺼짐")
+		_UIButtonLogic:SetDisabled(self:E(c .. "Go"), not can)
 	end
 
 	-- ───────── 그리기 ─────────
@@ -412,6 +668,7 @@ script SimUILogic extends Logic
 		self:TimeScale(tonumber(self:Opt(5)) or 1)
 		if self:Changed("job", m.SimJob) then
 			self._T.keys.skill = nil
+			self._T.brkSel = nil
 			self:DrawJobs(m)
 		end
 		if self:Changed("skill", m.SimOn .. "/" .. m.SimSel .. "/" .. self:Opt(7)) then
@@ -422,8 +679,15 @@ script SimUILogic extends Logic
 		if self:Changed("proc", m.SimProc .. "/" .. m.SimBreaks .. "/" .. m.SimSel) then self:DrawProcs(m) end
 		if self:Changed("opt", m.SimOpt) then self:DrawOpt() end
 		if self:Changed("stat", m.SimStat) then self:DrawStat(m) end
-		if self:Changed("petcast", m.SimPets) then _UIButtonLogic:SetDisabled(self:E("Top/PetCast"), self:PetOn() == "") end
-		if self._T.petsOpen and self:Changed("pets", m.SimPets) then self:DrawPets(m) end
+		if self._T.tab == 1 and self:Changed("card", m.SimSel .. "/" .. m.SimOn .. "/" .. m.SimBreaks .. "/" .. self:Opt(7) .. "/" .. (self._T.brkSel ~= nil and m.SimProc or "")) then self:DrawCard(m) end
+		if self._T.tab == 2 and self:Changed("pets", m.SimPets) then self:DrawPets(m) end
+		if self._T.tab == 3 then
+			if self:Changed("tal", m.SimTal) then
+				self._T.keys.taln = nil
+				self:DrawTal(m)
+			end
+			if self:Changed("taln", m.SimTalN) then self:DrawTalCount(m) end
+		end
 		if self:Changed("party", m.SimParty .. "/" .. self:Opt(6)) then self:DrawParty(m) end
 	end
 
@@ -437,18 +701,18 @@ script SimUILogic extends Logic
 		if show then
 			self._T.keys = {}
 			self._T.multi = false
-			self._T.petsOpen = false
-			self:Selected("Top/Pet", false)
-			self:Show("Pets", false)
+			self._T.brkSel = nil
 			root:SetEnable(true)
-			self:Selected("Left/Multi", false)
-			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Strip" }) do
+			self:Camera(true)
+			self:SetTab(1)
+			self:Selected("Dock/Skill/Multi", false)
+			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Dock" }) do
 				self:Show(p, true)
 				_MainPanelLogic:UiRiseIn(self:E(p), (i - 1) * 0.04, 24, 0.22)
 			end
 		else
-			if self._T.petsOpen then self:TogglePets() end
-			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Strip" }) do
+			self:Camera(false)
+			for i, p in ipairs({ "Top", "Left", "Hyper", "Party", "Right", "Dock" }) do
 				local last = i == 6
 				_MainPanelLogic:UiRiseOut(self:E(p), 0, 16, 0.18, true, function()
 					if last and self._T.slideNo == no and isvalid(root) then root:SetEnable(false) end
@@ -469,7 +733,7 @@ script SimUILogic extends Logic
 		-- 스킬 아이콘: 켜짐 = 밝게 + 파란 테두리, 고른 것 = 빛나는 테두리.
 		local list = self._T.list[m.SimJob] or {}
 		for i = 1, 9 do
-			local p = "Left/Skill" .. tostring(i)
+			local p = "Dock/Skill/I" .. tostring(i)
 			local id = list[i]
 			self:Show(p, id ~= nil)
 			if id ~= nil then
@@ -481,13 +745,6 @@ script SimUILogic extends Logic
 				self:Show(p .. "/Now", id == m.SimSel)
 			end
 		end
-		local info = self:InfoOf(m, m.SimSel)
-		if (info.icon or "") ~= "" then _IconLogic:Set(self:E("Strip/Icon"), info.icon) end
-		self:Text("Strip/Name", info.name or "")
-		self:Text("Strip/Desc", info.desc or "")
-		-- 늘 켜져 있는 패시브는 시전할 것이 없다 (발동 조건을 만들 수 있는 것은 누를 수 있음)
-		local canCast = self:Has(m.SimOn, m.SimSel) and (not info.passive or self:Has("B05,B33,V22,N31,A21,V21", m.SimSel))
-		_UIButtonLogic:SetDisabled(self:E("Top/Cast"), not canCast)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -496,7 +753,7 @@ script SimUILogic extends Logic
 		local list = self._T.breaks[m.SimSel] or {}
 		local skillOn = self:Has(m.SimOn, m.SimSel)
 		for i = 1, 16 do
-			local p = "Strip/B" .. tostring(i)
+			local p = "Dock/Skill/B" .. tostring(i)
 			local b = list[i]
 			self:Show(p, b ~= nil)
 			if b ~= nil then
@@ -513,8 +770,8 @@ script SimUILogic extends Logic
 				self:E(p .. "/Kind").SpriteGUIRendererComponent.Color = kc
 			end
 		end
-		_UIButtonLogic:SetDisabled(self:E("Strip/AllOn"), #list == 0)
-		_UIButtonLogic:SetDisabled(self:E("Strip/AllOff"), #list == 0)
+		_UIButtonLogic:SetDisabled(self:E("Dock/Skill/AllOn"), #list == 0)
+		_UIButtonLogic:SetDisabled(self:E("Dock/Skill/AllOff"), #list == 0)
 	end
 
 	@ExecSpace("ClientOnly")
@@ -536,7 +793,7 @@ script SimUILogic extends Logic
 		local n = {}
 		for id, v in string.gmatch(m.SimProc, "([%w_]+):(%d+)") do n[id] = v end
 		for i, b in ipairs(self._T.breaks[m.SimSel] or {}) do
-			if i <= 16 then self:Text("Strip/B" .. tostring(i) .. "/Proc", n[b.id] ~= nil and ("×" .. n[b.id]) or "") end
+			if i <= 16 then self:Text("Dock/Skill/B" .. tostring(i) .. "/Proc", n[b.id] ~= nil and ("×" .. n[b.id]) or "") end
 		end
 	end
 
@@ -545,6 +802,7 @@ script SimUILogic extends Logic
 		-- 위 줄 버튼 선택 표시.
 		self:Selected("Top/Auto", self:Opt(1) == "1")
 		self:Selected("Top/Basic", self:Opt(2) == "1")
+		self:Selected("Top/Sure", self:Opt(9) == "1")
 		for _, n in ipairs({ "1", "3", "5" }) do self:Selected("Top/N" .. n, self:Opt(3) == n) end
 		self:Selected("Left/Party", self:Opt(6) == "1")
 		self:Selected("Top/Boss", self:Opt(4) == "1")

@@ -118,7 +118,10 @@ script BattleHUDLogic extends Logic
 	-- 가로 화면 전투 카메라: 확대 비율과 카메라 중심(지면이 화면 가운데보다 조금 아래에 오도록)
 	property number PcZoomRatio = 150
 	property number MobileZoomRatio = 130
-	property Vector3 BattleCamPos = Vector3(0, 1.0, 0)
+	property Vector3 BattleCamPos = Vector3(-0.75, 1.0, 0)
+	-- 펫 발밑 게이지: 발에서 내려온 거리 · 채움 전체 폭 (UI px)
+	property number PetGaugeDrop = 13
+	property number PetGaugeWidth = 46
 	-- 막는 캐릭터 동작 이름(엔진 기본 동작)
 	property string BlockedActions = "MoveLeft,MoveRight,MoveUp,MoveDown,Jump,DownJump,Attack,Crouch,Sit,Climb,EnterPortal,Interaction"
 
@@ -2115,6 +2118,27 @@ script BattleHUDLogic extends Logic
 		end
 	end
 
+	@ExecSpace("ClientOnly")
+	method void UpdatePetGauges(Entity map)
+		-- 펫 발밑 주황 게이지: 쿨타임 스킬이 차오르고 꽉 차면 시전 (TowerPortal.PetCharge, 없는 펫은 -1 = 숨김).
+		for k = 1, 3 do
+			local g = _EntityService:GetEntityByPath("/ui/BattleHUD/PetGauge" .. tostring(k))
+			if not isvalid(g) then continue end
+			local pet = isvalid(map) and map:GetChildByName("Pet" .. tostring(k)) or nil
+			local pc = isvalid(pet) and pet:GetComponent("script.TowerPortal") or nil
+			local on = pc ~= nil and pc.PetCharge >= 0
+			if g.Enable ~= on then g:SetEnable(on) end
+			if on then
+				local wp = pet.TransformComponent.WorldPosition
+				local p = self:ToUI(_UILogic:WorldToScreenPosition(Vector2(wp.x, wp.y)))
+				g.UITransformComponent.anchoredPosition = Vector2(p.x, p.y - self.PetGaugeDrop)
+				local fill = g:GetChildByName("Fill")
+				_GaugeLogic:Owner(fill, pet.Id)
+				_GaugeLogic:WidthFlow(fill, self.PetGaugeWidth, pc.PetCharge, 1)
+			end
+		end
+	end
+
 	method void PlaceMonsterBar(Entity target, number hp, number maxHp)
 		-- 몬스터 머리 위 체력바: 프레임 112×24 + 채움(Filled) FillAmount.
 		local root = self.monsterHpRoot
@@ -2308,6 +2332,7 @@ script BattleHUDLogic extends Logic
 		self:UpdateBossBar(mgr, monster)
 		self:UpdateBossHud(mgr, map:GetComponent("script.BossMechanics"))
 		self:UpdateQueueBars(map, monster)
+		self:UpdatePetGauges(map)
 
 		-- 몬스터 처치(KillSeq 증가) 시 은메소 드롭 연출. 강화 몬스터는 동전을 더 많이.
 		if self._T.lastKillSeq == nil then
